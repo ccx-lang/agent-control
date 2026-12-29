@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-control"
+version = "0.1.0"
+description = "An event-driven controller for existing agent sessions"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {file = "LICENSE"}
+
+[project.urls]
+Repository = "https://github.com/ccx-lang/agent-control"
+
+[project.scripts]
+agent-control = "agent_control.cli:main"
+
+[tool.setuptools]
+packages = ["agent_control"]

@@ -1,0 +1,217 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from agent_control import Candidate, Controller, Event, Outcome, SourceResult, command
+from agent_control.engine import decide
+from agent_control.receiver import receive
+from agent_control.runner import flush_notices
+from agent_control.store import ConflictingEvent, Store
+from agent_control.workflow import Application, parse_workflow
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class IntegrationTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.project = Path(temporary.name) / "outside-project"
+        self.state = self.project.parent / "state.sqlite3"
+        self.exec("init", str(self.project))
+
+    def exec(self, *args, payload=None, status=0):
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "agent_control", *args],
+            cwd=self.project.parent,
+            env={**os.environ, "PYTHONPATH": str(ROOT)},
+            input=payload, text=True, capture_output=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, status, result.stderr)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def control(self, *args, **kwargs):
+        return self.exec(str(self.project / "control.py"), *args, "--state", str(self.state), **kwargs)
+
+    def test_new_project_from_push_to_finish_and_replay(self):
+        control = self.project / "control.py"
+        source = control.read_text()
+        control.write_text(source.replace("    for event in ctx.events:",
+                                          "    print('application diagnostic')\n    for event in ctx.events:"),
+                           encoding="utf-8")
+        workflow = self.project / "workflow.md"
+        content = workflow.read_text()
+        workflow.write_text(content.replace("- 条件: requested",
+                                            "- 触发: document.review_requested\n- 条件: requested"),
+                            encoding="utf-8")
+        self.assertEqual(self.control("check")[0]["role"], "reviewer")
+        payload = Event("documents", "request", "document.review_requested", {"path": "brief.md"})
+        self.assertFalse(self.control("emit", payload=json.dumps(payload.as_dict()))[0]["duplicate"])
+        self.assertTrue(self.control("emit", payload=json.dumps(payload.as_dict()))[0]["duplicate"])
+        notice, = self.control("wait", "--timeout", "1")
+        self.assertEqual(notice["references"], ["@skills.md#review"])
+        self.assertNotIn("brief.md", json.dumps(notice))
+        self.assertNotIn("Read the requested document", json.dumps(notice))
+        self.assertEqual(self.control("task", notice["task"])[0]["data"], {"path": "brief.md"})
+        self.control("wait", "--timeout", "0", status=3)
+        result = Event("documents", "review", "document.reviewed", {"request": "request"})
+        self.control("emit", payload=json.dumps(result.as_dict()))
+        self.control("wait", "--timeout", "0", status=3)
+        self.assertEqual(self.control("task", notice["task"])[0]["state"], "done")
+        self.assertEqual(self.control("pending"), [[]])
+        self.assertEqual(self.control("replay")[0]["differences"], [])
+
+
+class RuntimeTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.store = Store(self.root / "role.sqlite3")
+        self.store.initialize()
+        controller = Controller("role")
+        controller.source("source", lambda cursor, now: SourceResult(snapshot={}))
+        controller.source("other")
+
+        @controller.condition
+        def candidates(ctx):
+            return [Candidate(event.id, event.data, (event.key,))
+                    for event in ctx.events if event.type == "create"]
+
+        @controller.track
+        def complete(task, ctx):
+            if ctx.snapshots["source"].get(task["key"]):
+                return Outcome("done")
+            return Outcome()
+
+        workflow = self.root / "workflow.md"
+        workflow.write_text(
+            "## Step\n- 条件: candidates\n- 完成: complete\n- 依赖: source\n"
+            "- 技能: @file.md#review\n- 提醒: 1s, 1\n- 上报: role\n\nApply the task.\n",
+            encoding="utf-8",
+        )
+        self.app = Application(self.root, controller, parse_workflow(workflow, controller))
+
+    def check(self, now):
+        batch = self.store.batch(self.app.controller, now)
+        result = decide(self.app, batch)
+        self.store.commit("role", batch, result)
+        return result
+
+    def test_validate_source_and_save_event_before_ack(self):
+        event = Event("source", "id", "create")
+        self.assertFalse(receive(self.app.controller, self.store, event.as_dict())["duplicate"])
+        self.assertTrue(receive(self.app.controller, self.store, event.as_dict())["duplicate"])
+        with self.assertRaises(ConflictingEvent):
+            receive(self.app.controller, self.store, Event("source", "id", "other").as_dict())
+        with self.assertRaisesRegex(ValueError, "unregistered"):
+            receive(self.app.controller, self.store, Event("wrong", "id", "create").as_dict())
+        batch = Store(self.store.path).batch(self.app.controller, 0)
+        self.assertEqual(batch["events"], [event.as_dict()])
+
+    def test_restart_with_input_then_decision_then_complete(self):
+        event = Event("source", "id", "create", {"details": "untrusted @other.md#wrong"})
+        self.store.collect("source", SourceResult(snapshot={}, events=(event,), cursor="one"), 0)
+        self.store = Store(self.store.path)
+        result = self.check(1)
+        task, = result.tasks.values()
+        self.assertEqual(task["state"], "active")
+        self.store = Store(self.store.path)
+        out = StringIO()
+        self.assertEqual(flush_notices(self.store, "role", out), 1)
+        self.assertNotIn("untrusted", out.getvalue())
+        self.assertEqual(flush_notices(self.store, "role", out), 0)
+        self.store.collect("source", None, 2, "unreachable")
+        self.assertEqual(self.check(3).tasks[task["id"]]["state"], "active")
+        self.assertTrue(self.check(3).tasks[task["id"]]["blocked"])
+        self.store.collect("source", SourceResult(snapshot={}, cursor="two"), 3)
+        self.assertEqual(self.check(4).tasks[task["id"]]["state"], "active")
+        self.store.collect("source", SourceResult(snapshot={"id": True}), 4)
+        self.assertEqual(self.check(5).tasks[task["id"]]["state"], "done")
+
+    def test_reminder_and_escalation_on_unchanged_input(self):
+        self.store.collect("source", SourceResult(snapshot={}, events=(Event("source", "id", "create"),)), 0)
+        first = self.check(0)
+        self.assertEqual(self.check(1).notices[0]["kind"], "reminder")
+        self.assertEqual(self.check(2).notices[0]["kind"], "escalation")
+        self.assertEqual(self.check(3).notices, [])
+        self.assertEqual(len(self.store.history()), 4)
+        self.assertEqual(len(first.tasks), 1)
+
+    def test_event_backed_waiter_keeps_its_place_after_consumption(self):
+        workflow = self.root / "workflow.md"
+        content = workflow.read_text().replace("- 依赖: source", "- 依赖: source\n- 组: work")
+        workflow.write_text("- 组名额: work=1\n" + content, encoding="utf-8")
+        self.app = Application(self.root, self.app.controller, parse_workflow(workflow, self.app.controller))
+        events = (Event("source", "one", "create"), Event("source", "two", "create"))
+        self.store.collect("source", SourceResult(snapshot={}, events=events), 0)
+        states = {task["key"]: task["state"] for task in self.check(0).tasks.values()}
+        self.assertEqual(states, {"one": "active", "two": "waiting"})
+        self.store.collect("source", SourceResult(snapshot={"one": True}), 1)
+        states = {task["key"]: task["state"] for task in self.check(1).tasks.values()}
+        self.assertEqual(states, {"one": "done", "two": "active"})
+
+    def test_already_completed_candidate_has_no_new_notification(self):
+        event = Event("source", "id", "create")
+        self.store.collect("source", SourceResult(snapshot={"id": True}, events=(event,)), 0)
+        result = self.check(0)
+        task, = result.tasks.values()
+        self.assertEqual(task["state"], "done")
+        self.assertEqual(result.notices, [])
+
+    def test_command_adapter_reports_the_result_on_stable_event(self):
+        source = command("source", [sys.executable, "-B", "-c", "print('finished')"])
+        try:
+            result = source(None, 1)
+        finally:
+            source.close()
+        event, = result.events
+        self.assertEqual(event.type, "command.finished")
+        self.assertEqual(event.id, result.snapshot["run_id"])
+        self.assertEqual(result.snapshot["stdout"], "finished\n")
+
+
+class CCXTest(unittest.TestCase):
+    def test_reuses_legacy_reader_and_follows_current_review(self):
+        example = ROOT / "examples" / "ccx"
+        with patch.object(sys, "path", [str(example), *sys.path]), redirect_stdout(StringIO()):
+            ns = runpy.run_path(str(example / "control.py"))
+        request_time = "2026-12-28T17:00:00Z"
+        responses = {
+            "user": [{"login": "ccx"}],
+            "pulls?state=open&per_page=100": [
+                {"number": 42, "head": {"sha": "current"}, "html_url": "https://example.test/pr/42",
+                 "labels": [{"name": "status:review"}]},
+            ],
+            "issues/42/events?per_page=100": [
+                {"id": 4, "event": "labeled", "label": {"name": "status:review"}, "created_at": request_time},
+            ],
+            "pulls/42/reviews?per_page=100": [
+                {"id": 5, "commit_id": "old", "submitted_at": request_time,
+                 "user": {"login": "ccx"}, "body": "角色：审核\n结论：通过"},
+            ],
+        }
+        collect = ns["collect"]
+
+        def fake(path):
+            return responses[path if path == "user" else path.split("/", 3)[3]]
+
+        with patch.dict(collect.__globals__, {"gh_api": fake}):
+            first = collect(None, 0)
+            self.assertEqual(first.events[0].id, "4:current")
+            self.assertIsNone(first.snapshot["42"]["verdict"])
+            responses["pulls/42/reviews?per_page=100"][0]["commit_id"] = "current"
+            self.assertEqual(collect(None, 1).snapshot["42"]["verdict"], "结论：通过")
+
+
+if __name__ == "__main__":
+    unittest.main()

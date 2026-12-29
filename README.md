@@ -1,0 +1,83 @@
+# agent-control
+
+用事件驱动已有的 Agent 会话。框架接收事件、记录待办、按流程提醒，并通过 Monitor 或 `codex-monitor`
+发送简短提示。应用负责定义业务事件、派发条件、完成证据和做法。
+
+仓库地址为 `git@github.com:ccx-lang/agent-control.git`。运行需要 Python 3.9 或以上，
+使用 Python 标准库。在当前检出可以运行 `python3 -m agent_control`。也可以安装命令入口。
+
+```sh
+python3 -m pip install .
+```
+
+## 在一个新项目里试用
+
+`init` 生成一个独立的文档审核示例。进入生成的目录后检查流程。
+
+```sh
+agent-control init /tmp/review-demo
+cd /tmp/review-demo
+agent-control control.py check
+```
+
+项目由 `control.py`、`workflow.md`、`rule.md` 和 `skills.md` 组成。
+`control.py` 注册名为 `documents` 的事件源，并判断何时安排审核、何时确认完成。
+`workflow.md` 将这些判断和 `@skills.md#review` 连起来。已有会话按 `rule.md` 启动监听。
+
+也可以先在终端走完一轮。以下命令使用独立的 SQLite 文件，便于直接查看行为。
+
+```sh
+agent-control control.py emit --state ./review.sqlite3 <<'JSON'
+{"version":1,"source":"documents","id":"req-42","type":"document.review_requested","data":{"path":"brief.md"}}
+JSON
+agent-control control.py wait --state ./review.sqlite3 --timeout 2
+agent-control control.py pending --state ./review.sqlite3
+```
+
+`wait` 返回的短提示含任务 ID 和所需引用。用 `agent-control control.py task ID --state ./review.sqlite3`
+查看任务数据。Agent 已经掌握所指章节时直接使用，缺少时自行查阅项目文档。
+
+模拟应用取得审核结果，再检查待办是否结束。
+
+```sh
+agent-control control.py emit --state ./review.sqlite3 <<'JSON'
+{"version":1,"source":"documents","id":"result-42","type":"document.reviewed","data":{"request":"req-42"}}
+JSON
+agent-control control.py wait --state ./review.sqlite3 --timeout 1
+agent-control control.py pending --state ./review.sqlite3
+agent-control control.py replay --state ./review.sqlite3
+```
+
+完成检查可能没有新提示，此时 `wait` 到期后返回 3，`pending` 显示空列表。持续监听时用项目
+`rule.md` 所示的命令。复用演示数据库时，给监听命令加上同一个 `--state`。显式添加 `--listen 8765` 后，本机发送方也可以向
+`http://127.0.0.1:8765/events` 提交同一事件 JSON。事件先持久保存再返回确认，重复发送保留同一份记录。
+
+## 接入自己的应用
+
+1. 在 `control.py` 注册接收事件的来源，或注册返回 `SourceResult` 的查询函数。框架提供定时和命令适配器。
+2. 使用 `@controller.condition` 产生带稳定业务键的 `Candidate`。使用 `@controller.track` 返回 `Outcome`，
+   按你的业务记录明确区分完成、取消、暂缓、待处理和证据不足。
+3. 在 `workflow.md` 声明步骤及来源依赖，用 `@文件#章节` 引用处理方法或角色规则。
+4. 用 `check` 检查注册与格式。用 `check --probe` 显式查询来源并预览待办，
+   用 `explain` 和 `replay` 检查时间、依赖和规则变动的影响。
+
+第三方应用用这些入口即可接入。需要声明的是各类事件对应的业务键、来源依赖和结束证据。
+框架统一处理持久接收、游标、去重、挂起待办、提醒和短通知。
+
+## 三个模拟应用
+
+[运行模拟场景](examples/scenarios/README.md)可以试用 GitHub 协同开发、客服工单和私人助理。
+三个应用独立定义流程，共用同一个可通过命令行或本地 HTTP 访问的虚拟管理目标。
+
+## 架构与验证
+
+[程序架构](docs/architecture.md)包含运行时序、事件协议、存储与恢复策略。
+[设计思想](docs/design-rationale.md)解释 Loop、Workflow 和 Skill 的分工。
+[CCX 示例](examples/ccx/README.md)从 PR #250 后的脚本复用 GitHub 查询和角色核对，实现一个审核接入。
+
+本地回归覆盖独立项目接入、事件重发、恢复未写出的提示、来源失败、提醒与上报、回放以及
+CCX 的当前审核版本判断。生产接入还需要验证实际监控转送、会话按引用读取，以及具体业务回调。
+
+```sh
+python3 -B -m unittest discover -s tests -v
+```
