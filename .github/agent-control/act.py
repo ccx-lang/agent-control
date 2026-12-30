@@ -59,6 +59,10 @@ def read_text(path):
     return text.strip()
 
 
+def closed_issues(body):
+    return [int(number) for number in CLOSES.findall((body or "").replace("\r", ""))]
+
+
 def item(args, kind, *statuses):
     """Read an open Issue or pull request and check its status label."""
     raw = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}")
@@ -90,7 +94,7 @@ def comment(args, text, number=None):
 def require_approval(args, raw):
     reviews = [review for review in api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}/reviews?per_page=100")
                if (review.get("user") or {}).get("login") == login("reviewer") and review["commit_id"] == raw["head"]
-               and review["state"] in {"APPROVED", "CHANGES_REQUESTED"}]
+               and review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}]
     require(reviews and reviews[-1]["state"] == "APPROVED",
             f"{login('reviewer')} has not approved the current head {raw['head'][:10]}")
 
@@ -145,16 +149,25 @@ def claim(args):
         require(any((entry.get("user") or {}).get("login") == login(args.role) for entry in comments),
                 f"#{args.number} is in progress but was not claimed by {login(args.role)}")
     else:
-        set_status(args, raw, "status:in-progress")
+        # The comment proves the claim, so an interrupted one can be repeated.
         comment(args, "已领取，开始实现。")
+        set_status(args, raw, "status:in-progress")
     return args.number, "status:in-progress"
 
 
 def open_pull(args):
     item(args, "issue", "status:in-progress")
     body = read_text(args.body_file)
-    branch, _ = push(args, args.base)
-    raw = api(args.role, "POST", f"repos/{REPO}/pulls", {
+    branch = git("branch", "--show-current")
+    owner = REPO.split("/")[0]
+    existing = api(args.role, "GET", f"repos/{REPO}/pulls?state=open&head={owner}:{quote(branch)}&per_page=100")
+    for raw in existing:
+        # A pull request without a status label was left by an interrupted run.
+        require(raw["user"]["login"] == login(args.role) and args.number in closed_issues(raw["body"])
+                and not any(label["name"].startswith("status:") for label in raw["labels"]),
+                f"{branch} already has pull request #{raw['number']}")
+    push(args, args.base)
+    raw = existing[0] if existing else api(args.role, "POST", f"repos/{REPO}/pulls", {
         "title": args.title, "head": branch, "base": args.base, "body": f"Closes #{args.number}\n\n{body}"})
     set_status(args, raw, "status:review")
     return raw["number"], "status:review"
@@ -207,15 +220,19 @@ def require_checks(args, head):
                                       "--paginate", "--slurp"]))
     failed = [check["name"] for page in runs for check in page["check_runs"] if check["conclusion"] not in PASSED]
     status = api(args.role, "GET", f"repos/{REPO}/commits/{head}/status")
-    failed += [entry["context"] for entry in status["statuses"] if entry["state"] != "success"]
+    if status["total_count"] and status["state"] != "success":
+        failed.append(f"commit status {status['state']}")
     require(not failed, f"checks have not passed: {', '.join(failed)}")
 
 
 def merge(args):
     text = read_text(args.body_file)
     detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
-    # A merge whose cleanup was interrupted continues with the cleanup.
-    if not detail["merged"]:
+    if detail["merged"]:
+        # The label goes last, so it marks a merge whose cleanup was interrupted.
+        require(any(label["name"] == "status:approved" for label in detail["labels"]),
+                f"#{args.number} is already merged and cleaned up")
+    else:
         raw = pull(args, "status:approved")
         require_approval(args, raw)
         blocking = [url for _, _, url in open_threads(args)]
@@ -224,8 +241,7 @@ def merge(args):
         api(args.role, "PUT", f"repos/{REPO}/pulls/{args.number}/merge", {
             "merge_method": "squash", "sha": raw["head"], "commit_message": text,
             "commit_title": f"{raw['title']} (#{args.number})"})
-    set_status(args, detail, None)
-    for number in map(int, CLOSES.findall((detail["body"] or "").replace("\r", ""))):
+    for number in closed_issues(detail["body"]):
         issue = api(args.role, "GET", f"repos/{REPO}/issues/{number}")
         set_status(args, issue, None)
         if issue["state"] == "open":
@@ -237,6 +253,7 @@ def merge(args):
         branches = api(args.role, "GET", f"repos/{REPO}/git/matching-refs/heads/{quote(head['ref'])}")
         if any(ref["ref"] == f"refs/heads/{head['ref']}" and ref["object"]["sha"] == head["sha"] for ref in branches):
             api(args.role, "DELETE", f"repos/{REPO}/git/refs/heads/{quote(head['ref'])}")
+    set_status(args, detail, None)
     return args.number, "merged"
 
 

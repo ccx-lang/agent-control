@@ -23,3 +23,4 @@
 
 1. 在 PR 的分支上按审核意见和主管的要求修正、测试并提交。
 2. 推送并再次送审：`python3 .github/agent-control/act.py implementer submit N --body-file FILE`
+3. 需要主管决定才能继续时，写明问题和建议：`python3 .github/agent-control/act.py implementer block N --body-file FILE`

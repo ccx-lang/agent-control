@@ -34,6 +34,8 @@ class FakeGitHub:
         self.reviews = []
         self.threads = []
         self.checks = []
+        self.commit_status = {"total_count": 0, "state": "pending"}
+        self.more_threads = False
         self.branches = {"feat/topic": self.head}
         self.writes = []
 
@@ -52,6 +54,8 @@ class FakeGitHub:
         if (method, path) == ("POST", "/issues"):
             self.items[3] = {**self.items[1], "number": 3, "labels": [{"name": name} for name in body["labels"]]}
             return self.items[3]
+        if (method, path) == ("GET", "/pulls"):
+            return [self.pull()] if 2 in self.items and self.items[2]["state"] == "open" else []
         if (method, path) == ("POST", "/pulls"):
             self.items[2] = {"number": 2, "state": "open", "title": body["title"], "body": body["body"], "labels": [],
                              "user": {"login": bot(role)}, "pull_request": {}}
@@ -87,7 +91,7 @@ class FakeGitHub:
         if method == "DELETE" and path.startswith("/git/refs/heads/"):
             return self.branches.pop(path.removeprefix("/git/refs/heads/")) and None
         if path == f"/commits/{self.head}/status":
-            return {"statuses": []}
+            return self.commit_status
         raise AssertionError(f"unexpected GitHub call: {method} {path}")
 
     def pull(self, base="main"):
@@ -103,7 +107,7 @@ class FakeGitHub:
             next(entry for entry in self.threads if entry["id"] == body["variables"]["id"])["isResolved"] = True
             return None
         return {"data": {"repository": {"pullRequest": {"reviewThreads": {
-            "pageInfo": {"hasNextPage": False}, "nodes": self.threads}}}}}
+            "pageInfo": {"hasNextPage": self.more_threads}, "nodes": self.threads}}}}}
 
     def thread(self, name, kind="Bot"):
         self.threads.append({"id": f"thread-{len(self.threads)}", "isResolved": False, "comments": {"nodes": [
@@ -132,7 +136,8 @@ class GitHubActionTest(unittest.TestCase):
             self.module = importlib.import_module("act")
         self.hub = FakeGitHub()
         self.hub.local = self.hub.head
-        self.checkout = {"branch": "feat/topic", "status": "", "rev-parse": None}
+        self.checkout = {"branch": "feat/topic", "status": ""}
+        self.real_run = self.module.run
         for name, value in (("api", self.hub.api), ("run", self.hub.run), ("git", self.git)):
             patcher = patch.object(self.module, name, value)
             patcher.start()
@@ -154,6 +159,19 @@ class GitHubActionTest(unittest.TestCase):
             return None
         self.assertEqual(code, 0, err.getvalue())
         return json.loads(out.getvalue())
+
+    def interrupted(self, *arguments, method, path):
+        """Run an action whose first matching request fails."""
+        real = self.hub.api
+
+        def api(role, verb, target, body=None):
+            if (verb, target) == (method, f"{BASE}{path}"):
+                raise self.module.Refused("connection lost")
+            return real(role, verb, target, body)
+
+        with patch.object(self.module, "api", api), redirect_stderr(StringIO()) as err:
+            self.assertEqual(self.module.main([str(value) for value in arguments]), 1)
+        self.assertIn("connection lost", err.getvalue())
 
     def opened(self):
         self.act("implementer", "claim", 1, body=False)
@@ -205,9 +223,11 @@ class GitHubActionTest(unittest.TestCase):
     def test_push_needs_a_committed_feature_branch(self):
         self.act("implementer", "claim", 1, body=False)
         for change, message in (({"branch": "main"}, "switch to a feature branch"), ({"branch": ""}, "detached"),
+                                ({"branch": "release"}, "switch to a feature branch"),
                                 ({"status": " M file"}, "commit the changes first")):
             with self.subTest(change=change), patch.dict(self.checkout, change):
-                self.act("implementer", "open", 1, "--base", "main", "--title", "feat: Topic", refused=message)
+                base = "release" if change.get("branch") == "release" else "main"
+                self.act("implementer", "open", 1, "--base", base, "--title", "feat: Topic", refused=message)
         self.act("implementer", "open", 1, "--base", "main", "--title", "feat: Topic")
         self.act("lead", "return", 2)
         with patch.dict(self.checkout, {"branch": "other"}):
@@ -224,6 +244,8 @@ class GitHubActionTest(unittest.TestCase):
         self.hub.review("reviewer", "APPROVED", self.hub.head)
         self.hub.review("reviewer", "CHANGES_REQUESTED", self.hub.head)
         self.act("lead", "release", 2, body=False, refused="has not approved")
+        self.hub.reviews[-1]["state"] = "DISMISSED"
+        self.act("lead", "release", 2, body=False, refused="has not approved")
 
     def test_merge_stops_on_new_commits_open_threads_and_checks(self):
         self.approved()
@@ -239,6 +261,12 @@ class GitHubActionTest(unittest.TestCase):
             self.hub.checks = [{"name": "tests", "conclusion": conclusion}]
             self.act("lead", "merge", 2, refused="checks have not passed: tests")
         self.hub.checks = [{"name": "tests", "conclusion": "success"}]
+        self.hub.commit_status = {"total_count": 40, "state": "pending"}
+        self.act("lead", "merge", 2, refused="commit status pending")
+        self.hub.commit_status["state"] = "success"
+        self.hub.more_threads = True
+        self.act("lead", "merge", 2, refused="more than 100 review threads")
+        self.hub.more_threads = False
         self.act("lead", "merge", 2)
 
     def test_release_leaves_threads_of_other_people_open(self):
@@ -248,23 +276,67 @@ class GitHubActionTest(unittest.TestCase):
         self.act("lead", "release", 2, body=False)
         self.assertEqual([thread["isResolved"] for thread in self.hub.threads], [True, False])
 
-    def test_interrupted_merge_finishes_its_cleanup(self):
+    def test_interrupted_merge_finishes_its_cleanup_once(self):
         self.approved()
         self.act("lead", "release", 2, body=False)
-        real = self.hub.api
-
-        def interrupted(role, method, path, body=None):
-            if path == f"{BASE}/issues/1" and method == "PATCH":
-                raise self.module.Refused("connection lost")
-            return real(role, method, path, body)
-
-        with patch.object(self.module, "api", interrupted), redirect_stderr(StringIO()):
-            self.assertEqual(self.module.main(["lead", "merge", "2", "--body-file", str(self.text)]), 1)
+        self.interrupted("lead", "merge", 2, "--body-file", self.text, method="PATCH", path="/issues/1")
         self.assertTrue(self.hub.merged)
-        self.hub.branches["feat/topic"] = "moved"
         self.act("lead", "merge", 2)
-        self.assertEqual(self.hub.items[1]["state"], "closed")
-        self.assertEqual(self.hub.branches, {"feat/topic": "moved"})
+        self.assertEqual((self.hub.items[1]["state"], self.hub.status(2), self.hub.branches), ("closed", [], {}))
+        self.hub.items[1]["state"] = "open"
+        self.act("lead", "merge", 2, refused="already merged and cleaned up")
+
+    def test_merge_deletes_only_its_own_unchanged_branch(self):
+        self.approved()
+        self.act("lead", "release", 2, body=False)
+        self.hub.branches = {"feat/topic": "moved", "feat/topic-2": self.hub.head}
+        self.act("lead", "merge", 2)
+        self.assertEqual(self.hub.branches, {"feat/topic": "moved", "feat/topic-2": self.hub.head})
+
+    def test_merge_keeps_the_branch_of_a_fork(self):
+        self.approved()
+        self.act("lead", "release", 2, body=False)
+        real = self.hub.pull
+        with patch.object(self.hub, "pull", lambda: {**real(), "head": {**real()["head"], "repo": {"full_name": "a/b"}}}):
+            self.act("lead", "merge", 2)
+        self.assertIn("feat/topic", self.hub.branches)
+
+    def test_interrupted_claim_and_open_can_be_repeated(self):
+        self.interrupted("implementer", "claim", 1, method="PUT", path="/issues/1/labels")
+        self.act("implementer", "claim", 1, body=False)
+        self.act("implementer", "claim", 1, body=False)
+        opening = ("implementer", "open", 1, "--base", "main", "--title", "feat: Topic")
+        self.interrupted(*opening, "--body-file", self.text, method="PUT", path="/issues/2/labels")
+        self.assertEqual(self.hub.status(2), [])
+        self.act(*opening)
+        self.assertEqual(self.hub.status(2), ["status:review"])
+        self.assertEqual([path for _, method, path, _ in self.hub.writes if (method, path) == ("POST", f"{BASE}/pulls")],
+                         [f"{BASE}/pulls"])
+        self.act(*opening, refused="already has pull request #2")
+
+    def test_items_in_an_unexpected_state_are_refused(self):
+        self.act("lead", "ready", 1, body=False, refused="already has status:ready")
+        self.act("lead", "release", 1, body=False, refused="#1 is not a pull request")
+        self.hub.items[1]["labels"].append({"name": "status:blocked"})
+        self.act("implementer", "claim", 1, body=False, refused="status:ready, status:blocked")
+        self.hub.items[1].update(labels=[{"name": "status:ready"}], state="closed")
+        self.act("implementer", "claim", 1, body=False, refused="is closed")
+
+    def test_reviewer_cannot_review_its_own_pull_request(self):
+        self.opened()
+        self.hub.items[2]["user"] = {"login": bot("reviewer")}
+        self.act("reviewer", "approve", 2, "--head", self.hub.head, refused="its own pull request")
+
+    def test_commands_run_with_the_token_of_the_role(self):
+        completed = subprocess.CompletedProcess([], 0, "{}", "")
+        with patch.object(self.module, "environment", lambda role: {"GH_TOKEN": f"token of {role}"}), \
+                patch.object(subprocess, "run", return_value=completed) as run:
+            self.real_run("reviewer", ["gh", "api", "user"])
+        self.assertEqual(run.call_args.kwargs["env"], {"GH_TOKEN": "token of reviewer"})
+        with patch.object(self.module, "environment", side_effect=RuntimeError("no private key")), \
+                patch.object(subprocess, "run") as run, self.assertRaisesRegex(RuntimeError, "no private key"):
+            self.real_run("reviewer", ["gh", "api", "user"])
+        run.assert_not_called()
 
     def test_blocked_item_resumes_in_a_status_that_fits(self):
         self.act("implementer", "block", 1)
