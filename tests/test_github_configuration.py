@@ -242,6 +242,24 @@ class GitHubConfigurationTest(unittest.TestCase):
         self.assertEqual(len({first["id"], second["id"], third["id"]}), 3)
         self.assertEqual(replay(app, self.store.history())["differences"], [])
 
+    def test_reopened_items_are_dispatched_again(self):
+        for role, kind, label in (("reviewer", "pulls", "status:review"), ("lead", "pulls", "status:approved"),
+                                  ("implementer", "issues", "status:ready")):
+            with self.subTest(label=label):
+                self.store = Store(self.store.path.with_name(f"{role}.sqlite3"))
+                self.store.initialize()
+                app, collect = self.load(role=role)
+                item = (pull if kind == "pulls" else issue)(1, label)
+                timeline = [label_event(10, label)]
+                github = GitHubFixture(histories={1: timeline}, **{kind: [item]})
+                first = self.new_work(self.check(app, collect, github))[1]
+                setattr(github, kind, [])
+                closed = self.check(app, collect, github, now=1)
+                self.assertEqual(closed.tasks[first["id"]]["state"], "cancelled")
+                setattr(github, kind, [item])
+                timeline.append({"id": 11, "event": "reopened", "created_at": "2026-12-29T18:00:11Z"})
+                self.assertEqual(self.new_work(self.check(app, collect, github, now=2)).keys(), {1})
+
 
 class GitHubAppTest(unittest.TestCase):
     def setUp(self):
@@ -290,6 +308,25 @@ class GitHubAppTest(unittest.TestCase):
         remote = subprocess.run(["git", "ls-remote", "--get-url", "git@github.com:owner/name.git"], env=environment,
                                 capture_output=True, text=True, check=True, timeout=10)
         self.assertEqual(remote.stdout.strip(), "https://github.com/owner/name.git")
+        self.assertEqual(environment["GIT_SSH_COMMAND"], "false")
+
+    def test_session_hides_personal_credentials(self):
+        home = self.keys / "home"
+        home.mkdir()
+        (home / ".gitconfig").write_text(
+            '[credential]\n\thelper = "!echo username=me; echo password=personal; :"\n'
+            '[credential "https://github.com"]\n\thelper = "!echo username=me; echo password=personal; :"\n')
+        personal = {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": "personal", "GITHUB_TOKEN": "personal"}
+        fill = ["git", "credential", "fill"]
+        options = {"input": "protocol=https\nhost=github.com\n\n", "capture_output": True, "text": True, "timeout": 10}
+        with patch.dict(os.environ, personal):
+            self.assertIn("personal", subprocess.run(fill, **options).stdout)
+            session = [sys.executable, "-B", str(CONFIG / "session.py")]
+            self.assertNotEqual(subprocess.run([*session, *fill], **options).returncode, 0)
+            shown = subprocess.run([*session, "env"], **options).stdout
+        self.assertNotIn("personal", shown)
+        self.assertIn(f"GH_CONFIG_DIR={self.keys / 'no-login'}\n", shown)
+        self.assertIn("GIT_SSH_COMMAND=false\n", shown)
 
 
 if __name__ == "__main__":

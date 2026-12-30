@@ -31,23 +31,23 @@ chmod 600 ~/.config/ccx-agent/*.pem
 
 ## 启动角色会话
 
-机器上登录过个人账号时，漏写 `github_app.py` 的 `gh` 或 `git push` 会以个人账号执行。所以每次都这样启动角色会话，让这类命令直接报错：
+机器上有个人登录时，漏写 `github_app.py` 的 `gh` 或 `git push` 会以个人账号执行。所以每次都用 [session.py](../.github/agent-control/session.py) 启动角色会话，让这类命令直接报错：
 
 ```sh
-mkdir -p ~/.config/ccx-agent/no-login
-GH_CONFIG_DIR=~/.config/ccx-agent/no-login GIT_SSH_COMMAND=false claude
+python3 .github/agent-control/session.py claude   # 或 codex
 ```
 
-启动 Codex 时把 `claude` 换成 `codex`。空的 `GH_CONFIG_DIR` 使会话看不到个人的 `gh` 登录，`GIT_SSH_COMMAND=false` 使 `git` 不能使用个人的 SSH 密钥。经 `github_app.py` 运行的命令不受影响，其他终端也不受影响。
+它让这个会话看不到个人的 `gh` 登录、SSH 密钥和 Git 凭据助手。经 `github_app.py` 运行的命令和其他终端不受影响。
 
-会话开始时先核对，两条命令都应失败：
+会话开始时先核对，三条命令都应失败：
 
 ```sh
 gh api user
 git ls-remote git@github.com:ccx-lang/agent-control.git
+printf 'protocol=https\nhost=github.com\n\n' | git credential fill >/dev/null
 ```
 
-任何一条成功，说明环境变量没有传到会话执行的命令，先解决再开始工作。这项防护用来避免误用，不能阻止有意绕过。需要隔离时，用单独的系统用户或机器运行角色会话。
+任何一条成功，说明设置没有传到会话执行的命令，先解决再开始工作。这项防护用来避免误用，不能阻止有意绕过。需要隔离时，用单独的系统用户或机器运行角色会话。
 
 ## 使用
 
