@@ -2,6 +2,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -40,6 +41,54 @@ class VirtualTargetTest(unittest.TestCase):
     def action(self, scenario, ident, action, data=None, *, actor="agent", expected=200):
         return self.call(f"/{scenario}/records/{ident}/actions/{action}", method="POST",
                          payload={"data": data or {}, "actor": actor}, expected=expected)
+
+    def github_controller(self, *args, target=None, status=0):
+        env = {**os.environ, "AGENT_CONTROL_DEMO_DB": str(target or self.target.path)}
+        env.pop("AGENT_CONTROL_DEMO_URL", None)
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "agent_control", str(EXAMPLES / "github.py"), *args,
+             "--state", str(self.target.path.with_name("controller.sqlite3"))],
+            cwd=EXAMPLES.parents[1], env=env, text=True, capture_output=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, status, result.stderr)
+        return [json.loads(line) for line in result.stdout.splitlines()], result.stderr
+
+    def test_missing_target_preserves_pending_work_until_recovery(self):
+        self.target.seed("github")
+        (opened,), _ = self.github_controller("wait", "--timeout", "0")
+        missing = self.target.path.with_name("missing.sqlite3")
+        notices, diagnostic = self.github_controller("wait", "--timeout", "0", target=missing, status=3)
+        self.assertEqual(notices, [])
+        (pending,), _ = self.github_controller("pending")
+        self.assertEqual([(task["id"], task["blocked"]) for task in pending], [(opened["task"], True)])
+        self.assertIn(str(missing), diagnostic)
+        self.assertIn("AGENT_CONTROL_DEMO_DB", diagnostic)
+        (explanation,), _ = self.github_controller("explain")
+        self.assertIn("unavailable sources: github", explanation["reasons"]["implement-issue"])
+
+        self.target.act("github", "issue-18", "open-pr", {"pull_request": 42, "head": "sha-42"})
+        self.target.act("github", "issue-18", "record-ci", {"head": "sha-42", "result": "passed"}, "ci")
+        (review,), _ = self.github_controller("wait", "--timeout", "0")
+        self.assertEqual(review["event"], "github.review-pr")
+        (completed,), _ = self.github_controller("task", opened["task"])
+        self.assertEqual(completed["state"], "done")
+        self.target.act("github", "issue-18", "review-pr", {"head": "sha-42", "verdict": "changes_requested"})
+        self.github_controller("wait", "--timeout", "0", status=3)
+        self.assertEqual(self.github_controller("pending")[0], [[]])
+        self.assertEqual(self.github_controller("replay")[0][0]["differences"], [])
+
+    def test_missing_target_snapshot_reports_service_unavailable(self):
+        result = self.call("/github/snapshot", expected=503)
+        self.assertIn(str(self.target.path), result["error"])
+
+    def test_failed_ci_does_not_dispatch_review(self):
+        self.target.seed("github")
+        self.github_controller("wait", "--timeout", "0")
+        self.target.act("github", "issue-18", "open-pr", {"pull_request": 42, "head": "sha-42"})
+        self.target.act("github", "issue-18", "record-ci", {"head": "sha-42", "result": "failed"}, "ci")
+        notices, _ = self.github_controller("wait", "--timeout", "0", status=3)
+        self.assertEqual(notices, [])
+        self.assertEqual(self.github_controller("pending")[0], [[]])
 
     def test_github_durable_events_and_gate_on_current_ci(self):
         event, = self.call("/github/seed", method="POST")["events"]

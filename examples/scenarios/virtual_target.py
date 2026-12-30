@@ -81,7 +81,7 @@ class VirtualTarget:
         if type(after) is not int or after < 0:
             raise ValueError("after must be a nonnegative integer")
         if not self.path.exists():
-            return {"records": {}, "events": [], "cursor": after}
+            raise FileNotFoundError(f"virtual target database not found: {self.path}; check AGENT_CONTROL_DEMO_DB")
         with self.connect() as db:
             db.execute("BEGIN")
             records = {key: json.loads(body) for key, body in db.execute(
@@ -172,7 +172,7 @@ def http_app(target):
             status, result = "409 Conflict", {"error": str(error)}
         except ValueError as error:
             status, result = "400 Bad Request", {"error": str(error)}
-        except sqlite3.Error as error:
+        except (OSError, sqlite3.Error) as error:
             status, result = "503 Service Unavailable", {"error": str(error)}
         body = encode(result).encode("utf-8")
         start_response(status, [("Content-Type", "application/json; charset=utf-8"),
@@ -212,7 +212,6 @@ def main():
         elif args.command == "act":
             print(encode(target.act(args.scenario, args.record, args.action, json.loads(args.data), args.actor)))
         else:
-            target.initialize()
             with make_server("127.0.0.1", args.port, http_app(target)) as server:
                 print(f"virtual target: http://127.0.0.1:{server.server_port}", file=sys.stderr, flush=True)
                 server.serve_forever()

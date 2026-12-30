@@ -42,6 +42,8 @@ python3 examples/scenarios/virtual_target.py act github issue-18 record-ci \
   --actor ci --data '{"head":"demo-head","result":"passed"}'
 ```
 
+如果虚拟目标的数据库无法读取，监听保留待办并在标准错误报告查询故障，`explain` 会显示不可用的来源。恢复原来的数据库后，监听根据最新记录继续处理。
+
 ## 虚拟服务接口
 
 用 `virtual_target.py show SCENARIO` 看当前记录，用 `virtual_target.py events SCENARIO` 输出
@@ -50,6 +52,7 @@ python3 examples/scenarios/virtual_target.py act github issue-18 record-ci \
 
 若要将管理目标放在独立进程中，启动本地 HTTP 服务，并在控制器进程中设置
 `AGENT_CONTROL_DEMO_URL=http://127.0.0.1:8770`。应用适配器会通过 HTTP 获取同样的状态和事件。
+虚拟目标由 `seed` 初始化。数据库无法读取时，HTTP 查询返回 503。
 
 ```sh
 python3 examples/scenarios/virtual_target.py serve --port 8770
