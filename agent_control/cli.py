@@ -11,9 +11,9 @@ import sys
 import threading
 
 from .api import json_text, name, positive_seconds, timestamp
-from .engine import decide
+from .engine import decide, notice_reason
 from .receiver import MAX_EVENT_BYTES, receive
-from .runner import probe, run, task_for
+from .runner import probe, public_notice, run, task_for
 from .starter import start_project
 from .store import EventBacklogFull, Store, state_path
 from .workflow import load_application
@@ -29,7 +29,8 @@ def present_task(task, ident):
     if task["state"] in {"done", "cancelled"}:
         return {key: task[key] for key in ("id", "state", "blocked", "detail") if key in task}
     return {key: task[key] for key in
-            ("id", "key", "state", "step", "title", "blocked", "detail", "instruction", "references", "data")
+            ("id", "key", "state", "step", "title", "step_ref", "message", "event", "blocked", "detail", "instruction",
+             "references", "data")
             if key in task}
 
 
@@ -191,7 +192,13 @@ def main(argv=None):
             store.initialize()
             emit_json(receive(application.controller, store, read_event(event_file)))
         elif args.mode == "task":
-            emit_json(present_task(task_for(store, role, args.item), args.item))
+            task = present_task(task_for(store, role, args.item), args.item)
+            if "data" in task:
+                task["check"] = ["agent-control", str(application.script), "task", args.item, "--state", str(store.path)]
+                if notice := store.latest_task_notice(args.item):
+                    notice["reason"] = notice_reason(notice["kind"], notice.get("trigger_types", ()))
+                    task["notice"] = notice
+            emit_json(task)
         elif args.mode == "cancel":
             emit_json(present_task(store.cancel(args.item, args.reason), args.item))
         elif args.mode == "discard":
@@ -212,7 +219,11 @@ def main(argv=None):
             if args.probe:
                 with redirect_stdout(sys.stderr):
                     result = probe(application, store.batch(application.controller, timestamp()))
-                emit_json({"reasons": result.reasons, "notices": result.notices})
+                notices = []
+                for notice in result.notices:
+                    task = result.tasks[notice["task"]]
+                    notices.append(public_notice(notice, task, task["step_ref"], role))
+                emit_json({"reasons": result.reasons, "notices": notices})
             else:
                 emit_json({"role": role, "steps": [step.id for step in application.workflow.steps]})
         elif args.mode == "explain":

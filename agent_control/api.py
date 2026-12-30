@@ -90,6 +90,7 @@ class Candidate:
     data: dict = field(default_factory=dict)
     consumes: tuple = ()
     order: Optional[int] = None
+    message: Optional[dict] = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,14 @@ class Outcome:
     detail: str = ""
     progress: object = MISSING
     consumes: tuple = ()
+
+
+def complete_when_absent(task, snapshot):
+    """Use only when the snapshot lists every pending task by its item identity."""
+    identity = task.get("route_item", task["key"])
+    if identity not in snapshot:
+        return Outcome("done", "item left the application's pending list")
+    return Outcome()
 
 
 @dataclass(frozen=True)
@@ -116,15 +125,17 @@ class Source:
     collect: Optional[Callable]
     every: float
     fresh_for: Optional[float]
+    status: Optional[Callable] = None
 
 
 class Controller:
     """Application declarations. Callbacks are invoked by the controller runner."""
 
-    def __init__(self, role, workflow="workflow.md", *, source_failure_after=600, callback_failure_after=600,
+    def __init__(self, role, workflow="workflow.md", *, event_table=None, source_failure_after=600, callback_failure_after=600,
                  backlog_events=1_000, backlog_bytes=4_000_000):
         self.role = name(role)
         self.workflow = workflow
+        self.event_table = event_table
         self.source_failure_after = positive_seconds(source_failure_after)
         self.callback_failure_after = positive_seconds(callback_failure_after)
         if any(type(limit) is not int or limit < 1 for limit in (backlog_events, backlog_bytes)):
@@ -136,15 +147,18 @@ class Controller:
         self.conditions = {}
         self.tracking = {}
 
-    def source(self, source, collect=None, *, every=60, fresh_for=None):
+    def source(self, source, collect=None, *, every=60, fresh_for=None, status=None):
         source = name(source)
         if source in self.sources:
             raise ValueError(f"source already registered: {source}")
         if collect is not None and not callable(collect):
             raise ValueError(f"source must be callable: {source}")
+        if status is not None and (collect is None or not callable(status)):
+            raise ValueError(f"source status must be callable and requires a query source: {source}")
         self.sources[source] = Source(
             collect, positive_seconds(every),
             positive_seconds(fresh_for) if fresh_for is not None else None,
+            status,
         )
 
     def condition(self, function):

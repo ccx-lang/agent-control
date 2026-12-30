@@ -75,7 +75,7 @@ class EventRetentionTest(unittest.TestCase):
         self.assertEqual(self.store.batch(self.controller, time.time())["sources"]["command"]["snapshot"]["stdout"],
                          "failed\n")
         notice, = map(json.loads, out.getvalue().splitlines())
-        self.assertEqual(notice["kind"], "new")
+        self.assertNotIn("kind", notice)
         self.assertEqual(self.store.tasks()[0]["key"], "test-failed")
         batch = self.store.batch(self.controller, time.time())
         self.assertEqual(batch["events"], [])
@@ -192,7 +192,7 @@ class EventRetentionTest(unittest.TestCase):
         self.assertEqual({task["key"] for task in self.store.tasks()},
                          {f"{source}/{number}" for source in reads for number in range(1, total + 1)})
         self.assertEqual(self.store.batch(self.controller, clock)["events"], [])
-        self.assertEqual(sum(json.loads(line)["kind"] == "new" for line in out.getvalue().splitlines()), 2 * total)
+        self.assertEqual(sum("kind" not in json.loads(line) for line in out.getvalue().splitlines()), 2 * total)
 
     def test_polled_batches_ignore_push_capacity_and_commit_snapshot_cursor_and_events(self):
         self.controller.source("feed", lambda cursor, now: SourceResult(), fresh_for=5)

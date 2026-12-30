@@ -4,9 +4,10 @@
 
 | 部分 | 文件 | 负责 |
 | --- | --- | --- |
-| 控制器 | [control.py](../.github/agent-control/control.py) | 判断什么时候轮到谁，发出通知 |
-| 流程 | [lead.md](../.github/agent-control/lead.md)、[implementer.md](../.github/agent-control/implementer.md)、[reviewer.md](../.github/agent-control/reviewer.md) | 写明每一步做什么、运行哪条命令 |
-| Skill | [github-skills.md](../.github/agent-control/github-skills.md) | 说明怎样判断、怎样做好 |
+| 查询适配器 | [control.py](../.github/agent-control/control.py) | 把 GitHub 标签、审核和撤回状态转换为事件名 |
+| 事件表 | [events.json](../.github/agent-control/events.json) | 把事件名映射到三个角色的流程步骤 |
+| 流程 | [lead.md](../.github/agent-control/lead.md)、[implementer.md](../.github/agent-control/implementer.md)、[reviewer.md](../.github/agent-control/reviewer.md) | 写明依赖、行动目标和 Skill 引用 |
+| Skill | [github-skills.md](../.github/agent-control/github-skills.md) | 说明处理步骤和对应命令 |
 | 操作脚本 | [act.py](../.github/agent-control/act.py) | 用角色的身份核对并执行，拒绝不符合流程的操作 |
 
 App 的创建、权限和私钥见 [GitHub App 配置](github-app-setup.md)。`python3 .github/agent-control/act.py --help` 列出全部操作。
@@ -61,9 +62,9 @@ codex-monitor --watch --name "GitHub 协作 $role" -- \
   agent-control "$control" --state "$state"
 ```
 
-Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后台监控时，反复运行 `agent-control "$control" wait --timeout 120 --state "$state"`，退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限，每条命令只运行一次 `wait`。通知里的 `@github-skills.md#章节` 指 `.github/agent-control/` 下的文件。
+Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后台监控时，反复运行 `agent-control "$control" wait --timeout 120 --state "$state"`，退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限，每条命令只运行一次 `wait`。
 
-监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。换机器后，新的状态库会从 GitHub 当前状态重建待办。
+监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。收到通知后，从 `step` 定位 `.github/agent-control/` 中的流程步骤，再使用该步骤 `refs` 里的 Skill。用 `agent-control "$control" task ID --state "$state"` 核对任务，`ID` 取通知的 `task`，`message` 的 `issue` 或 `pull` 是 GitHub 事项号。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
 ## Webhook 与定时查询
 

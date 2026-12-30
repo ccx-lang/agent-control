@@ -1,5 +1,7 @@
 # Programmable Agent Control Model
 
+写好 Markdown 流程和 Skill，填写 `events.json`，再运行控制器。通过 HTTP 或命令行发送事件的项目可以直接使用 `init` 生成的 `control.py`。
+
 **可编程 Agent 控制模型：程序决定什么时候做、做什么、满足什么条件才做，Agent 负责推理和执行。**
 
 `agent-control` 是这个模型的工具库。它用事件和提示词驱动已经打开的 Agent 会话，
@@ -14,12 +16,12 @@
 | 组成 | 作用 | 写在哪里 |
 | --- | --- | --- |
 | 事件感知 | 接收或查询外部事件和状态 | `control.py` 的事件源 |
-| 程序控制 | 判断何时派发、是否完成 | `control.py` 的条件和跟踪函数 |
+| 程序控制 | 判断何时派发、是否完成 | `events.json` 的映射，或 `control.py` 的条件和跟踪函数 |
 | 工作流程 | 编排步骤、依赖、名额和提醒 | `workflow.md` |
 | 工作能力 | 说明每一步怎么做 | Skill，用 `@文件#章节` 引用 |
 
-Loop 让工作持续推进，Workflow 规定步骤，Skill 提供做法。这个模型用可编程的条件把三者连起来。
-框架处理事件去重、任务记录、重启恢复、提醒和回放。业务判断由应用编写，也可以让 Agent 按项目需要改造。
+Loop 让工作持续推进，Workflow 规定步骤，Skill 提供做法。事件映射把三者连起来，复杂的业务规则可由应用编写。
+框架处理事件去重、任务记录、重启恢复、提醒和回放。
 [设计思想](docs/design-rationale.md)
 
 ## 安装
@@ -44,28 +46,26 @@ cd /tmp/review-demo
 agent-control control.py check
 ```
 
-项目由 `control.py`、`workflow.md`、`rule.md` 和 `skills.md` 组成。
-`control.py` 注册名为 `documents` 的事件源，并判断何时安排审核、何时确认完成。
-`workflow.md` 将这些判断和 `@skills.md#review` 连起来。已有会话按 `rule.md` 启动监听。
+`events.json` 让 `documents` 源的 `document.review_requested` 事件派发审核，并在收到相同 `data.key` 的 `document.reviewed` 时完成待办。`workflow.md` 用 `@skills.md#review` 引用审核方法。已有会话按 `rule.md` 启动监听。
 
 也可以先在终端走完一轮。以下命令使用独立的 SQLite 文件，便于直接查看行为。
 
 ```sh
 agent-control control.py emit --state ./review.sqlite3 <<'JSON'
-{"version":1,"source":"documents","id":"req-42","type":"document.review_requested","data":{"path":"brief.md"}}
+{"version":1,"source":"documents","id":"req-42","type":"document.review_requested","data":{"key":"review-42","path":"brief.md"}}
 JSON
 agent-control control.py wait --state ./review.sqlite3 --timeout 2
 agent-control control.py pending --state ./review.sqlite3
 ```
 
-`wait` 输出一行 JSON，其中 `task` 是任务 ID，`references` 是所需引用。运行 `check` 字段给出的命令查看当前任务状态和数据。Agent 已经掌握所指章节时直接使用，缺少时自行查阅项目文档。
+`wait` 输出一行 JSON。`step` 指向流程步骤，步骤的 `技能` 或 `refs` 再指向具体做法。Agent 复用上下文里的当前内容，缺少或发现文档更新时按引用读取。用 `agent-control control.py task ID --state ./review.sqlite3` 查看任务状态和数据，`ID` 取通知的 `task`。
 [通知字段](docs/architecture.md#通知与会话协议)
 
 模拟应用取得审核结果，再检查待办是否结束。
 
 ```sh
 agent-control control.py emit --state ./review.sqlite3 <<'JSON'
-{"version":1,"source":"documents","id":"result-42","type":"document.reviewed","data":{"request":"req-42"}}
+{"version":1,"source":"documents","id":"result-42","type":"document.reviewed","data":{"key":"review-42"}}
 JSON
 agent-control control.py wait --state ./review.sqlite3 --timeout 1
 agent-control control.py pending --state ./review.sqlite3
@@ -79,16 +79,13 @@ agent-control control.py replay --state ./review.sqlite3
 
 ## 接入自己的应用
 
-1. 在 `control.py` 注册接收事件的来源，或注册返回 `SourceResult` 的查询函数。框架提供定时和命令适配器。
-2. 使用 `@controller.condition` 产生带稳定业务键的 `Candidate`。使用 `@controller.track` 返回 `Outcome`，
-   按你的业务记录明确区分完成、取消、暂缓、待处理和证据不足。
-3. 在 `workflow.md` 为每一步声明稳定编号和来源依赖，用 `@文件#章节` 引用处理方法或角色规则。
-4. 用 `check` 检查注册与格式。用 `check --probe` 显式查询来源并预览待办，
-   用 `explain` 和 `replay` 检查时间、依赖和规则变动的影响。
+1. 在 `workflow.md` 为每一步声明稳定编号和来源依赖，用 `@文件#章节` 引用处理方法。
+2. 在 `events.json` 里将某个源的事件映射到流程步骤。推送来源的条目同时给出完成事件。
+3. 用 `check` 检查配置。用 `check --probe` 查询来源并预览待办，用 `explain` 和 `replay` 检查规则效果。
 
-第三方应用用这些入口即可接入。需要声明的是各类事件对应的业务键、来源依赖和结束证据。
+接入 GitHub 一类需要主动查询的管理目标时，在 `control.py` 注册查询适配器及该来源共用的状态函数。对派发或跟踪有专门规则的步骤，可用 `@controller.condition` 和 `@controller.track` 编写判断。[事件映射与应用接口](docs/design.md#eventsjson)
+
 框架统一处理持久接收、游标、去重、挂起待办、提醒和短通知。
-[流程格式与升级方式](docs/design.md#workflowmd)
 
 ## 三个模拟应用
 

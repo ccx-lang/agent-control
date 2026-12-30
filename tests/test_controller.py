@@ -29,7 +29,7 @@ class IntegrationTest(unittest.TestCase):
         self.state = self.project.parent / "state.sqlite3"
         self.exec("init", str(self.project))
 
-    def exec(self, *args, payload=None, status=0, error=None):
+    def exec(self, *args, payload=None, status=0, error=None, quiet=False):
         result = subprocess.run(
             [sys.executable, "-B", "-m", "agent_control", *args],
             cwd=self.project.parent,
@@ -39,10 +39,42 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         if error is not None:
             self.assertIn(error, result.stderr)
+        if quiet:
+            self.assertEqual(result.stderr, "")
         return [json.loads(line) for line in result.stdout.splitlines()]
 
     def control(self, *args, **kwargs):
         return self.exec(str(self.project / "control.py"), *args, "--state", str(self.state), **kwargs)
+
+    def test_check_accepts_long_and_empty_workflow_bodies_without_warning(self):
+        workflow = self.project / "workflow.md"
+        workflow.write_text("## Review document\n- id: review-document\n"
+                            "- needs: documents\n- refs: @skills.md#review\n\n"
+                            + "Long instructions " * 8, encoding="utf-8")
+        self.control("check", quiet=True)
+        self.control("check", "--probe", quiet=True)
+        workflow.write_text(workflow.read_text(encoding="utf-8").split("\n\n", 1)[0], encoding="utf-8")
+        self.assertEqual(self.control("check"), [{"role": "reviewer", "steps": ["review-document"]}])
+
+    def test_task_query_keeps_notice_diagnostics_and_lookup_command(self):
+        data = {"title": "External message"}
+        event = Event("documents", "one", "document.review_requested", {"key": "one", **data})
+        self.control("emit", payload=json.dumps(event.as_dict()))
+        preview, = self.control("check", "--probe")
+        notice, = self.control("wait", "--timeout", "0")
+        self.assertEqual(preview["notices"], [notice])
+        self.assertEqual(notice, {"event": "document.review_requested", "task": notice["task"],
+                                  "step": "@workflow.md#Review document"})
+        task, = self.control("task", notice["task"])
+        self.assertEqual(task["data"], data)
+        self.assertEqual(task["references"], ["@skills.md#review"])
+        self.assertEqual(task["instruction"], "Review the document.")
+        self.assertEqual(task["notice"]["id"], notice["task"] + ":new:0:0")
+        self.assertEqual(task["notice"]["reason"], "dispatch condition matched")
+        self.assertEqual(task["notice"]["generation"], 0)
+        self.assertEqual(task["notice"]["reminder_count"], 0)
+        self.assertEqual(task["check"], ["agent-control", str((self.project / "control.py").resolve()),
+                                         "task", notice["task"], "--state", str(self.state.resolve())])
 
     def test_explain_rejects_unknown_step_with_or_without_a_check(self):
         for recorded in (False, True):
@@ -94,32 +126,39 @@ class IntegrationTest(unittest.TestCase):
                 self.assertEqual("first query of slow" in result.stderr, expected, result.stderr)
 
     def test_new_project_from_push_to_finish_and_replay(self):
-        control = self.project / "control.py"
-        source = control.read_text()
-        control.write_text(source.replace("    for event in ctx.events:",
-                                          "    print('application diagnostic')\n    for event in ctx.events:"),
-                           encoding="utf-8")
-        workflow = self.project / "workflow.md"
-        content = workflow.read_text()
-        workflow.write_text(content.replace("- 条件: requested",
-                                            "- 触发: document.review_requested\n- 条件: requested"),
-                            encoding="utf-8")
         self.assertEqual(self.control("check")[0]["role"], "reviewer")
-        payload = Event("documents", "request", "document.review_requested", {"path": "brief.md"})
+        payload = Event("documents", "request", "document.review_requested", {"key": "review-42", "path": "brief.md"})
         self.assertFalse(self.control("emit", payload=json.dumps(payload.as_dict()))[0]["duplicate"])
         self.assertTrue(self.control("emit", payload=json.dumps(payload.as_dict()))[0]["duplicate"])
         notice, = self.control("wait", "--timeout", "1")
-        self.assertEqual(notice["references"], ["@skills.md#review"])
+        self.assertEqual(notice["step"], "@workflow.md#Review document")
         self.assertNotIn("brief.md", json.dumps(notice))
         self.assertNotIn("Read the requested document", json.dumps(notice))
         self.assertEqual(self.control("task", notice["task"])[0]["data"], {"path": "brief.md"})
         self.control("wait", "--timeout", "0", status=3)
-        result = Event("documents", "review", "document.reviewed", {"request": "request"})
+        result = Event("documents", "review", "document.reviewed", {"key": "review-42"})
         self.control("emit", payload=json.dumps(result.as_dict()))
         self.control("wait", "--timeout", "0", status=3)
         self.assertEqual(self.control("task", notice["task"])[0]["state"], "done")
         self.assertEqual(self.control("pending"), [[]])
         self.assertEqual(self.control("replay")[0]["differences"], [])
+
+    def test_new_project_adds_a_second_step_without_editing_python(self):
+        workflow = self.project / "workflow.md"
+        with workflow.open("a", encoding="utf-8") as file:
+            file.write("\n## Archive document\n- id: archive\n- needs: documents\n")
+        table = self.project / "events.json"
+        entries = json.loads(table.read_text(encoding="utf-8"))
+        entries["documents"]["document.archive"] = {"step": "@workflow.md#Archive document", "done": "document.archived"}
+        table.write_text(json.dumps(entries), encoding="utf-8")
+        request = Event("documents", "start", "document.archive", {"key": "one"})
+        self.control("emit", payload=json.dumps(request.as_dict()))
+        notice, = self.control("wait", "--timeout", "1")
+        self.assertEqual(notice["step"], "@workflow.md#Archive document")
+        result = Event("documents", "finish", "document.archived", {"key": "one"})
+        self.control("emit", payload=json.dumps(result.as_dict()))
+        self.control("wait", "--timeout", "0", status=3)
+        self.assertEqual(self.control("task", notice["task"])[0]["state"], "done")
 
 
 class RuntimeTest(unittest.TestCase):

@@ -443,19 +443,22 @@ class GitHubActionTest(unittest.TestCase):
         self.text.write_text(" \n", encoding="utf-8")
         self.act("lead", "create", "--title", "Topic", refused="is empty")
 
-    def test_every_command_in_the_workflows_is_valid(self):
+    def test_each_role_command_is_valid_and_documented_once_in_the_skill(self):
+        roles = ("lead", "implementer", "reviewer")
+        pattern = r"`python3 \.github/agent-control/act\.py ([^`]+)`"
+        for role in roles:
+            workflow = (CONFIG / f"{role}.md").read_text(encoding="utf-8")
+            self.assertNotRegex(workflow, pattern)
+        skill = (CONFIG / "github-skills.md").read_text(encoding="utf-8")
         commands = []
-        for role in ("lead", "implementer", "reviewer"):
-            text = (CONFIG / f"{role}.md").read_text(encoding="utf-8")
-            found = re.findall(r"`python3 \.github/agent-control/act\.py ([^`]+)`", text)
-            self.assertTrue(found)
-            commands += [(role, command) for command in found]
-        commands += [("lead", command) for command in re.findall(
-            r"`python3 \.github/agent-control/act\.py ([^`]+)`", (CONFIG / "github-skills.md").read_text(encoding="utf-8"))]
-        for role, command in commands:
+        for command in re.findall(pattern, skill):
             with self.subTest(command=command):
                 values = ["1" if word == "N" else "ready" if word == "STATUS" else word for word in shlex.split(command)]
-                self.assertEqual(self.module.parse(values).role, role)
+                for role in roles if values[0] == "ROLE" else (values[0],):
+                    args = self.module.parse([role, *values[1:]])
+                    commands.append((args.role, args.action))
+        self.assertCountEqual(commands, [(role, action) for action, (allowed, *_rest) in self.module.ACTIONS.items()
+                                         for role in allowed])
 
 
 if __name__ == "__main__":

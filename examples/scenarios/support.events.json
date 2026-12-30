@@ -1,0 +1,7 @@
+{
+  "support": {
+    "support.opened": "@support.workflow.md#工单分流",
+    "support.route-ticket": "@support.workflow.md#回复工单",
+    "support.confirm-resolution": "@support.workflow.md#结案"
+  }
+}

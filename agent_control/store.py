@@ -629,6 +629,12 @@ class Store:
         with self.connect() as database:
             database.execute("UPDATE notices SET written=1 WHERE id=?", (ident,))
 
+    def latest_task_notice(self, ident):
+        with self.connect(readonly=True) as database:
+            row = database.execute("SELECT record FROM notices WHERE id GLOB ? ORDER BY seq DESC LIMIT 1",
+                                   (f"{ident}:*",)).fetchone()
+        return json.loads(row[0]) if row else None
+
     def task(self, ident):
         if self.path.is_file():
             with self.connect(readonly=True) as database:
