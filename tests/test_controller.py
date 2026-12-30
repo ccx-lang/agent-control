@@ -29,7 +29,7 @@ class IntegrationTest(unittest.TestCase):
         self.state = self.project.parent / "state.sqlite3"
         self.exec("init", str(self.project))
 
-    def exec(self, *args, payload=None, status=0):
+    def exec(self, *args, payload=None, status=0, error=None):
         result = subprocess.run(
             [sys.executable, "-B", "-m", "agent_control", *args],
             cwd=self.project.parent,
@@ -37,10 +37,44 @@ class IntegrationTest(unittest.TestCase):
             input=payload, text=True, capture_output=True, timeout=5,
         )
         self.assertEqual(result.returncode, status, result.stderr)
+        if error is not None:
+            self.assertIn(error, result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
     def control(self, *args, **kwargs):
         return self.exec(str(self.project / "control.py"), *args, "--state", str(self.state), **kwargs)
+
+    def test_explain_rejects_unknown_step_with_or_without_a_check(self):
+        for recorded in (False, True):
+            with self.subTest(recorded=recorded):
+                if recorded:
+                    self.control("wait", "--timeout", "0", status=3)
+                self.assertEqual(self.control(
+                    "explain", "review-documen", status=2,
+                    error="unknown step: 'review-documen'; use one of the defined steps: review-document",
+                ), [])
+
+    def test_explain_accepts_defined_step_before_the_first_check(self):
+        empty = [{"checked_at": None, "reasons": {}}]
+        self.assertEqual(self.control("explain", "review-document"), empty)
+        self.assertEqual(self.control("explain"), empty)
+
+    def test_explain_accepts_removed_step_while_latest_check_contains_it(self):
+        self.control("wait", "--timeout", "0", status=3)
+        recorded, = self.control("explain")
+        self.assertIsNotNone(recorded["checked_at"])
+        self.assertEqual(set(recorded["reasons"]), {"review-document"})
+
+        workflow = self.project / "workflow.md"
+        workflow.write_text(workflow.read_text(encoding="utf-8").replace("review-document", "inspect-document"),
+                            encoding="utf-8")
+        self.assertEqual(self.control("explain", "review-document"), [recorded])
+        self.assertEqual(self.control("explain"), [recorded])
+        self.assertEqual(self.control("explain", "inspect-document")[0]["reasons"], {"inspect-document": None})
+
+        self.control("wait", "--timeout", "0", status=3)
+        self.assertEqual(self.control("explain", "review-document", status=2,
+                                      error="use one of the defined steps: inspect-document"), [])
 
     def test_wait_reports_a_time_limit_shorter_than_the_first_query(self):
         control = self.project / "control.py"
