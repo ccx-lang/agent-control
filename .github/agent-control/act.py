@@ -295,14 +295,15 @@ def cancel(args):
         require(raw["state"] == "open" or raw.get("state_reason") == "not_planned",
                 f"#{args.number} is already closed as {raw.get('state_reason') or 'completed'}")
         changes["state_reason"] = "not_planned"
-    if raw["state"] == "open":
+    if raw["state"] == "open" or awaiting_stop(raw):
         comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
         latest = comments[-1] if comments else {}
-        # A retry after a failed close can reuse the reason that was already posted.
         if (latest.get("user") or {}).get("login") != login(args.role) or latest.get("body") != reason:
             comment(args, reason)
+    if raw["state"] == "open":
         closed = api(args.role, "PATCH", path, changes)
         require(not pull_request or closed.get("merged") is False, f"#{args.number} is already merged")
+        raw["labels"] = closed["labels"]
     statuses = [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
     keep = withdrawal_label(raw)
     if keep not in statuses:

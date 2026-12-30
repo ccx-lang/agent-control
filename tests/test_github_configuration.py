@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from agent_control.cli import replay
 from agent_control.engine import decide
 from agent_control.store import Store
 from agent_control.workflow import Application, parse_workflow
+from test_github_actions import FakeGitHub
 
 
 GITHUB = Path(__file__).resolve().parents[1] / ".github"
@@ -202,6 +204,30 @@ class GitHubConfigurationTest(unittest.TestCase):
         claimed = self.check(app, collect, github, now=1)
         self.assertEqual(self.new_work(claimed), {})
         self.assertEqual(claimed.tasks[first["id"]]["state"], "active")
+
+    def test_claim_between_read_and_close_still_notifies_the_implementer(self):
+        app, collect = self.load(role="implementer")
+        with patch.object(sys, "path", [str(CONFIG), *sys.path]):
+            actions = runpy.run_path(str(CONFIG / "act.py"))
+        hub = FakeGitHub()
+        hub.items[1].update(issue(1, "bug", "status:ready"))
+        reason = self.store.path.with_suffix(".md")
+        reason.write_text("撤回", encoding="utf-8")
+
+        def api(role, method, path, body=None):
+            if (role, method, path) == ("lead", "PATCH", f"repos/{DEFAULT_REPO}/issues/1"):
+                actions["claim"](actions["parse"](["implementer", "claim", "1"]))
+            return deepcopy(hub.api(role, method, path, body))
+
+        with patch.dict(actions["cancel"].__globals__, {"api": api}):
+            actions["cancel"](actions["parse"](["lead", "cancel", "1", "--body-file", str(reason)]))
+
+        timeline = [label_event(1, "status:in-progress"),
+                    {"event": "closed", "id": 2, "created_at": "2026-12-29T18:00:02Z"}]
+        github = GitHubFixture(closed_issues=[hub.items[1]], histories={1: timeline})
+        work = self.new_work(self.check(app, collect, github))
+        self.assertEqual({number: task["step"] for number, task in work.items()}, {1: "stop-work"})
+        self.assertEqual(hub.items[1]["labels"], names("bug", "status:in-progress"))
 
     def test_manual_withdrawal_reaches_the_implementer_and_ends_after_stop(self):
         app, collect = self.load(role="implementer")

@@ -381,6 +381,17 @@ class GitHubActionTest(unittest.TestCase):
         self.act("lead", "cancel", 1)
         self.assertEqual(self.hub.writes, writes)
 
+    def test_cancel_records_reason_once_for_a_manual_close_awaiting_stop(self):
+        self.act("implementer", "claim", 1, body=False)
+        self.hub.items[1].update(state="closed", state_reason="not_planned")
+
+        self.act("lead", "cancel", 1)
+        self.act("lead", "cancel", 1)
+
+        self.assertEqual(self.hub.status(1), ["status:in-progress"])
+        self.assertEqual(self.hub.comments[1][-1], {"user": {"login": bot("lead")}, "body": "撤回原因\n\n说明"})
+        self.assertEqual(len(self.hub.comments[1]), 2)
+
     def test_cancel_returned_pull_closes_it_and_keeps_label_until_stop(self):
         self.opened()
         self.act("lead", "return", 2)
