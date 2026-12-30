@@ -97,7 +97,8 @@ class GitHubConfigurationTest(unittest.TestCase):
 
     def check(self, application, collect, github, *, now=0):
         source, = (name for name, spec in application.controller.sources.items() if spec.collect is collect)
-        with patch.dict(collect.__globals__, {"github": github}), \
+        settings = {"github": github, "QUERY_INTERVAL": 0, "SIGNAL_FILE": self.store.path.with_suffix(".signal")}
+        with patch.dict(collect.__globals__, settings), \
                 patch("subprocess.run", side_effect=AssertionError("collection bypassed the GitHub fixture")):
             snapshot = collect(self.store.cursor(source), now)
         self.store.collect(source, snapshot, now)
