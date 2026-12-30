@@ -58,7 +58,7 @@ agent-control control.py wait --state ./review.sqlite3 --timeout 2
 agent-control control.py pending --state ./review.sqlite3
 ```
 
-`wait` 输出一行 JSON，其中 `task` 是任务 ID，`references` 是所需引用。运行 `check` 字段给出的命令查看当前任务状态和数据。Agent 已经掌握所指章节时直接使用，缺少时自行查阅项目文档。
+`wait` 输出一行 JSON，其中 `task` 是任务 ID，`references` 是所需引用。用 `agent-control control.py task ID --state ./review.sqlite3` 查看任务状态和数据，`ID` 取通知的 `task`。Agent 已经掌握所指章节时直接使用，缺少时自行查阅项目文档。
 [通知字段](docs/architecture.md#通知与会话协议)
 
 模拟应用取得审核结果，再检查待办是否结束。

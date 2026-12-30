@@ -248,21 +248,21 @@ collect(上次已提交的读取位置, 本次检查时间)
 
 ## 通知与会话协议
 
-每条通知是 stdout 中的一行 JSON。任务通知的 `kind` 为 `new`、`resumed`、`reminder`、`escalation` 或 `recovery`，`reason` 描述触发原因，`reminder_count` 表示已累计的提醒次数。首次任务通知只会在 `reason` 中列出与候选关联且已在步骤 `触发` 中声明的事件类型，其他情况使用固定原因。`instruction` 是流程填写的行动目标，`references` 原样携带文档引用，`check` 是核对命令的参数数组。外部标题、评论和日志可从任务查询结果的数据字段读取。以下示例展开显示主要字段。
+每条通知是 stdout 中的一行 JSON，包含 `kind`、`task`、`step` 和原样传递的 `references`。`kind` 可为 `new`、`resumed`、`reminder`、`escalation` 或 `recovery`。应用给候选设置 `item` 时，通知带上这个事项短标识。流程正文为 1 至 100 个字符时，通知带上 `instruction`。提醒和上报带上 `reminder_count`，上报还带上 `origin`。以下示例展开显示首次通知。
 
 ```json
 {
   "kind": "new",
   "task": "9f0000000000000000000000",
-  "reason": "dispatch condition matched: pr.review_requested",
-  "reminder_count": 0,
-  "instruction": "请检查当前版本并记录审核结论。",
-  "references": ["@github-skills.md#pr-review", "@角色.md#纪律"],
-  "check": ["agent-control", "/path/to/control.py", "task", "9f0000000000000000000000", "--state", "/path/to/reviewer.sqlite3"]
+  "step": "审核 PR",
+  "item": "#24",
+  "references": ["@github-skills.md#pr-review", "@角色.md#纪律"]
 }
 ```
 
-会话启动说明预先选择项目、角色和控制器入口。任务提示的 `check` 运行 `task`，供会话按任务当前状态行动。未结束的任务即使已阻塞或暂缓，也返回行动目标、引用和业务数据。控制器只写通知和查询结果，Monitor 或 `codex-monitor` 负责转送。写出成功表示完成 stdout 写入，业务完成仍由应用回调确认。
+会话用启动时的控制器入口和状态文件运行 `agent-control CONTROL task ID --state STATE`，`ID` 取通知的 `task`。可读取的任务返回行动目标、引用、业务数据、核对命令 `check` 和可用的最近一条 `notice` 记录。`notice` 保存通知编号、代次、提醒次数、原因和上报信息。首次通知的原因只可能列出步骤声明过的触发类型。Monitor 或 `codex-monitor` 负责转送通知，业务完成由应用回调确认。
+
+输出格式在写出时转换。升级后，旧库中尚待发送的记录自动按短格式写出，仍可通过 `task ID` 查阅原记录。没有保存事项短标识的旧任务可以继续使用原任务 ID。
 
 **`@文件#章节` 由 Agent 解释。** 看到引用时，Agent 先检查所指内容是否仍在当前上下文且适用于这次任务。有内容就直接遵守。首次看到、换到新会话、上下文已缺少该章节或已知文档更新时，由 Agent 用自己的文件工具读取指定章节。角色纪律和业务 Skill 使用同一规则。控制器仅检查引用格式并转发原文，章节读取和复用发生在会话端。找不到文件或章节时，Agent 报告原引用，由应用继续跟踪事项。[会话引用规范](design.md#处理步骤与-skill)
 

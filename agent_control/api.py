@@ -7,6 +7,7 @@ from typing import Callable, Mapping, Optional
 
 
 NAME = re.compile(r"[\w.-]+")
+ITEM_IDENTIFIER = re.compile(r"[\w#][\w.#:/-]{0,39}")
 MISSING = object()
 
 
@@ -90,6 +91,7 @@ class Candidate:
     data: dict = field(default_factory=dict)
     consumes: tuple = ()
     order: Optional[int] = None
+    item: Optional[str] = None
 
 
 @dataclass(frozen=True)

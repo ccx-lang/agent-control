@@ -1,3 +1,7 @@
+# 主管
+
+收到通知后，用 `agent-control .github/agent-control/lead.py task ID --state STATE` 查询待办。`ID` 取通知的 `task`，`STATE` 使用监听时的状态文件。`@github-skills.md#章节` 指本目录的 Skill。上下文里已有当前版本时直接使用，经压缩而缺少该章节或文档已改动时重新读取。
+
 ## 处理审核结论
 - id: receive-review
 - needs: github
@@ -5,10 +9,7 @@
 - track: handoff
 - refs: @github-skills.md#receive-review
 
-核对审核者对待办中 PR 的结论，`N` 是它的编号。
-
-- 放行：`python3 .github/agent-control/act.py lead release N`
-- 退回修改：`python3 .github/agent-control/act.py lead return N --body-file FILE`
+核对审核者对这项 PR 的结论。
 
 ## 核对合并
 - id: verify-release
@@ -17,10 +18,7 @@
 - track: handoff
 - refs: @github-skills.md#verify-release
 
-核对待办中已放行的 PR，`N` 是它的编号。
-
-- 合并并收尾：`python3 .github/agent-control/act.py lead merge N --body-file FILE`
-- 还需修改：`python3 .github/agent-control/act.py lead return N --body-file FILE`
+核对这项 PR 的合并条件。
 
 ## 处理阻塞
 - id: resolve-block
@@ -29,7 +27,4 @@
 - track: handoff
 - refs: @github-skills.md#resolve-block
 
-处理待办中受阻的 Issue 或 PR，`N` 是它的编号。
-
-- 恢复工作：`python3 .github/agent-control/act.py lead unblock N --to STATUS --body-file FILE`
-- 撤回事项：`python3 .github/agent-control/act.py lead cancel N --body-file FILE`
+处理这项受阻的 Issue 或 PR。

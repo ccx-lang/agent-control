@@ -41,20 +41,22 @@ def reviewed(task, ctx):
 - 依赖: documents
 - 技能: @skills.md#review
 
-Review the document and record a document.reviewed event with the request identifier.
+Review the document.
 """,
     "skills.md": """# Document review
 
 ## review
 
 Read the requested document and record any blocking problems with references to the relevant passages.
+Record a `document.reviewed` event with the original request identifier.
 """,
     "rule.md": """# Controller session
 
 Start the controller from this project with your session's Monitor. In Codex use
 `codex-monitor --watch --name 'Document reviews' -- agent-control control.py`.
 
-When a JSON notification arrives, run the command in its `check` argument array.
+When a JSON notification arrives, use its `task` value as `ID` in
+`agent-control control.py task ID`. Reuse your listener's `--state` if you set one.
 Use the task's `data` field as project input.
 For an `@file#section` reference, apply the section already in context. If it is missing or
 known to have changed, use your file tools to read the specified section before continuing.

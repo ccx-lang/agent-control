@@ -1,3 +1,7 @@
+# 审核者
+
+收到通知后，用 `agent-control .github/agent-control/reviewer.py task ID --state STATE` 查询待办。`ID` 取通知的 `task`，`STATE` 使用监听时的状态文件。`@github-skills.md#章节` 指本目录的 Skill。上下文里已有当前版本时直接使用，经压缩而缺少该章节或文档已改动时重新读取。
+
 ## 审核 PR
 - id: review-pr
 - needs: github
@@ -5,7 +9,4 @@
 - track: handoff
 - refs: @github-skills.md#review-pr
 
-审核待办中的 PR，`N` 是它的编号，`SHA` 是待办中的头提交 `head`。
-
-- 通过：`python3 .github/agent-control/act.py reviewer approve N --head SHA --body-file FILE`
-- 需修改：`python3 .github/agent-control/act.py reviewer request-changes N --head SHA --body-file FILE --comments COMMENTS.json`
+审核这项 PR 的当前版本。

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 
-from .api import Candidate, Context, Event, MISSING, Outcome, json_text
+from .api import Candidate, Context, Event, ITEM_IDENTIFIER, MISSING, Outcome, json_text
 
 
 TERMINAL = {"done", "cancelled", "notified"}
@@ -78,6 +78,7 @@ def new_task(role, step, candidate, now):
         "id": task_id(role, step.id, candidate.key), "key": candidate.key,
         "step": step.id, "title": step.title, "instruction": step.instruction,
         "references": list(step.refs), "data": candidate.data, "order": candidate.order, "state": "waiting",
+        **({"item": candidate.item} if candidate.item is not None else {}),
         "blocked": False, "activated": False, "from_event": bool(candidate.consumes),
         "clock": now, "reminders": 0,
         "generation": 0, "reported": False,
@@ -106,6 +107,10 @@ def evaluate(step, controller, snapshots, events, tasks, now, read_sources):
             raise ValueError(f"invalid or duplicate candidate: {candidate.key!r}")
         if candidate.order is not None and type(candidate.order) is not int:
             raise ValueError("Candidate.order must be an integer or None")
+        if candidate.item is not None and (
+            not isinstance(candidate.item, str) or not ITEM_IDENTIFIER.fullmatch(candidate.item)
+        ):
+            raise ValueError("Candidate.item must be a short identifier (1–40 characters) or None")
         json_text(candidate.data)
         event_keys(candidate.consumes, seen)
         candidates[candidate.key] = deepcopy(candidate)
@@ -238,6 +243,10 @@ def decide(application, batch):
                     decision.consumed.extend((step.id, *event) for event in outcome.consumes)
             elif tasks[ident]["state"] not in TERMINAL:
                 tasks[ident].update(data=candidate.data, order=candidate.order)
+                if candidate.item is None:
+                    tasks[ident].pop("item", None)
+                else:
+                    tasks[ident]["item"] = candidate.item
             decision.consumed.extend((step.id, *key) for key in candidate.consumes)
     active = {group: 0 for group in application.workflow.groups}
     for step in steps:

@@ -8,7 +8,7 @@
 codex-monitor --watch --name "模拟 GitHub 协作" -- agent-control github.py --state ./github.sqlite3
 ```
 
-收到 JSON 提示后，运行 `check` 字段中的命令查询待办，再使用任务中原样传来的 `@文件#章节`。
+收到 JSON 提示后，查询待办再按 `@文件#章节` 行动。用 `agent-control github.py task ID --state ./github.sqlite3` 查询，`ID` 取通知的 `task`，入口和状态文件沿用监听设置。
 如果对应章节已经在上下文中，直接遵守。
 若缺少正文，使用文件工具自行读取该章节。任务的数据字段提供模拟目标的记录号和业务事实。
 

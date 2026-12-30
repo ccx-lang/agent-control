@@ -1,4 +1,5 @@
 from copy import deepcopy
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -10,8 +11,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from agent_control import SourceResult
 from agent_control.cli import replay
 from agent_control.engine import decide
+from agent_control.runner import flush_notices
 from agent_control.store import Store
 from agent_control.workflow import Application, parse_workflow
 from test_github_actions import FakeGitHub
@@ -135,6 +138,39 @@ class GitHubConfigurationTest(unittest.TestCase):
             self.assertTrue(notice["references"])
             work[number] = task
         return work
+
+    def test_every_role_step_delivers_a_compact_notice_with_an_item_number(self):
+        scenarios = {
+            "lead": [("status:review", {"review": {"id": 1}}), ("status:approved", {}), ("status:blocked", {})],
+            "implementer": [("status:ready", {}), ("status:changes", {}), ("status:in-progress", {"withdrawn": True})],
+            "reviewer": [("status:review", {})],
+        }
+        for role, rows in scenarios.items():
+            with self.subTest(role=role):
+                app, _ = self.load(role=role)
+                store = Store(self.store.path.with_name(role + ".sqlite3"))
+                store.initialize()
+                snapshot = {str(number): {"number": number, "key": str(number), "status": status,
+                                          "title": OUTSIDE_TITLE, "review": None, **fields}
+                            for number, (status, fields) in enumerate(rows, 1)}
+                store.collect("github", SourceResult(snapshot=snapshot), 0)
+                batch = store.batch(app.controller, 0)
+                decision = decide(app, batch)
+                self.assertFalse(any(decision.callback_errors.values()), decision.callback_errors)
+                self.assertTrue(store.commit(role, batch, decision))
+                output = StringIO()
+                flush_notices(store, role, output)
+                lines = output.getvalue().splitlines()
+                notices = [json.loads(line) for line in lines]
+                self.assertCountEqual([notice["step"] for notice in notices], [step.title for step in app.workflow.steps])
+                for line, notice in zip(lines, notices):
+                    with self.subTest(step=notice["step"]):
+                        task = decision.tasks[notice["task"]]
+                        self.assertLessEqual(len(line), 250)
+                        self.assertEqual(notice["item"], f"#{task['data']['number']}")
+                        self.assertTrue(notice["references"])
+                        self.assertNotIn(OUTSIDE_TITLE, line)
+                        self.assertNotIn("act.py", line)
 
     def test_label_manifest_uses_the_six_ccx_control_states(self):
         manifest = json.loads((GITHUB / "labels.json").read_text(encoding="utf-8"))

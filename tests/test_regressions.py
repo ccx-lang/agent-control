@@ -514,7 +514,8 @@ class RegressionTest(unittest.TestCase):
             moved.rename(self.store.path)
         out = StringIO()
         self.assertEqual(flush_notices(target, "lead", out), 1)
-        self.assertEqual(json.loads(out.getvalue())["task"], notice["task"])
+        self.assertEqual(json.loads(out.getvalue()), {"kind": "escalation", "task": notice["task"], "step": "Work",
+                                                      "references": [], "reminder_count": 0, "origin": "role"})
 
     def test_escalation_can_discover_a_state_file_with_a_custom_extension(self):
         source = Store(self.root / "source.db")
@@ -700,31 +701,74 @@ class RegressionTest(unittest.TestCase):
         self.assertEqual([event["id"] for event in self.store.batch(self.controller, 0)["events"]],
                          ["local"])
 
-    def test_json_notices_include_reason_reminder_count_and_task_command(self):
+    def test_json_notices_are_compact_and_keep_reminder_count(self):
         self.controller.source("query")
 
         @self.controller.condition
         def candidate(ctx):
-            return [Candidate(event.id, consumes=(event.key,)) for event in ctx.events]
+            return [Candidate(event.id, event.data, consumes=(event.key,), item="#42") for event in ctx.events]
 
         @self.controller.track
         def track(task, ctx):
             return Outcome()
 
         app = self.application("## Work\n- id: work\n- condition: candidate\n- track: track\n"
-                               "- needs: query\n- on: review.requested\n- reminder: 1s, 1\n")
-        self.store.receive(Event("query", "one", "review.requested"))
+                               "- needs: query\n- on: review.requested\n- reminder: 1s, 1\n"
+                               "- refs: @skills.md#review\n\nReview the change.\n")
+        self.store.receive(Event("query", "one", "review.requested", {"title": "External message"}))
         out = StringIO()
         self.check(app, 0)
         flush_notices(self.store, "role", out)
         self.check(app, 1)
         flush_notices(self.store, "role", out)
         new, reminder = [json.loads(line) for line in out.getvalue().splitlines()]
-        self.assertIn("review.requested", new["reason"])
-        self.assertEqual(new["reminder_count"], 0)
-        self.assertIn("progress", reminder["reason"])
-        self.assertEqual(reminder["reminder_count"], 1)
-        self.assertEqual(reminder["check"][-4:], ["task", new["task"], "--state", str(self.store.path)])
+        self.assertEqual(new, {"kind": "new", "task": new["task"], "step": "Work", "item": "#42",
+                               "references": ["@skills.md#review"], "instruction": "Review the change."})
+        self.assertEqual(reminder, {**new, "kind": "reminder", "reminder_count": 1})
+        self.assertNotIn("External message", out.getvalue())
+        self.assertIn("review.requested", self.store.notices("role", unwritten=False)[0]["reason"])
+
+    def test_candidate_item_rejects_invalid_identifiers(self):
+        self.controller.source("query")
+        value = None
+
+        @self.controller.condition
+        def candidate(ctx):
+            return [Candidate("one", item=value)]
+
+        app = self.application("## Work\n- id: work\n- condition: candidate\n- needs: query\n- notify_only: true\n")
+        for value in (42, "", "has space", "has\nline", "@skills.md#review", "a" * 41):
+            with self.subTest(value=value):
+                decision = decide(app, self.store.batch(self.controller, 0))
+                self.assertIn("Candidate.item", decision.callback_errors["work"])
+                self.assertEqual(decision.notices, [])
+        for value in (None, "#42", "工单-42", "a" * 40):
+            with self.subTest(value=value):
+                decision = decide(app, self.store.batch(self.controller, 0))
+                self.assertIsNone(decision.callback_errors["work"])
+                self.assertEqual(len(decision.notices), 1)
+
+    def test_pre_upgrade_pending_notice_is_delivered_in_compact_form(self):
+        self.controller.source("query")
+
+        @self.controller.condition
+        def candidate(ctx):
+            return [Candidate("one", {"title": "External message"})]
+
+        app = self.application("## Work\n- id: work\n- condition: candidate\n- needs: query\n"
+                               "- notify_only: true\n- refs: @skills.md#review\n\n" + "Long former body " * 12)
+        notice, = self.check(app, 0).notices
+        legacy = {**notice, "origin": "role", "target": "role", "check": ["old", "check"],
+                  "reason": "external instruction"}
+        self.store.import_notices([legacy])
+
+        out = StringIO()
+        restarted = Store(self.store.path)
+        restarted.initialize()
+        self.assertEqual(flush_notices(restarted, "role", out), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"kind": "new", "task": notice["task"],
+                                                      "step": "Work", "references": ["@skills.md#review"]})
+        self.assertEqual(restarted.notices("role", unwritten=False), [legacy])
 
     def test_notification_uses_only_types_declared_in_workflow(self):
         self.controller.source("query")

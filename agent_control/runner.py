@@ -8,12 +8,12 @@ import sys
 from threading import Thread
 import time
 import uuid
-from pathlib import Path
 
 from .api import Event, json_text, timestamp
-from .engine import TERMINAL, decide, make_notice, notice_reason
+from .engine import TERMINAL, decide, make_notice
 from .receiver import listen
 from .store import Store, source_record
+from .workflow import NOTICE_INSTRUCTION_LIMIT
 
 
 def origin_store(store, notice):
@@ -53,10 +53,22 @@ def import_escalations(store, role, previous_errors=None):
     return errors
 
 
-def flush_notices(store, role, out, unavailable_steps=(), control=None):
+def public_notice(notice, task):
+    public = {key: notice[key] for key in ("kind", "task", "step", "references")}
+    if item := task.get("item"):
+        public["item"] = item
+    instruction = notice.get("instruction", "")
+    if instruction and len(instruction) <= NOTICE_INSTRUCTION_LIMIT:
+        public["instruction"] = instruction
+    if notice["kind"] in {"reminder", "escalation"}:
+        public["reminder_count"] = notice.get("reminder_count", task["reminders"])
+    if notice["kind"] == "escalation" and "origin" in notice:
+        public["origin"] = notice["origin"]
+    return public
+
+
+def flush_notices(store, role, out, unavailable_steps=()):
     count = 0
-    command = ["agent-control", str(control or Path("control.py").resolve())]
-    state = ["--state", str(store.path)]
     for notice in store.notices(role):
         try:
             task = task_for(store, role, notice["task"])
@@ -76,11 +88,7 @@ def flush_notices(store, role, out, unavailable_steps=(), control=None):
             continue
         if task["blocked"] or task["state"] in {"waiting", "hold"}:
             continue
-        public = {key: value for key, value in notice.items() if key not in {"origin_path", "trigger_types"}}
-        public["reason"] = notice_reason(notice["kind"], notice.get("trigger_types", ()))
-        public.setdefault("reminder_count", task["reminders"])
-        public["check"] = [*command, "task", notice["task"], *state]
-        print(json_text(public), file=out, flush=True)
+        print(json_text(public_notice(notice, task)), file=out, flush=True)
         store.written(notice["id"])
         count += 1
     return count
@@ -272,8 +280,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
         delivery.advance(now)
         if checking:
             peer_errors = import_escalations(store, role, peer_errors)
-            if flush_notices(store, role, out, unavailable_steps,
-                             application.script or application.root / "control.py") and once:
+            if flush_notices(store, role, out, unavailable_steps) and once:
                 break
         if once and timeout is not None and tick - started >= timeout:
             if not initial and (timeout != 0 or not futures):

@@ -44,6 +44,32 @@ class IntegrationTest(unittest.TestCase):
     def control(self, *args, **kwargs):
         return self.exec(str(self.project / "control.py"), *args, "--state", str(self.state), **kwargs)
 
+    def test_check_warns_about_long_bodies_and_accepts_empty_ones(self):
+        workflow = self.project / "workflow.md"
+        workflow.write_text("## Review\n- id: review-document\n- condition: requested\n"
+                            "- track: reviewed\n- needs: documents\n- refs: @skills.md#review\n\n"
+                            + "Long instructions " * 8, encoding="utf-8")
+        self.control("check", error="review-document: workflow body exceeds 100 characters; "
+                                    "put instructions in the referenced section")
+        self.control("check", "--probe", error="put instructions in the referenced section")
+        workflow.write_text(workflow.read_text(encoding="utf-8").split("\n\n", 1)[0], encoding="utf-8")
+        self.assertEqual(self.control("check"), [{"role": "reviewer", "steps": ["review-document"]}])
+
+    def test_task_query_keeps_notice_diagnostics_and_lookup_command(self):
+        event = Event("documents", "one", "document.review_requested", {"title": "External message"})
+        self.control("emit", payload=json.dumps(event.as_dict()))
+        preview, = self.control("check", "--probe")
+        notice, = self.control("wait", "--timeout", "0")
+        self.assertEqual(preview["notices"], [notice])
+        task, = self.control("task", notice["task"])
+        self.assertEqual(task["data"], event.data)
+        self.assertEqual(task["notice"]["id"], notice["task"] + ":new:0:0")
+        self.assertEqual(task["notice"]["reason"], "dispatch condition matched")
+        self.assertEqual(task["notice"]["generation"], 0)
+        self.assertEqual(task["notice"]["reminder_count"], 0)
+        self.assertEqual(task["check"], ["agent-control", str((self.project / "control.py").resolve()),
+                                         "task", notice["task"], "--state", str(self.state.resolve())])
+
     def test_explain_rejects_unknown_step_with_or_without_a_check(self):
         for recorded in (False, True):
             with self.subTest(recorded=recorded):

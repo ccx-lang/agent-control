@@ -25,6 +25,9 @@ REMINDER = re.compile(
 )
 
 
+NOTICE_INSTRUCTION_LIMIT = 100
+
+
 @dataclass(frozen=True)
 class Step:
     id: str

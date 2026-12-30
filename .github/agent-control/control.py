@@ -169,7 +169,7 @@ def work_for(*statuses):
     def condition(ctx):
         for item in ctx.snapshots[SOURCE].values():
             if item["status"] in statuses and "key" in item and not (item.get("review") or item.get("withdrawn")):
-                yield Candidate(item["key"], item)
+                yield Candidate(item["key"], item, item=f"#{item['number']}")
 
     # Use the same stable name in the workflow and on registration.
     condition.__name__ = statuses[0].removeprefix("status:").replace("-", "_")
@@ -187,14 +187,14 @@ work_for("status:blocked")
 def receive_review(ctx):
     for item in ctx.snapshots[SOURCE].values():
         if review := item.get("review"):
-            yield Candidate(f"{item['key']}:{review['id']}", item)
+            yield Candidate(f"{item['key']}:{review['id']}", item, item=f"#{item['number']}")
 
 
 @controller.condition
 def withdrawn(ctx):
     for item in ctx.snapshots[SOURCE].values():
         if item.get("withdrawn") and "key" in item:
-            yield Candidate(item["key"], item)
+            yield Candidate(item["key"], item, item=f"#{item['number']}")
 
 
 @controller.track
