@@ -46,6 +46,14 @@ curl -fsS -H 'Content-Type: application/json' --data-binary \
   http://127.0.0.1:8765/events
 ```
 
+审核完成后向同一监听发送完成事件，沿用 `data.key`，并为完成事件使用自己的 `id`。监听下一轮检查后，用 `agent-control control.py task ID --state ./review.sqlite3` 核对任务是否为 `done`，其中 `ID` 取通知中的 `task`。
+
+```sh
+curl -fsS -H 'Content-Type: application/json' --data-binary \
+  '{"version":1,"source":"documents","id":"done-http-1","type":"document.reviewed","data":{"key":"review-http-1"}}' \
+  http://127.0.0.1:8765/events
+```
+
 ## 重启与排错
 
 停止后用同一命令和同一 `--state` 路径重启。状态库保留已读取事件、待办和查询进度。默认状态位置取决于 Git 检出和角色，跨目录、跨机器部署时先确认要继续使用哪个状态库。[默认路径和恢复约定](architecture.md#存储与进程边界)
@@ -59,14 +67,17 @@ curl -fsS -H 'Content-Type: application/json' --data-binary \
 
 ## 更新与卸载
 
-先停止本应用的监听，保留应用目录和状态文件。回到框架源码目录更新并重新安装。需要固定版本时，先检出指定提交，再执行同样的安装命令。记录 `git rev-parse HEAD` 便于复查安装版本。
+先停止本应用的监听，保留应用目录和状态文件。回到框架源码目录更新。从选定提交导出一份干净的源码再安装，已有检出的 `build/` 有可能含其他版本的模块。固定版本或回退时，将 `revision` 改为目标提交。
 
 ```sh
 git pull --ff-only
-"$HOME/.local/share/agent-control/venv/bin/python" -m pip install --force-reinstall .
+revision=$(git rev-parse HEAD)
+install_source=$(mktemp -d)
+git archive "$revision" | tar -x -C "$install_source"
+"$HOME/.local/share/agent-control/venv/bin/python" -m pip install --force-reinstall "$install_source"
 ```
 
-在应用目录运行 `check` 和 `test` 后，用原状态文件重启监听。更新 `codex-monitor` 时，在它自己的检出中更新，再按上面的安装步骤复制可执行文件。
+记录 `revision` 便于核对安装的代码。安装完成后可删除临时导出目录。在应用目录运行 `check` 和 `test` 后，用原状态文件重启监听。更新 `codex-monitor` 时，在它自己的检出中更新，再按上面的安装步骤复制可执行文件。
 
 卸载前先停止使用该安装的监听，并决定是否要保留应用配置和状态。以下只卸载虚拟环境里的框架包。
 
