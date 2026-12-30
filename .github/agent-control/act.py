@@ -15,7 +15,7 @@ import sys
 from urllib.parse import quote
 
 try:
-    from github_app import REPO, awaiting_stop, environment, login, verify_checkout, withdrawal_label
+    from github_app import REPO, awaiting_stop, environment, git_environment, login, verify_checkout, withdrawal_label
 except ValueError as error:
     if __name__ == "__main__":
         sys.exit(f"act: {error}")
@@ -47,7 +47,7 @@ def api(role, method, path, body=None):
 
 
 def git(*arguments):
-    result = subprocess.run(["git", *arguments], capture_output=True, text=True, timeout=30)
+    result = subprocess.run(["git", *arguments], env=git_environment(), capture_output=True, text=True, timeout=30)
     if result.returncode:
         raise Refused(f"git {arguments[0]}: {result.stderr.strip()[:500]}")
     return result.stdout.strip()
@@ -254,7 +254,8 @@ def merge(args):
             comment(args, f"已由 #{args.number} 完成，合并到 `{detail['base']['ref']}`。", number)
             api(args.role, "PATCH", f"repos/{REPO}/issues/{number}", {"state": "closed", "state_reason": "completed"})
     head = detail["head"]
-    if (head["repo"] or {}).get("full_name") == REPO:
+    head_repository = (head["repo"] or {}).get("full_name")
+    if isinstance(head_repository, str) and head_repository.casefold() == REPO:
         # Leave a branch that moved on after the merge.
         branches = api(args.role, "GET", f"repos/{REPO}/git/matching-refs/heads/{quote(head['ref'])}")
         if any(ref["ref"] == f"refs/heads/{head['ref']}" and ref["object"]["sha"] == head["sha"] for ref in branches):

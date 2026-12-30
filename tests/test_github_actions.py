@@ -103,7 +103,7 @@ class FakeGitHub:
 
     def pull(self, base="main"):
         return {**self.items[2], "merged": self.merged, "base": {"ref": base},
-                "head": {"sha": self.head, "ref": "feat/topic", "repo": {"full_name": REPO}}}
+                "head": {"sha": self.head, "ref": "feat/topic", "repo": {"full_name": REPO.title()}}}
 
     def review(self, role, state, commit):
         self.reviews.append({"user": {"login": bot(role) if role in {"lead", "reviewer"} else role},

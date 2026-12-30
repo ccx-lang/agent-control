@@ -13,7 +13,8 @@ from agent_control.workflow import load_application
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ALTERNATE = "example/rehearsal"
+MIXED_CASE_ORIGIN = "Example/Rehearsal"
+ALTERNATE = MIXED_CASE_ORIGIN.casefold()
 ROLES = ("lead", "implementer", "reviewer")
 
 
@@ -25,11 +26,16 @@ class RepositorySelectionTest(unittest.TestCase):
         self.app = self.root / ".github" / "agent-control"
         copytree(ROOT / ".github", self.root / ".github")
         self.config = self.app / "apps.json"
-        self.env = {**os.environ, "PYTHONPATH": str(ROOT), "GIT_CONFIG_NOSYSTEM": "1",
-                    "GIT_CONFIG_GLOBAL": os.devnull, "AGENT_CONTROL_KEYS": str(self.root / "no-keys")}
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(PYTHONPATH=str(ROOT), HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / ".config"),
+                        AGENT_CONTROL_KEYS=str(self.root / "no-keys"))
         self.env.pop("AGENT_CONTROL_REPO", None)
-        for args in (("init", "-q"), ("remote", "add", "origin", f"git@github.com:{ALTERNATE}.git")):
-            subprocess.run(["git", *args], cwd=self.root, env=self.env, timeout=5, check=True, capture_output=True)
+        self.initialize_checkout(self.root, f"git@github.com:{MIXED_CASE_ORIGIN}.git")
+
+    def initialize_checkout(self, directory, origin):
+        directory.mkdir(exist_ok=True)
+        for args in (("init", "-q"), ("remote", "add", "origin", origin)):
+            subprocess.run(["git", *args], cwd=directory, env=self.env, timeout=5, check=True, capture_output=True)
 
     def command(self, *args, env=None, cwd=None):
         return subprocess.run([sys.executable, "-B", *args], cwd=cwd or self.root, env=env or self.env,
@@ -80,14 +86,62 @@ class RepositorySelectionTest(unittest.TestCase):
     def test_act_stops_when_invoked_from_a_different_checkout(self):
         self.configure()
         other = self.root / "other"
-        other.mkdir()
-        for args in (("init", "-q"), ("remote", "add", "origin", "https://github.com/example/other.git")):
-            subprocess.run(["git", *args], cwd=other, env=self.env, timeout=5, check=True, capture_output=True)
-        result = self.command(str(self.app / "act.py"), "implementer", "claim", "1", cwd=other)
+        self.initialize_checkout(other, "https://github.com/example/other.git")
+        for extra in ({}, {"GIT_DIR": str(self.root / ".git")}):
+            with self.subTest(extra=extra):
+                result = self.command(str(self.app / "act.py"), "implementer", "claim", "1", cwd=other,
+                                      env={**self.env, **extra})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("example/other", result.stderr)
+                self.assertIn(ALTERNATE, result.stderr)
+                self.assertNotIn("expected one", result.stderr)
+
+    def test_role_check_uses_its_checkout_despite_git_environment(self):
+        other = self.root / "other"
+        self.initialize_checkout(other, "https://github.com/example/other.git")
+        overrides = (
+            {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)},
+            {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.https://github.com/example/other.git.insteadOf",
+             "GIT_CONFIG_VALUE_0": f"git@github.com:{MIXED_CASE_ORIGIN}.git"},
+        )
+        for extra in overrides:
+            with self.subTest(extra=extra):
+                result = self.command("-m", "agent_control", str(self.app / "lead.py"), "check",
+                                      env={**self.env, **extra})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"GitHub repository: {ALTERNATE} (lead)", result.stderr)
+
+    def test_git_commands_use_the_checkout_after_its_origin_is_verified(self):
+        other = self.root / "other"
+        self.initialize_checkout(other, "https://github.com/example/other.git")
+        for directory, branch in ((self.root, "local-work"), (other, "other-work")):
+            subprocess.run(["git", "symbolic-ref", "HEAD", f"refs/heads/{branch}"], cwd=directory,
+                           env=self.env, timeout=5, check=True, capture_output=True)
+        code = """
+from pathlib import Path
+import subprocess
+import act
+import github_app
+
+github_app.verify_checkout(Path.cwd())
+assert act.git("branch", "--show-current") == "local-work"
+github_app.installation_token = lambda role: "test-token"
+environment = github_app.environment("implementer")
+assert environment["GH_REPO"] == "example/rehearsal"
+result = subprocess.check_output(["git", "branch", "--show-current"], env=environment, text=True)
+assert result.strip() == "local-work"
+"""
+        env = {**self.env, "PYTHONPATH": str(self.app), "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+        result = self.command("-c", code, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_ssh_alias_diagnostic_explains_which_origin_to_use(self):
+        subprocess.run(["git", "remote", "set-url", "origin", f"git@github.com-work:{MIXED_CASE_ORIGIN}.git"],
+                       cwd=self.root, env=self.env, timeout=5, check=True, capture_output=True)
+        result = self.command("-m", "agent_control", str(self.app / "lead.py"), "check")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("example/other", result.stderr)
-        self.assertIn(ALTERNATE, result.stderr)
-        self.assertNotIn("private key", result.stderr)
+        self.assertIn("SSH host aliases", result.stderr)
+        self.assertIn("git@github.com:OWNER/REPO.git", result.stderr)
 
     def test_copied_roles_use_project_repository_and_reuse_test_data(self):
         self.configure()

@@ -50,6 +50,11 @@ def load_apps():
     return apps
 
 
+def git_environment():
+    # A Git hook can inherit repository paths and config overrides for another checkout.
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+
 def checkout_repository(directory):
     """Read the local Git origin without contacting its remote."""
     repositories = set()
@@ -57,7 +62,7 @@ def checkout_repository(directory):
         direction = "push" if options else "fetch"
         try:
             result = subprocess.run(["git", "-C", str(directory), "remote", "get-url", *options, "--all", "origin"],
-                                    capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"})
+                                    capture_output=True, text=True, timeout=5, env={**git_environment(), "LC_ALL": "C"})
         except (OSError, subprocess.SubprocessError) as error:
             raise ValueError(f"cannot check Git origin for {directory}; check that Git and the checkout are available") from error
         if result.returncode or not result.stdout.strip():
@@ -67,7 +72,9 @@ def checkout_repository(directory):
             match = GITHUB_ORIGIN.fullmatch(url)
             repo = match[1].removesuffix(".git").casefold() if match else ""
             if not re.fullmatch(REPOSITORY, repo) or repo.endswith(("/.", "/..")):
-                raise ValueError(f"Git origin {direction} for {directory} must name a GitHub OWNER/REPO over HTTPS or SSH")
+                raise ValueError(f"Git origin {direction} for {directory}: set origin to "
+                                 "https://github.com/OWNER/REPO.git or git@github.com:OWNER/REPO.git; "
+                                 "SSH host aliases are unsupported")
             repositories.add(repo)
         if len(repositories) != 1:
             raise ValueError(f"Git origin {direction} for {directory} names different repositories: "
@@ -175,7 +182,7 @@ def environment(role):
         ("url.https://github.com/.insteadOf", "git@github.com:"),
         ("url.https://github.com/.insteadOf", "ssh://git@github.com/"),
     )
-    values = {**os.environ, "GH_TOKEN": installation_token(role), "GH_HOST": "github.com", "GH_REPO": REPO,
+    values = {**git_environment(), "GH_TOKEN": installation_token(role), "GH_HOST": "github.com", "GH_REPO": REPO,
               "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "false", "GIT_CONFIG_COUNT": str(len(config))}
     for index, (key, value) in enumerate(config):
         values[f"GIT_CONFIG_KEY_{index}"] = key

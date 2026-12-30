@@ -120,7 +120,7 @@ python3 $app implementer git push origin feat/topic
 
 | 现象 | 处理 |
 | --- | --- |
-| `Git origin` 地址错误或 `AGENT_CONTROL_REPO disagrees` | 核对当前检出的 `origin`，去掉冲突的旧环境设置，按[选择目标仓库](github-collaboration.md#选择目标仓库)处理 |
+| `Git origin` 地址错误或 `AGENT_CONTROL_REPO disagrees` | 核对当前检出的 `origin`。SSH 主机别名换成 `github.com` 的标准地址，去掉冲突的旧环境设置。地址格式见[选择目标仓库](github-collaboration.md#选择目标仓库) |
 | `expected one ... found 0` 或 `found 2` | 核对私钥的目录、文件名和数量 |
 | 返回 401 | Client ID 与私钥不对应，或本机时间不准 |
 | 返回 404 | App 没有安装到目标仓库，按[增加仓库](#给已有的-app-增加仓库)处理 |
