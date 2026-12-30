@@ -1,14 +1,38 @@
-# agent-control
+# Programmable Agent Control Model
 
-用事件驱动已有的 Agent 会话。框架接收事件、记录待办、按流程提醒，并通过 Monitor 或 `codex-monitor`
-发送简短提示。应用负责定义业务事件、派发条件、完成证据和做法。
+**可编程 Agent 控制模型：程序决定什么时候做、做什么、满足什么条件才做，Agent 负责推理和执行。**
 
-仓库地址为 `git@github.com:ccx-lang/agent-control.git`。运行需要 Python 3.9 或以上，
-使用 Python 标准库。在当前检出可以运行 `python3 -m agent_control`。也可以安装命令入口。
+`agent-control` 是这个模型的工具库。它用事件和提示词驱动已经打开的 Agent 会话，
+执行结果又成为新的事件，由程序决定下一步。
+
+```text
+外部事件、状态 ──▶ 程序判断 ──▶ 提示词 ──▶ 已打开的 Agent 会话
+      ▲                                          │
+      └────────────── 执行结果 ◀─────────────────┘
+```
+
+| 组成 | 作用 | 写在哪里 |
+| --- | --- | --- |
+| 事件感知 | 接收或查询外部事件和状态 | `control.py` 的事件源 |
+| 程序控制 | 判断何时派发、是否完成 | `control.py` 的条件和跟踪函数 |
+| 工作流程 | 编排步骤、依赖、名额和提醒 | `workflow.md` |
+| 工作能力 | 说明每一步怎么做 | Skill，用 `@文件#章节` 引用 |
+
+Loop 让工作持续推进，Workflow 规定步骤，Skill 提供做法。这个模型用可编程的条件把三者连起来。
+框架处理事件去重、任务记录、重启恢复、提醒和回放。业务判断由应用编写，也可以让 Agent 按项目需要改造。
+[设计思想](docs/design-rationale.md)
+
+## 安装
+
+需要 macOS 或 Linux，以及 Python 3.9 或以上，没有其他依赖。在仓库目录中安装命令入口：
 
 ```sh
+git clone https://github.com/ccx-lang/agent-control.git
+cd agent-control
 python3 -m pip install .
 ```
+
+也可以不安装，在仓库目录中直接运行 `python3 -m agent_control`。
 
 ## 在一个新项目里试用
 
