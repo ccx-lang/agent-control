@@ -29,6 +29,15 @@ gh api --paginate "repos/$repo/pulls/$n/comments?per_page=100" \
 
 主管写明问题、范围和验收条件，再运行 `python3 .github/agent-control/act.py lead create --title 标题 --body-file FILE`，实现者会收到通知。已有的 Issue 用 `lead ready N` 开放领取。
 
+以下改动先取得维护者的明确同意，再开放领取，并在 Issue 中写明已同意的内容。
+
+- 改变设计意图、`AGENTS.md` 的约定或主管的权限
+- 不兼容的变更
+- 涉及密钥、身份或对外开放的入口
+- 发布版本
+
+拿不准属于哪一类时，问一次，等待期间继续做不依赖它的事。
+
 ## implement-issue
 
 - 从 Issue 指定的目标分支建功能分支，没有指定时用 `main`。
@@ -61,7 +70,8 @@ gh api --paginate "repos/$repo/pulls/$n/comments?per_page=100" \
 
 ## verify-release
 
-- 合并前取得维护者的同意。同意可以来自当前会话，或事先给出的长期授权。
+- 审核通过、检查通过、线程都已解决，且改动没有超出 Issue 的范围时，直接合并，再告诉维护者改了什么。
+- 改动属于 [create-issue](#create-issue) 列出的几类，而 Issue 或会话中没有维护者的同意时，先问再合并。
 - 正文写改动原因和验证结果，它会成为合并提交的说明。
 - 合并中途出错时重新运行同一条命令，已完成的部分会跳过。
 
