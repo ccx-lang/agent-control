@@ -8,8 +8,9 @@
 codex-monitor --watch --name "模拟 GitHub 协作" -- agent-control github.py --state ./github.sqlite3
 ```
 
-收到事件提示后，按任务标识运行 `agent-control github.py task ID --state ./github.sqlite3`
-查询待办，再使用任务中原样传来的 `@文件#章节`。如果对应章节已经在上下文中，直接遵守。
+收到 JSON 提示后，运行 `check` 字段中的命令。任务提示会查询待办，再使用任务中原样传来的 `@文件#章节`。
+`backlog` 提示会运行 `explain`，查看对应事件源的积压情况。
+如果对应章节已经在上下文中，直接遵守。
 若缺少正文，使用文件工具自行读取该章节。任务的数据字段提供模拟目标的记录号和业务事实。
 
 Agent 操作虚拟目标时使用本目录的 `python3 virtual_target.py` 命令。默认参与者是

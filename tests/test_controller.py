@@ -95,7 +95,7 @@ class RuntimeTest(unittest.TestCase):
 
         workflow = self.root / "workflow.md"
         workflow.write_text(
-            "## Step\n- 条件: candidates\n- 完成: complete\n- 依赖: source\n"
+            "## Step\n- 编号: step\n- 条件: candidates\n- 完成: complete\n- 依赖: source\n"
             "- 技能: @file.md#review\n- 提醒: 1s, 1\n- 上报: role\n\nApply the task.\n",
             encoding="utf-8",
         )

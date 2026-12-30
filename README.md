@@ -34,8 +34,8 @@ agent-control control.py wait --state ./review.sqlite3 --timeout 2
 agent-control control.py pending --state ./review.sqlite3
 ```
 
-`wait` 返回的短提示含任务 ID 和所需引用。用 `agent-control control.py task ID --state ./review.sqlite3`
-查看任务数据。Agent 已经掌握所指章节时直接使用，缺少时自行查阅项目文档。
+`wait` 输出一行 JSON，其中 `task` 是任务 ID，`references` 是所需引用。运行 `check` 字段给出的命令查看当前任务状态和数据。Agent 已经掌握所指章节时直接使用，缺少时自行查阅项目文档。
+[通知字段](docs/architecture.md#通知与会话协议)
 
 模拟应用取得审核结果，再检查待办是否结束。
 
@@ -51,18 +51,20 @@ agent-control control.py replay --state ./review.sqlite3
 完成检查可能没有新提示，此时 `wait` 到期后返回 3，`pending` 显示空列表。持续监听时用项目
 `rule.md` 所示的命令。复用演示数据库时，给监听命令加上同一个 `--state`。显式添加 `--listen 8765` 后，本机发送方也可以向
 `http://127.0.0.1:8765/events` 提交同一事件 JSON。事件先持久保存再返回确认，重复发送保留同一份记录。
+[HTTP 接收约定](docs/architecture.md#事件协议和监听接口)
 
 ## 接入自己的应用
 
 1. 在 `control.py` 注册接收事件的来源，或注册返回 `SourceResult` 的查询函数。框架提供定时和命令适配器。
 2. 使用 `@controller.condition` 产生带稳定业务键的 `Candidate`。使用 `@controller.track` 返回 `Outcome`，
    按你的业务记录明确区分完成、取消、暂缓、待处理和证据不足。
-3. 在 `workflow.md` 声明步骤及来源依赖，用 `@文件#章节` 引用处理方法或角色规则。
+3. 在 `workflow.md` 为每一步声明稳定编号和来源依赖，用 `@文件#章节` 引用处理方法或角色规则。
 4. 用 `check` 检查注册与格式。用 `check --probe` 显式查询来源并预览待办，
    用 `explain` 和 `replay` 检查时间、依赖和规则变动的影响。
 
 第三方应用用这些入口即可接入。需要声明的是各类事件对应的业务键、来源依赖和结束证据。
 框架统一处理持久接收、游标、去重、挂起待办、提醒和短通知。
+[流程格式与升级方式](docs/design.md#workflowmd)
 
 ## 三个模拟应用
 

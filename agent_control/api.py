@@ -3,11 +3,16 @@ from datetime import datetime, timezone
 import json
 import math
 import re
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional
 
 
 NAME = re.compile(r"[\w.-]+")
 MISSING = object()
+BACKLOG_REASONS = {
+    "near_limit": "event backlog is near its limit",
+    "full": "event backlog is full; consume pending events before retrying",
+    "oversized_batch": "event batch is too large for an empty backlog; paginate the source result",
+}
 
 
 def json_text(value):
@@ -81,6 +86,7 @@ class SourceResult:
     snapshot: object = MISSING
     events: tuple = ()
     cursor: object = MISSING
+    coalesce: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,7 @@ class Candidate:
     key: str
     data: dict = field(default_factory=dict)
     consumes: tuple = ()
+    order: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -101,8 +108,12 @@ class Outcome:
 @dataclass(frozen=True)
 class Context:
     now: float
-    snapshots: dict
+    snapshots: Mapping[str, object]
     events: tuple[Event, ...]
+    _consumed: list = field(default_factory=list, init=False, repr=False, compare=False)
+
+    def consume(self, *keys):
+        self._consumed.extend(keys)
 
 
 @dataclass(frozen=True)

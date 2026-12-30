@@ -32,7 +32,10 @@ def register_action(controller, target, kind, action, *, after=(), when=None):
     suffix = action.replace("-", "_")
 
     def candidates(ctx):
-        for item in ctx.snapshots[target].values():
+        records = ctx.snapshots[target]
+        for event in ctx.events:
+            ctx.consume(event.key)
+        for item in records.values():
             actions = item["actions"]
             if item["kind"] != kind or action in actions or not all(key in actions for key in after):
                 continue

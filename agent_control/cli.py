@@ -9,12 +9,12 @@ import sqlite3
 import sys
 import threading
 
-from .api import json_text, positive_seconds, timestamp
+from .api import BACKLOG_REASONS, json_text, positive_seconds, timestamp
 from .engine import decide
 from .receiver import MAX_EVENT_BYTES, receive
 from .runner import probe, run, task_for
 from .starter import start_project
-from .store import Store, state_path
+from .store import EventBacklogFull, Store, state_path
 from .workflow import load_application
 
 
@@ -25,10 +25,11 @@ def emit_json(value):
 def present_task(task, ident):
     if task is None:
         return {"id": ident, "state": "missing"}
-    if task["state"] in {"done", "cancelled", "hold"} or task["blocked"]:
+    if task["state"] in {"done", "cancelled"}:
         return {key: task[key] for key in ("id", "state", "blocked", "detail") if key in task}
     return {key: task[key] for key in
-            ("id", "key", "state", "step", "title", "instruction", "references", "data")}
+            ("id", "key", "state", "step", "title", "blocked", "detail", "instruction", "references", "data")
+            if key in task}
 
 
 def replay(application, history):
@@ -37,21 +38,45 @@ def replay(application, history):
     differences, unavailable = [], []
     tasks = history[0][0]["tasks"]
     consumed = {tuple(mark) for mark in history[0][0]["consumed"]}
+    pending_events = {}
+    seen_events = set()
+    missing = set()
+    unknown_gap = False
     for number, (inputs, recorded) in enumerate(history, 1):
-        result = decide(application, {**inputs, "tasks": tasks, "consumed": sorted(consumed)})
+        for event in inputs["events"]:
+            key = event["source"], event["id"]
+            if key not in seen_events:
+                pending_events[key] = event
+                seen_events.add(key)
+        missing.update(inputs.get("missing_event_sources", ()))
+        unknown_gap |= inputs.get("event_gap", False)
+        gaps = {step.id: sorted(missing.intersection(step.needs)) for step in application.workflow.steps
+                if unknown_gap or missing.intersection(step.needs)}
+        sources = {name: {**record, "available": False} if unknown_gap or name in missing else record
+                   for name, record in inputs["sources"].items()}
+        tasks = {**tasks, **{key: task for key, task in inputs["tasks"].items()
+                             if task.get("cancelled_manually")}}
+        result = decide(application, {**inputs, "sources": sources, "events": list(pending_events.values()),
+                                      "tasks": tasks, "consumed": sorted(consumed)})
         tasks = result.tasks
         consumed.update(result.consumed)
+        for key in result.retired:
+            del pending_events[key]
         errors = {step: reason for step, reason in result.reasons.items()
                   if reason.startswith(("callback failed:", "unavailable sources:"))}
+        errors.update({step: "unrecoverable events: " + (", ".join(names) or "unknown source")
+                       for step, names in gaps.items()})
         if errors:
             unavailable.append({"check": number, "reasons": errors})
-        old = {key: item["state"] for key, item in recorded["tasks"].items()}
-        new = {key: item["state"] for key, item in tasks.items()}
+        old = {key: item["state"] for key, item in recorded["tasks"].items() if item["step"] not in gaps}
+        new = {key: item["state"] for key, item in tasks.items() if item["step"] not in gaps}
+        before = [notice for notice in recorded["notices"] if notice.get("task") in old]
+        after = [notice for notice in result.notices if notice.get("task") in new]
         changes = {key: [old.get(key), new.get(key)] for key in sorted(old.keys() | new.keys())
                    if old.get(key) != new.get(key)}
-        if changes or recorded["notices"] != result.notices:
+        if changes or before != after:
             differences.append({"check": number, "at": inputs["now"], "tasks": changes,
-                                "before": recorded["notices"], "after": result.notices})
+                                "before": before, "after": after})
     return {"checks": len(history), "differences": differences, "unavailable": unavailable}
 
 
@@ -74,7 +99,7 @@ def parse(argv):
     parser = argparse.ArgumentParser(prog="agent-control", description=__doc__)
     parser.add_argument("control", help="project controller script (or init to generate a skeleton)")
     parser.add_argument("mode", nargs="?", default="watch",
-                        choices=("watch", "wait", "check", "pending", "task", "explain", "replay", "emit"))
+                        choices=("watch", "wait", "check", "pending", "task", "cancel", "explain", "replay", "emit"))
     parser.add_argument("item", nargs="?", help="task identifier or step id")
     parser.add_argument("--state", type=Path, help="SQLite state path (default: per project and role)")
     parser.add_argument("--interval", type=float, default=60, help="maximum seconds between checks")
@@ -82,11 +107,16 @@ def parse(argv):
     parser.add_argument("--listen", type=int, metavar="PORT", help="receive local HTTP POST /events")
     parser.add_argument("--probe", action="store_true", help="check: query sources, including configured commands")
     parser.add_argument("--event-file", type=Path, help="emit: read event JSON from this file instead of stdin")
+    parser.add_argument("--reason", help="cancel: record why this task is being cancelled")
     args = parser.parse_args(argv)
-    if args.mode == "task" and not args.item:
-        parser.error("task requires an identifier")
-    if args.item is not None and args.mode not in {"task", "explain"}:
-        parser.error("only task and explain take an item argument")
+    if args.mode in {"task", "cancel"} and not args.item:
+        parser.error(f"{args.mode} requires an identifier")
+    if args.item is not None and args.mode not in {"task", "cancel", "explain"}:
+        parser.error("only task, cancel and explain take an item argument")
+    if args.mode == "cancel" and not (args.reason or "").strip():
+        parser.error("cancel requires a nonempty --reason")
+    if args.mode != "cancel" and args.reason is not None:
+        parser.error("--reason is used with cancel")
     if args.mode != "check" and args.probe:
         parser.error("--probe is used with check")
     if args.mode not in {"watch", "wait"} and args.listen is not None:
@@ -127,7 +157,7 @@ def main(argv=None):
         location = args.state.resolve() if args.state is not None else None
         event_file = args.event_file.resolve() if args.event_file is not None else None
         with redirect_stdout(sys.stderr):
-            application = load_application(args.control)
+            application = load_application(args.control, read_workflow=args.mode != "cancel")
         store = Store(location or state_path(application))
         role = application.controller.role
         if args.mode in {"watch", "wait"}:
@@ -140,6 +170,8 @@ def main(argv=None):
             emit_json(receive(application.controller, store, read_event(event_file)))
         elif args.mode == "task":
             emit_json(present_task(task_for(store, role, args.item), args.item))
+        elif args.mode == "cancel":
+            emit_json(present_task(store.cancel(args.item, args.reason), args.item))
         elif args.mode == "pending":
             emit_json([present_task(task, task["id"]) for task in store.tasks()
                        if task["state"] not in {"done", "cancelled", "notified"}])
@@ -157,14 +189,20 @@ def main(argv=None):
             else:
                 inputs, result = previous[0]
                 reasons = result["reasons"]
+                sources = None
                 if args.item:
                     reasons = {args.item: reasons.get(args.item)}
-                emit_json({"checked_at": inputs["now"], "reasons": reasons})
+                    sources = next((step.needs for step in application.workflow.steps if step.id == args.item), ())
+                backlog = {name: {"level": level, "reason": BACKLOG_REASONS[level]}
+                           for name, level in inputs.get("backlog", {}).items()
+                           if level and (sources is None or name in sources)}
+                emit_json({"checked_at": inputs["now"], "reasons": reasons,
+                           **({"backlog": backlog} if backlog else {})})
         elif args.mode == "replay":
             with redirect_stdout(sys.stderr):
                 comparison = replay(application, store.history())
             emit_json(comparison)
         return 0
-    except (OSError, ValueError, ImportError, SyntaxError, sqlite3.Error) as error:
+    except (OSError, ValueError, ImportError, SyntaxError, sqlite3.Error, EventBacklogFull) as error:
         print(f"agent-control: {error}", file=sys.stderr)
         return 2

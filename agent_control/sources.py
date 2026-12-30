@@ -8,7 +8,7 @@ import uuid
 from .api import Event, SourceResult, positive_seconds, utc_text
 
 
-def timer(source, every):
+def timer(source, every, *, retain_events=False):
     positive_seconds(every)
 
     def collect(cursor, now):
@@ -16,19 +16,21 @@ def timer(source, every):
         if cursor is not None and slot <= cursor:
             return SourceResult()
         event = Event(source, str(slot), "timer", occurred_at=utc_text(slot * every))
-        return SourceResult(events=(event,), cursor=slot)
+        return SourceResult(events=(event,), cursor=slot, coalesce=not retain_events)
 
     return collect
 
 
 class Command:
-    def __init__(self, source, argv, cwd, timeout):
+    def __init__(self, source, argv, cwd, timeout, emit_event, retain_events):
         if isinstance(argv, (str, bytes)) or not argv:
             raise ValueError("command requires an argument list")
         self.source = source
         self.argv = list(argv)
         self.cwd = cwd
         self.timeout = positive_seconds(timeout)
+        self.emit_event = emit_event
+        self.retain_events = retain_events
         self.lock = threading.Lock()
         self.closed = False
         self.process = None
@@ -52,12 +54,12 @@ class Command:
         finally:
             with self.lock:
                 self.process = None
-        result = {
+        run = {
             "run_id": uuid.uuid4().hex, "started_at": utc_text(now), "exit_status": process.returncode,
-            "stdout": out.decode(errors="replace"), "stderr": err.decode(errors="replace"),
         }
-        event = Event(self.source, result["run_id"], "command.finished", result)
-        return SourceResult(snapshot=result, events=(event,))
+        snapshot = {**run, "stdout": out.decode(errors="replace"), "stderr": err.decode(errors="replace")}
+        events = (Event(self.source, run["run_id"], "command.finished", run),) if self.emit_event else ()
+        return SourceResult(snapshot=snapshot, events=events, coalesce=not self.retain_events)
 
     def close(self):
         with self.lock:
@@ -73,5 +75,5 @@ class Command:
             pass
 
 
-def command(source, argv, *, cwd=None, timeout=120):
-    return Command(source, argv, cwd, timeout)
+def command(source, argv, *, cwd=None, timeout=120, emit_event=True, retain_events=False):
+    return Command(source, argv, cwd, timeout, emit_event, retain_events)

@@ -1,20 +1,24 @@
 """Connect durable inputs, pure decisions, and monitored stdout."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from copy import deepcopy
+from json import JSONDecodeError
 import sqlite3
 import sys
+from threading import Thread
 import time
 import uuid
+from pathlib import Path
 
 from .api import Event, json_text, timestamp
-from .engine import TERMINAL, decide, make_notice
+from .engine import TERMINAL, decide, make_notice, notice_reason
 from .receiver import listen
-from .store import Store, source_record
+from .store import EventBacklogFull, Store, source_record
 
 
-def origin_store(store, role):
-    return Store(store.path.parent / f"{role}.sqlite3")
+def origin_store(store, notice):
+    path = notice.get("origin_path") or store.path.parent / f"{notice['origin']}.sqlite3"
+    return Store(path)
 
 
 def task_for(store, role, ident):
@@ -22,38 +26,66 @@ def task_for(store, role, ident):
     if task is not None:
         return task
     for notice in store.notices(role, unwritten=False):
-        if notice["task"] == ident and notice["origin"] != role:
-            task = origin_store(store, notice["origin"]).task(ident)
+        if notice.get("task") == ident and notice["origin"] != role:
+            task = origin_store(store, notice).task(ident)
             if task is not None:
                 return task
     return None
 
 
-def import_escalations(store, role):
-    for path in store.path.parent.glob("*.sqlite3"):
-        if path == store.path:
+def import_escalations(store, role, previous_errors=None):
+    previous_errors = previous_errors or {}
+    errors = {}
+    for path in store.path.parent.iterdir():
+        try:
+            if not path.is_file() or path.resolve() == store.path:
+                continue
+            with path.open("rb") as file:
+                if file.read(16) != b"SQLite format 3\0":
+                    continue
+            peer = Store(path)
+            store.import_notices({"origin_path": str(peer.path), **notice} for notice in peer.notices(role, peer=True)
+                                 if notice["kind"] == "escalation" and notice["origin"] != role)
+        except (OSError, sqlite3.Error, JSONDecodeError) as error:
+            errors[path] = str(error)
+            if previous_errors.get(path) != errors[path]:
+                print(f"cannot read peer {path.name}: {error}", file=sys.stderr)
+    return errors
+
+
+def flush_notices(store, role, out, unavailable_steps=(), control=None):
+    count = 0
+    command = ["agent-control", str(control or Path("control.py").resolve())]
+    state = ["--state", str(store.path)]
+    for notice in store.notices(role):
+        if notice["kind"] == "backlog":
+            print(json_text({**notice, "check": [*command, "explain", *state]}), file=out, flush=True)
+            store.written(notice["id"])
+            count += 1
             continue
         try:
-            peer = Store(path)
-            store.import_notices(notice for notice in peer.notices(role)
-                                 if notice["kind"] == "escalation" and notice["origin"] != role)
-        except sqlite3.Error as error:
-            print(f"cannot read peer {path.name}: {error}", file=sys.stderr)
-
-
-def flush_notices(store, role, out):
-    count = 0
-    for notice in store.notices(role):
-        task = task_for(store, role, notice["task"])
-        if task is None or (task["state"] in TERMINAL and task["state"] != "notified"):
+            task = task_for(store, role, notice["task"])
+        except (OSError, sqlite3.Error) as error:
+            print(f"cannot resolve original task {notice['task']}: {error}", file=sys.stderr)
+            continue
+        if task is None:
+            print(f"cannot resolve original task {notice['task']}; keeping notice pending", file=sys.stderr)
+            continue
+        if task["state"] in TERMINAL and task["state"] != "notified":
             store.written(notice["id"])
+            continue
+        if notice["origin"] == role and task["step"] in unavailable_steps:
             continue
         if notice["kind"] != "new" and notice.get("generation", task["generation"]) != task["generation"]:
             store.written(notice["id"])
             continue
         if task["blocked"] or task["state"] in {"waiting", "hold"}:
             continue
-        print(json_text(notice), file=out, flush=True)
+        public = {key: value for key, value in notice.items() if key not in {"origin_path", "trigger_types"}}
+        public["reason"] = notice_reason(notice["kind"], notice.get("trigger_types", ()))
+        public.setdefault("reminder_count", task["reminders"])
+        public["check"] = [*command, "task", notice["task"], *state]
+        print(json_text(public), file=out, flush=True)
         store.written(notice["id"])
         count += 1
     return count
@@ -78,7 +110,7 @@ def report_errors(decision, previous_errors):
 
 
 def recover_notices(role, decision, store, recovering):
-    already = {notice["task"] for notice in [*store.notices(role), *decision.notices]}
+    already = {notice.get("task") for notice in [*store.notices(role), *decision.notices]}
     for ident in sorted(recovering):
         task = decision.tasks[ident]
         if ident in already or task["state"] != "active":
@@ -90,28 +122,61 @@ def recover_notices(role, decision, store, recovering):
             yield notice
 
 
+class SourceWorkers:
+    """Collectors may block indefinitely. They must not own process shutdown."""
+
+    def __init__(self):
+        self.threads = []
+
+    def submit(self, collect, *args):
+        future = Future()
+
+        def work():
+            try:
+                future.set_result(collect(*args))
+            except BaseException as error:
+                if not isinstance(error, Exception):
+                    error = RuntimeError(f"source raised {type(error).__name__}: {error}")
+                future.set_exception(error)
+
+        thread = Thread(target=work, name="agent-control-source", daemon=True)
+        self.threads = [worker for worker in self.threads if worker.is_alive()]
+        self.threads.append(thread)
+        thread.start()
+        return future
+
+    def stop(self, sources):
+        closers = [self.submit(close) for source in sources.values()
+                   if (close := getattr(source.collect, "close", None))]
+        deadline = time.monotonic() + 1
+        for thread in self.threads:
+            thread.join(max(0, deadline - time.monotonic()))
+        for future in closers:
+            if future.done() and future.exception() is not None:
+                print(f"source cleanup failed: {future.exception()}", file=sys.stderr, flush=True)
+
+
 def run(application, store, stop, *, once=False, timeout=None, interval=60, port=None, out=sys.stdout):
     with store.claim(), listen(port, application.controller, store):
-        sources = {key: value for key, value in application.controller.sources.items() if value.collect}
-        executor = ThreadPoolExecutor(max_workers=max(1, len(sources)), thread_name_prefix="source")
+        sources = {key: value for key, value in application.controller.sources.items() if value.collect is not None}
+        executor = SourceWorkers()
         try:
             return run_loop(application, store, stop, sources, executor, once, timeout, interval, out)
         finally:
-            for source in sources.values():
-                if close := getattr(source.collect, "close", None):
-                    close()
-            executor.shutdown(wait=True, cancel_futures=True)
+            executor.stop(sources)
 
 
 def run_loop(application, store, stop, sources, executor, once, timeout, interval, out):
     role = application.controller.role
     started = time.monotonic()
     next_poll = dict.fromkeys(sources, started)
+    first_queries = set(sources)
     futures = {}
     next_check = started
     due = float("inf")
     previous_errors = {}
     source_errors = {}
+    peer_errors = {}
     initial_batch = store.batch(application.controller, timestamp())
     event_seq = initial_batch["event_seq"]
     recovering = set() if once else {ident for ident, task in initial_batch["tasks"].items()
@@ -129,32 +194,57 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
             next_poll[key] = tick + sources[key].every
             changed = True
             try:
-                store.collect(key, future.result(), now)
-                source_errors.pop(key, None)
+                conflicts = store.collect(key, future.result(), now)
+                message = "; ".join(conflicts)
+            except EventBacklogFull as error:
+                message = str(error)
             except Exception as error:
                 message = f"{type(error).__name__}: {error}"
                 store.collect(key, None, now, message)
+            if message:
                 if source_errors.get(key) != message:
                     print(f"{key}: {message}", file=sys.stderr, flush=True)
                     source_errors[key] = message
+            else:
+                source_errors.pop(key, None)
+            first_queries.discard(key)
+        for key, source in sources.items():
+            if key not in futures and tick >= next_poll[key]:
+                try:
+                    store.retry_deferred(key, now)
+                except EventBacklogFull as error:
+                    next_poll[key] = tick + min(source.every, 5)
+                    if source_errors.get(key) != str(error):
+                        print(f"{key}: {error}", file=sys.stderr, flush=True)
+                        source_errors[key] = str(error)
+                    continue
+                futures[key] = executor.submit(source.collect, store.cursor(key), now)
         event_seq, event_types = store.event_signal(event_seq)
         triggered = event_types and any(not step.on or event_types.intersection(step.on)
                                         for step in application.workflow.steps)
         if tick >= next_check or now >= due or changed or triggered:
             batch = store.batch(application.controller, now)
+            for key in first_queries:
+                batch["sources"][key]["available"] = False
+            unavailable_steps = {
+                step.id for step in application.workflow.steps
+                if any(not batch["sources"][key]["available"] for key in step.needs)
+            }
             decision = decide(application, batch)
             previous_errors = report_errors(decision, previous_errors)
-            outstanding = list(recover_notices(role, decision, store, recovering))
-            store.commit(role, batch, decision, outstanding)
+            next_recovering = recovering.copy()
+            outstanding = list(recover_notices(role, decision, store, next_recovering))
+            if not store.commit(role, batch, decision, outstanding):
+                next_check = tick
+                continue
+            recovering = next_recovering
             event_seq = batch["event_seq"]
             due = min(deadlines(application, decision.tasks), default=float("inf"))
             next_check = tick + interval
-            import_escalations(store, role)
-            if flush_notices(store, role, out) and once:
+            peer_errors = import_escalations(store, role, peer_errors)
+            if flush_notices(store, role, out, unavailable_steps,
+                             application.script or application.root / "control.py") and once:
                 return 0
-        for key, source in sources.items():
-            if key not in futures and tick >= next_poll[key]:
-                futures[key] = executor.submit(source.collect, store.cursor(key), now)
         if once and timeout is not None and tick - started >= timeout:
             if not initial and (timeout != 0 or not futures):
                 return 3
@@ -177,7 +267,9 @@ def probe(application, batch):
             batch["sources"][key] = source_record(previous, result, batch["now"])
             by_key = {(item["source"], item["id"]): item for item in batch["events"]}
             for event in events:
-                if event.key not in by_key:
+                if result.coalesce:
+                    batch.setdefault("wakeups", {})[key] = event.as_dict()
+                elif event.key not in by_key:
                     batch["events"].append(event.as_dict())
         except Exception as error:
             batch["sources"][key] = source_record(previous, None, batch["now"], str(error))

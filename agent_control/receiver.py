@@ -8,7 +8,7 @@ import sys
 from threading import Thread
 
 from .api import Event, json_text
-from .store import ConflictingEvent
+from .store import ConflictingEvent, EventBacklogFull
 
 
 MAX_EVENT_BYTES = 65536
@@ -33,6 +33,17 @@ def listen(port, controller, store):
             return
 
         def do_POST(self):
+            if "Origin" in self.headers:
+                self.reply(403, {"error": "Origin is not accepted"})
+                return
+            hosts = self.headers.get_all("Host", [])
+            port = self.server.server_port
+            allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+            if port == 80:
+                allowed.update(("127.0.0.1", "localhost"))
+            if len(hosts) != 1 or hosts[0].lower() not in allowed:
+                self.reply(400, {"error": "Host must identify the local listener"})
+                return
             if self.path != "/events":
                 self.reply(404, {"error": "use POST /events"})
                 return
@@ -44,6 +55,8 @@ def listen(port, controller, store):
                 result = receive(controller, store, json.loads(self.rfile.read(size)))
             except ConflictingEvent as error:
                 self.reply(409, {"error": str(error)})
+            except EventBacklogFull as error:
+                self.reply(503, {"error": str(error)})
             except (ValueError, TimeoutError, OverflowError) as error:
                 self.reply(400, {"error": str(error)})
             except sqlite3.Error:

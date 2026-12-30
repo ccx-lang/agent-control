@@ -17,6 +17,8 @@ SETTINGS = {
     "只通知": "notify_only", "编号": "id",
 }
 REFERENCE = re.compile(r"@[^#\s]+#[^#\r\n]+")
+CAPACITY = re.compile(r"\s*([\w.-]+)\s*[:：]\s*(-?\d+)\s*")
+LEGACY_CAPACITY = re.compile(r"\s*-\s+(?:capacity|组名额)\s*[:：]\s*([\w.-]+)\s*=\s*(-?\d+)\s*")
 REMINDER = re.compile(
     r"(\d+)\s*(秒|分钟|小时|[smh])\s*[,，]\s*(?:最多\s*)?(\d+)\s*(?:次)?"
     r"(?:\s*[,，]\s*然后上报)?"
@@ -51,6 +53,7 @@ class Application:
     root: Path
     controller: Controller
     workflow: Workflow
+    script: Optional[Path] = None
 
 
 def split_values(value):
@@ -58,6 +61,8 @@ def split_values(value):
 
 
 def read_step(title, settings, body, controller, groups):
+    if "id" not in settings:
+        raise ValueError("explicit step id (编号) is required")
     condition = settings.get("condition")
     if condition not in controller.conditions:
         raise ValueError(f"unknown condition: {condition!r}")
@@ -71,6 +76,10 @@ def read_step(title, settings, body, controller, groups):
     if notify_only and (track or "reminder" in settings or "report_to" in settings):
         raise ValueError("notify_only steps use only the first notification")
     needs = split_values(settings.get("needs", ""))
+    if not needs:
+        example = next(iter(controller.sources), "<source>")
+        raise ValueError(f"missing step dependencies; register the required sources and add '- 依赖: {example}' "
+                         "(or '- needs: ...')")
     unknown = set(needs) - controller.sources.keys()
     if unknown:
         raise ValueError(f"unknown sources: {', '.join(sorted(unknown))}")
@@ -94,7 +103,7 @@ def read_step(title, settings, body, controller, groups):
             report_to = controller.role
     if report_to and not interval:
         raise ValueError("report_to requires a reminder interval")
-    return Step(settings.get("id", title), title, condition, track, needs,
+    return Step(settings["id"], title, condition, track, needs,
                 split_values(settings.get("on", "")), refs, group, interval, attempts,
                 report_to, notify_only, "\n".join(body).strip())
 
@@ -111,7 +120,7 @@ def parse_workflow(path, controller):
             sections.append((number, line[3:].strip(), []))
         elif sections:
             sections[-1][2].append(line)
-        elif match := re.fullmatch(r"\s*-\s+(?:capacity|组名额)\s*:\s*([\w.-]+)\s*=\s*(\d+)", line):
+        elif not fenced and (match := CAPACITY.fullmatch(line) or LEGACY_CAPACITY.fullmatch(line)):
             group = name(match[1])
             if group in groups or int(match[2]) < 1:
                 raise ValueError(f"{path}:{number}: invalid capacity for {group}")
@@ -138,7 +147,7 @@ def parse_workflow(path, controller):
                     raise ValueError(f"unknown setting: {setting[1]}")
                 if key in settings:
                     raise ValueError(f"duplicate setting: {setting[1]}")
-                if not setting[2].strip():
+                if not setting[2].strip() and key != "needs":
                     raise ValueError(f"empty setting: {setting[1]}")
                 settings[key] = setting[2].strip()
                 index += 1
@@ -151,7 +160,7 @@ def parse_workflow(path, controller):
     return Workflow(tuple(steps), groups)
 
 
-def load_application(script):
+def load_application(script, *, read_workflow=True):
     script = Path(script).resolve()
     os.chdir(script.parent)
     sys.path.insert(0, str(script.parent))
@@ -160,5 +169,5 @@ def load_application(script):
     if len(controllers) != 1:
         raise ValueError(f"{script}: register exactly one Controller")
     controller = next(iter(controllers.values()))
-    workflow = parse_workflow(script.parent / controller.workflow, controller)
-    return Application(script.parent, controller, workflow)
+    workflow = parse_workflow(script.parent / controller.workflow, controller) if read_workflow else Workflow((), {})
+    return Application(script.parent, controller, workflow, script)
