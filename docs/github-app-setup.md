@@ -4,7 +4,7 @@
 
 ## 创建与安装
 
-1. 在组织的 **Settings → Developer settings → GitHub Apps** 为每个角色创建一个 App，不启用 Webhook，按下表设置仓库权限。
+1. 在组织的 **Settings → Developer settings → GitHub Apps** 为每个角色创建一个 App，按下表设置仓库权限。需要通过 Webhook 提前唤醒查询时，按下文为每台机器选择一个 App。
 2. 在 App 的 **Install App** 中安装到组织，选 **Only select repositories** 并选中目标仓库。以后修改权限，还要到组织的安装页批准。
 3. 把 App 的 Client ID 和名称（slug）写入 [apps.json](../.github/agent-control/apps.json)。它们不是秘密。
 
@@ -55,3 +55,40 @@ python3 $app implementer git push origin feat/topic
 | 返回 401 | Client ID 与私钥不对应，或本机时间不准 |
 | 返回 404 | App 没有安装到目标仓库 |
 | 返回 403 `Resource not accessible by integration` | App 缺少该项权限，或安装后没有批准新权限。这也是越权操作被拒绝时的正常结果 |
+
+## 可选的 Webhook 唤醒
+
+没有运行 `webhook.py` 的机器每 60 秒查询 GitHub，无需准备 Webhook Secret。启停接收器时，正在运行的角色监听可以继续工作。每个 App 有一个 Webhook 地址。角色分布在不同机器时，各机器选本机角色的 App，配置自己的 Secret 和隧道地址。所有角色在同一台机器时，只配置一个 App。
+
+1. 准备一串随机字符串作为 Webhook Secret。在运行 Webhook 接收器的机器执行下列命令，按提示输入同一串 Secret。输入不回显，文件以 `600` 权限创建，路径位于私钥目录。
+
+   ```sh
+   python3 -B - <<'PY'
+   from getpass import getpass
+   import os
+   from pathlib import Path
+
+   directory = Path(os.environ.get("AGENT_CONTROL_KEYS", "~/.config/ccx-agent")).expanduser()
+   directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+   secret = getpass("GitHub Webhook Secret: ").strip()
+   if not secret:
+       raise SystemExit("Webhook Secret cannot be empty")
+   fd = os.open(directory / "webhook.secret", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+   with os.fdopen(fd, "w", encoding="utf-8") as file:
+       file.write(secret)
+   PY
+   ```
+
+2. 在两个终端分别启动接收器与 HTTPS 隧道。把 `YOUR-DOMAIN` 换成实际隧道域名。复用其他仓库时，接收器和角色监听设置相同的 `AGENT_CONTROL_REPO=OWNER/REPO`。
+
+   ```sh
+   python3 -B .github/agent-control/webhook.py
+   ```
+
+   ```sh
+   ngrok http 8080 --url https://YOUR-DOMAIN
+   ```
+
+3. 在为本机选定的 App 上启用 Webhook。把 **Webhook URL** 设为 `https://YOUR-DOMAIN/webhook`，**Content type** 设为 `application/json`，填写同一串 **Secret**。主管或实现者 App 订阅 **Issues**、**Pull request**、**Pull request review**。审核者 App 订阅 **Pull request** 和 **Pull request review** 即可。保存后在 **Recent deliveries** 检查 `ping` 是否返回 `204`。 [创建 Webhook](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks) · [验证投递签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+
+接收器绑定 `127.0.0.1:8080`，限制请求体为 1 MiB、读取时间为 5 秒。有效投递通过本地信号唤醒同一用户、同一仓库的角色监听。GitHub 不会自动重投失败的投递，监听仍按 60 秒查询兜底。 [运行进程与唤醒流程](github-collaboration.md#webhook-与定时查询) · [失败投递处理](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)

@@ -57,6 +57,12 @@ Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后
 
 监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
+## Webhook 与定时查询
+
+每个角色监听启动时立即查询 GitHub，随后每 60 秒查询一次。需要推送时，按 [可选的 Webhook 配置](github-app-setup.md#可选的-webhook-唤醒) 在本机额外运行 `webhook.py` 和 HTTPS 隧道。接收器验证签名和目标仓库，只更新 `~/.local/state/agent-control/OWNER/REPO/github-webhook.signal`。同一用户的角色监听共用这个文件。
+
+收到信号后，监听短暂等待以合并一批投递，再提前查询。查询开始后到达的信号会唤醒下一次查询。任务始终由查询结果决定，丢失或重复投递由后续查询覆盖。没有本地接收器的机器仍使用定时查询。
+
 ## 复用到其他仓库
 
 1. 复制 [.github/labels.json](../.github/labels.json)、[.github/agent-control](../.github/agent-control/) 和本页。

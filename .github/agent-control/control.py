@@ -8,13 +8,21 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 from agent_control import Candidate, Controller, Outcome, SourceResult
 from github_app import APPS, REPO, environment, login
+from webhook import read_signal, signal_path
 
 
 ROLE = os.environ.get("AGENT_CONTROL_ROLE")
 SOURCE = "github"
+QUERY_INTERVAL = 60
+SIGNAL_CHECK_INTERVAL = 0.25
+SIGNAL_DEBOUNCE = 0.5
+SIGNAL_FILE = signal_path(REPO)
+last_query_started = None
+last_signal = None
 ROUTES = {
     "lead": {"status:review", "status:approved", "status:blocked"},
     "implementer": {"status:ready", "status:in-progress", "status:changes"},
@@ -106,6 +114,20 @@ def item_state(raw, kind):
 
 
 def collect(cursor, now):
+    global last_query_started, last_signal
+
+    if last_query_started is not None:
+        deadline = last_query_started + QUERY_INTERVAL
+        while (remaining := deadline - time.monotonic()) > 0:
+            signal = read_signal(SIGNAL_FILE)
+            if signal is not None and signal != last_signal:
+                time.sleep(min(remaining, SIGNAL_DEBOUNCE))
+                break
+            time.sleep(min(remaining, SIGNAL_CHECK_INTERVAL))
+
+    # A delivery during the query must remain visible to the next worker.
+    last_signal = read_signal(SIGNAL_FILE)
+    last_query_started = time.monotonic()
     issues = github(f"repos/{REPO}/issues?state=open&per_page=100")
     pulls = github(f"repos/{REPO}/pulls?state=open&per_page=100")
     items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
@@ -113,7 +135,8 @@ def collect(cursor, now):
     return SourceResult(snapshot={str(raw["number"]): item_state(raw, kind) for raw, kind in items})
 
 
-controller.source(SOURCE, collect, every=60, fresh_for=180)
+# The worker waits for the next query so the runner can accept a completed snapshot immediately.
+controller.source(SOURCE, collect, every=0.1, fresh_for=180)
 
 
 def work_for(*statuses):
