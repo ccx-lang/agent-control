@@ -142,7 +142,9 @@ codex-monitor --watch --name "项目待办" -- agent-control control.py    # Cod
 | `agent-control init DIR` | 生成控制器和 `workflow.md` 的最小骨架，标明应用填写业务判断和文档引用的位置 |
 | `agent-control CONTROL check` | 静态检查流程引用、参数和 `@文件#章节` 的写法 |
 | `agent-control CONTROL check --probe` | 显式探测事件源并预览待办。命令型事件源可能执行配置的命令，预览不提交游标或任务记录 |
-| `agent-control CONTROL explain STEP` | 说明这一步为什么发出或没有发出：条件给出了什么，是否在等名额、已暂缓或已完成 |
+| `agent-control CONTROL explain [STEP]` | 展示最近一次检查的原因。指定 `STEP` 时查看该步骤的原因，省略时展示全部原因 |
+
+`STEP` 可以是当前流程中的步骤，也可以是最近一次检查仍保留原因的已移除步骤。当前步骤在首次检查前返回空记录并以状态 `0` 退出。未知步骤以状态 `2` 退出，错误信息指出输入的步骤并列出当前流程的步骤编号。
 
 错误信息指出文件、行号、原因和改法，例如“`workflow.md` 第 3 行：找不到条件 `test_failing`，相近的有 `tests_failing`”。Agent 只看错误信息就应能改对。
 

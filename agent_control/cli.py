@@ -220,10 +220,16 @@ def main(argv=None):
             explanation = {"checked_at": None, "reasons": {}}
             if previous:
                 inputs, result = previous[0]
-                reasons = result["reasons"]
-                if args.item:
-                    reasons = {args.item: reasons.get(args.item)}
-                explanation = {"checked_at": inputs["now"], "reasons": reasons}
+                explanation = {"checked_at": inputs["now"], "reasons": result["reasons"]}
+            if args.item is not None:
+                reasons = explanation["reasons"]
+                if args.item not in reasons:
+                    steps = sorted(step.id for step in application.workflow.steps)
+                    if args.item not in steps:
+                        raise ValueError(f"unknown step: {args.item!r}; "
+                                         f"use one of the defined steps: {', '.join(steps)}")
+                if previous:
+                    explanation["reasons"] = {args.item: reasons.get(args.item)}
             if alerts := store.alerts():
                 explanation["alerts"] = alerts
             emit_json(explanation)
