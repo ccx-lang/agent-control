@@ -33,7 +33,7 @@ gh api --paginate "repos/$repo/pulls/$n/comments?per_page=100" \
 
 ## create-issue
 
-1. 写明问题、范围和验收条件，核对下面的授权要求。
+1. 写明问题、交付结果、维护者已作出的决定、必须保留的行为和验收条件。核对下面的授权要求。
 2. 新建事项时，创建可领取的 Issue。
 
    `python3 .github/agent-control/act.py lead create --title 标题 --body-file FILE`
@@ -43,6 +43,8 @@ gh api --paginate "repos/$repo/pulls/$n/comments?per_page=100" \
    `python3 .github/agent-control/act.py lead ready N`
 
 ### 判断要点
+
+具体实现由实现者决定，主管的想法标为可选建议。答疑和退回 PR 时同样说明问题和预期结果。只有验收表明结果无法使用时，主管才对不符合验收的部分提出详细要求。
 
 以下改动先取得维护者的明确同意，再开放领取，并在 Issue 中写明已同意的内容。
 
