@@ -74,6 +74,8 @@ Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后
 
 ## 复用到其他仓库
 
+三个角色的离线用例使用签入的虚拟 GitHub 响应。验证命令见[应用层测试指南](application-testing.md#跑通起始项目)。用例里的任务键包含仓库名，更换目标后按你的应用填入预期。
+
 1. 复制 [.github/labels.json](../.github/labels.json)、[.github/agent-control](../.github/agent-control/) 和本页。
 2. 把 App 安装到目标仓库。换用其他 App 时修改 `apps.json`。
 3. 设置 `AGENT_CONTROL_REPO=OWNER/REPO`，用维护者的 `gh` 登录创建标签：

@@ -22,6 +22,8 @@ python3 -B examples/scenarios/run_demo.py personal
 python3 -B -m unittest discover -s tests -p test_virtual_target.py -k scheduled_work
 ```
 
+每个场景还提供一份脱离虚拟目标数据库的协议测试数据，包含拒绝、定时和查询故障。运行命令见[应用层测试指南](../../docs/application-testing.md#结果和持续集成)。
+
 ## 让真实会话接手
 
 在仓库根目录运行下列命令，给虚拟目标和控制器选择不同的状态文件。

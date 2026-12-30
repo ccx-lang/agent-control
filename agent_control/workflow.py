@@ -58,6 +58,7 @@ class Step:
 class Workflow:
     steps: tuple
     groups: dict
+    known_events: frozenset = frozenset()
 
 
 @dataclass(frozen=True)
@@ -154,15 +155,17 @@ class ObjectPairs(list):
     """Distinguish a JSON object with its original keys from a JSON array."""
 
 
-def unique_table_keys(value, path, parent=()):
+def unique_json_keys(value, path, parent=()):
     if not isinstance(value, ObjectPairs):
+        if isinstance(value, list):
+            return [unique_json_keys(item, path, (*parent, f"[{index}]")) for index, item in enumerate(value, 1)]
         return value
     result = {}
     for key, item in value:
         entry = (*parent, key)
         if key in result:
             raise ValueError(f"{path}: {'.'.join(entry)}: duplicate key {key!r}; keep one entry")
-        result[key] = unique_table_keys(item, path, entry)
+        result[key] = unique_json_keys(item, path, entry)
     return result
 
 
@@ -171,11 +174,12 @@ def read_event_table(table_path, workflow_path, sections, controller):
         pairs = json.loads(table_path.read_text(encoding="utf-8"), object_pairs_hook=ObjectPairs)
     except json.JSONDecodeError as error:
         raise ValueError(f"{table_path}:{error.lineno}:{error.colno}: invalid JSON: {error.msg}") from error
-    table = unique_table_keys(pairs, table_path)
+    table = unique_json_keys(pairs, table_path)
     if not isinstance(table, dict):
         raise ValueError(f"{table_path}: expected an object keyed by source")
     headings = {workflow_path.name: [title for _, title, _ in sections]}
     routes = {}
+    known_events = set()
     for source, entries in table.items():
         if not isinstance(entries, dict):
             raise ValueError(f"{table_path}: {source}: expected an object keyed by event")
@@ -203,6 +207,9 @@ def read_event_table(table_path, workflow_path, sections, controller):
                 raise ValueError(f"{entry}: unknown step {title!r}{suggest(title, headings[filename])}")
             if headings[filename].count(title) != 1:
                 raise ValueError(f"{entry}: step title {title!r} is ambiguous in {filename}")
+            known_events.add((source, event))
+            if done is not None:
+                known_events.add((source, done))
             if filename != workflow_path.name:
                 continue
             if source not in controller.sources:
@@ -219,7 +226,7 @@ def read_event_table(table_path, workflow_path, sections, controller):
             if queried and controller.sources[source].status is None:
                 raise ValueError(f"{entry}: query source {source!r} requires a status callback")
             routes.setdefault(title, []).append(EventRoute(source, event, done, entry))
-    return routes
+    return routes, frozenset(known_events)
 
 
 def parse_workflow(path, controller):
@@ -234,8 +241,9 @@ def parse_workflow(path, controller):
     if not sections:
         raise ValueError(f"{path}: expected at least one level-two workflow heading")
     routes = {}
+    known_events = frozenset()
     if controller.event_table is not None:
-        routes = read_event_table(path.parent / controller.event_table, path, sections, controller)
+        routes, known_events = read_event_table(path.parent / controller.event_table, path, sections, controller)
     steps = []
     for number, title, lines in sections:
         settings = {}
@@ -266,7 +274,7 @@ def parse_workflow(path, controller):
         except ValueError as error:
             raise ValueError(f"{path}:{number}: {error}") from error
         steps.append(step)
-    return Workflow(tuple(steps), groups)
+    return Workflow(tuple(steps), groups, known_events)
 
 
 def load_application(script, *, read_workflow=True):
