@@ -33,12 +33,8 @@ def login(role):
     return f"{APPS[role]['slug']}[bot]"
 
 
-def key_directory():
-    return Path(os.environ.get("AGENT_CONTROL_KEYS", "~/.config/ccx-agent")).expanduser()
-
-
 def private_key(role):
-    directory = key_directory()
+    directory = Path(os.environ.get("AGENT_CONTROL_KEYS", "~/.config/ccx-agent")).expanduser()
     keys = sorted(directory.glob(f"{APPS[role]['slug']}.*pem"))
     if len(keys) != 1:
         raise RuntimeError(f"expected one {APPS[role]['slug']}.*pem in {directory}, found {len(keys)}")

@@ -1,6 +1,6 @@
 # GitHub App 配置
 
-每个协作角色对应一个 GitHub App。角色的 `gh` 和 `git` 命令通过 [github_app.py](../.github/agent-control/github_app.py) 运行，在 GitHub 上显示为该 App 的 Bot。协作流程见 [GitHub 协作配置](github-collaboration.md)。
+每个协作角色对应一个 GitHub App。[github_app.py](../.github/agent-control/github_app.py) 用私钥换取令牌，使角色的操作在 GitHub 上显示为该 App 的 Bot。协作流程见 [GitHub 协作配置](github-collaboration.md)。
 
 ## 创建与安装
 
@@ -29,27 +29,17 @@ chmod 600 ~/.config/ccx-agent/*.pem
 
 各角色在不同机器上运行时，每台机器只放该角色的私钥。放在同一账号下的会话都能读到全部私钥，这时角色分工靠约定，不是安全隔离。
 
-## 启动角色会话
+## 在会话中使用角色
 
-机器上有个人登录时，漏写 `github_app.py` 的 `gh` 或 `git push` 会以个人账号执行。所以每次都用 [session.py](../.github/agent-control/session.py) 启动角色会话，让这类命令直接报错：
+照平时的方式打开 Claude Code 或 Codex 会话，再让它担任一个角色，例如：
 
-```sh
-python3 .github/agent-control/session.py claude   # 或 codex
-```
+> 你是本仓库的实现者。按 `docs/github-collaboration.md` 工作，并启动监听。
 
-它让这个会话看不到个人的 `gh` 登录、SSH 密钥和 Git 凭据助手。经 `github_app.py` 运行的命令和其他终端不受影响。
+会话的登录账号与 GitHub 角色无关。角色通过 [act.py](../.github/agent-control/act.py) 改动 GitHub，它总是使用该角色的 App，不会使用本机登录的个人账号。直接运行的 `gh` 和 `git push` 仍是个人账号，角色不用它们改动 GitHub，程序不会阻止。
 
-会话开始时先核对，三条命令都应失败：
+## 直接使用 App 身份
 
-```sh
-gh api user
-git ls-remote git@github.com:ccx-lang/agent-control.git
-printf 'protocol=https\nhost=github.com\n\n' | git credential fill >/dev/null
-```
-
-任何一条成功，说明设置没有传到会话执行的命令，先解决再开始工作。这项防护用来避免误用，不能阻止有意绕过。需要隔离时，用单独的系统用户或机器运行角色会话。
-
-## 使用
+`act.py` 没有的操作，用 `github_app.py` 以某个角色运行 `gh` 或 `git`：
 
 ```sh
 app=.github/agent-control/github_app.py

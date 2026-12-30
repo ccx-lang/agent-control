@@ -2,7 +2,14 @@
 
 主管、实现者和审核者各用一个 GitHub App 操作仓库。状态标签决定轮到谁，App 的登录名证明是谁开的 PR、给的结论。各角色在自己的会话里运行监听，只通过 GitHub 交接。
 
-App 的创建、权限和私钥见 [GitHub App 配置](github-app-setup.md)，每一步的做法见 [Skill](../.github/agent-control/github-skills.md)。
+| 部分 | 文件 | 负责 |
+| --- | --- | --- |
+| 控制器 | [control.py](../.github/agent-control/control.py) | 判断什么时候轮到谁，发出通知 |
+| 流程 | [lead.md](../.github/agent-control/lead.md)、[implementer.md](../.github/agent-control/implementer.md)、[reviewer.md](../.github/agent-control/reviewer.md) | 写明每一步做什么、运行哪条命令 |
+| Skill | [github-skills.md](../.github/agent-control/github-skills.md) | 说明怎样判断、怎样做好 |
+| 操作脚本 | [act.py](../.github/agent-control/act.py) | 用角色的身份核对并执行，拒绝不符合流程的操作 |
+
+App 的创建、权限和私钥见 [GitHub App 配置](github-app-setup.md)。`python3 .github/agent-control/act.py --help` 列出全部操作。
 
 ## 角色
 
@@ -18,7 +25,7 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 控制标签
 
-每个 Issue 或 PR 同时最多带一个 `status:` 标签，换状态时移除旧标签。
+每个 Issue 或 PR 同时最多带一个 `status:` 标签，由 `act.py` 更换。
 
 | 标签 | 对象 | 设置人 | 收到通知的角色 |
 | --- | --- | --- | --- |
@@ -33,7 +40,7 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 运行监听
 
-先按[启动角色会话](github-app-setup.md#启动角色会话)打开会话并核对，确认不会用到个人账号。在自己的检出中安装 `agent-control`，再运行自己角色的入口 `lead.py`、`implementer.py` 或 `reviewer.py`：
+监听在已打开的会话中启动，见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。先在自己的检出中安装 `agent-control`，再运行自己角色的入口 `lead.py`、`implementer.py` 或 `reviewer.py`：
 
 ```sh
 role=implementer   # lead、implementer 或 reviewer
