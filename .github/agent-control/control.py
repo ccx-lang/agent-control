@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from agent_control import Candidate, Controller, Outcome, SourceResult
-from github_app import APPS, REPO, environment, login
+from github_app import APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, awaiting_stop, environment, login
 from webhook import read_signal, signal_path
 
 
@@ -113,6 +113,29 @@ def item_state(raw, kind):
     return item
 
 
+def withdrawn_items():
+    for status in (ISSUE_WORK_LABEL, PULL_WORK_LABEL):
+        for raw in github(f"repos/{REPO}/issues?state=closed&labels={status}&per_page=100"):
+            if not awaiting_stop(raw):
+                continue
+            number = raw["number"]
+            kind = "pull" if "pull_request" in raw else "issue"
+            if kind == "pull":
+                detail = github(f"repos/{REPO}/pulls/{number}")[0]
+                if detail["state"] != "closed" or detail.get("merged") is not False:
+                    continue
+            timeline = github(f"repos/{REPO}/issues/{number}/timeline?per_page=100")
+            lifecycle = max((entry for entry in timeline if entry.get("event") in {"closed", "reopened"}),
+                            key=event_order, default=None)
+            item = {"repo": REPO, "number": number, "kind": kind, "status": status, "withdrawn": True,
+                    "title": raw["title"], "url": raw["html_url"]}
+            if lifecycle is not None and lifecycle["event"] == "closed":
+                item["key"] = json.dumps([REPO, kind, number, "withdrawn", lifecycle["id"]], separators=(",", ":"))
+            else:
+                item["problem"] = "GitHub has not returned the current closure"
+            yield item
+
+
 def collect(cursor, now):
     global last_query_started, last_signal
 
@@ -132,7 +155,10 @@ def collect(cursor, now):
     pulls = github(f"repos/{REPO}/pulls?state=open&per_page=100")
     items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
              + [(raw, "pull") for raw in pulls])
-    return SourceResult(snapshot={str(raw["number"]): item_state(raw, kind) for raw, kind in items})
+    snapshot = {str(raw["number"]): item_state(raw, kind) for raw, kind in items}
+    if ROLE == "implementer":
+        snapshot.update((str(item["number"]), item) for item in withdrawn_items())
+    return SourceResult(snapshot=snapshot)
 
 
 # The worker waits for the next query so the runner can accept a completed snapshot immediately.
@@ -142,7 +168,7 @@ controller.source(SOURCE, collect, every=0.1, fresh_for=180)
 def work_for(*statuses):
     def condition(ctx):
         for item in ctx.snapshots[SOURCE].values():
-            if item["status"] in statuses and "key" in item and not item.get("review"):
+            if item["status"] in statuses and "key" in item and not (item.get("review") or item.get("withdrawn")):
                 yield Candidate(item["key"], item)
 
     # Use the same stable name in the workflow and on registration.
@@ -164,14 +190,29 @@ def receive_review(ctx):
             yield Candidate(f"{item['key']}:{review['id']}", item)
 
 
+@controller.condition
+def withdrawn(ctx):
+    for item in ctx.snapshots[SOURCE].values():
+        if item.get("withdrawn") and "key" in item:
+            yield Candidate(item["key"], item)
+
+
 @controller.track
 def handoff(task, ctx):
     previous = task["data"]
     current = ctx.snapshots[SOURCE].get(str(previous["number"]))
     if current is None:
+        if task["step"] == "stop-work":
+            return Outcome("done", "GitHub withdrawal no longer needs acknowledgment")
         return Outcome("cancelled", "GitHub item closed")
     if "problem" in current:
         return Outcome("unknown", current["problem"])
+    if task["step"] == "stop-work":
+        if current.get("key") != previous["key"]:
+            return Outcome("cancelled", "GitHub withdrawal was superseded")
+        return Outcome()
+    if current.get("withdrawn"):
+        return Outcome("cancelled", "GitHub item withdrawn")
     if current["status"] == "status:blocked" and previous["status"] != "status:blocked":
         return Outcome("hold", "GitHub item is blocked")
     if current.get("key") == previous["key"]:

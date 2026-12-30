@@ -58,7 +58,7 @@ class FakeGitHub:
             return [self.pull()] if 2 in self.items and self.items[2]["state"] == "open" else []
         if (method, path) == ("POST", "/pulls"):
             self.items[2] = {"number": 2, "state": "open", "title": body["title"], "body": body["body"], "labels": [],
-                             "user": {"login": bot(role)}, "pull_request": {}}
+                             "user": {"login": bot(role)}, "pull_request": {"merged_at": None}}
             return self.pull(body["base"])
         if match := re.fullmatch(r"/issues/(\d+)", path):
             item = self.items[int(match[1])]
@@ -73,6 +73,8 @@ class FakeGitHub:
                 return comments
             return comments.append({"user": {"login": bot(role)}, "body": body["body"]})
         if path == "/pulls/2":
+            if method == "PATCH":
+                self.items[2].update(body)
             return self.pull()
         if path == "/pulls/2/reviews":
             if method == "GET":
@@ -83,6 +85,7 @@ class FakeGitHub:
             assert body["sha"] == self.head
             self.merged = True
             self.items[2]["state"] = "closed"
+            self.items[2]["pull_request"]["merged_at"] = "2026-12-30T00:00:00Z"
             return None
         if path.startswith("/git/matching-refs/heads/"):
             prefix = path.removeprefix("/git/matching-refs/heads/")
@@ -204,10 +207,11 @@ class GitHubActionTest(unittest.TestCase):
         self.assertEqual((writers["pulls"], writers["reviews"], writers["merge"]), ("implementer", "reviewer", "lead"))
 
     def test_role_may_only_take_its_own_actions(self):
-        for role, action in (("reviewer", "merge"), ("implementer", "approve"), ("lead", "claim")):
+        for role, action in (("reviewer", "merge"), ("implementer", "approve"), ("lead", "claim"),
+                             ("reviewer", "cancel"), ("lead", "stop")):
             with self.subTest(role=role), redirect_stderr(StringIO()) as err, self.assertRaises(SystemExit):
                 head = ["--head", self.hub.head] if action == "approve" else []
-                body = [] if action == "claim" else ["--body-file", str(self.text)]
+                body = [] if action in {"claim", "stop"} else ["--body-file", str(self.text)]
                 self.module.main([role, action, "2", *head, *body])
             self.assertIn(f"{action} is done by the", err.getvalue())
         self.assertEqual(self.hub.writes, [])
@@ -353,6 +357,81 @@ class GitHubActionTest(unittest.TestCase):
         self.act("lead", "unblock", 1, "--to", "review", refused="--to must be in-progress or ready")
         self.act("lead", "unblock", 1, "--to", "ready")
         self.assertEqual(self.hub.status(1), ["status:ready"])
+
+    def test_cancel_closes_ready_and_blocked_issues_and_preserves_other_labels(self):
+        for status in ("status:ready", "status:blocked"):
+            with self.subTest(status=status):
+                issue = self.hub.items[1]
+                issue.update(state="open", labels=[{"name": "bug"}, {"name": status}])
+                self.act("lead", "cancel", 1)
+                self.assertEqual((issue["state"], issue["state_reason"]), ("closed", "not_planned"))
+                self.assertEqual(issue["labels"], [{"name": "bug"}])
+                self.assertIn("说明", self.hub.comments[1][-1]["body"])
+                self.act("implementer", "stop", 1, body=False, refused="not awaiting acknowledgment")
+
+    def test_cancel_claimed_issue_keeps_label_until_stop(self):
+        self.act("implementer", "claim", 1, body=False)
+        self.act("lead", "cancel", 1)
+        self.assertEqual(self.hub.status(1), ["status:in-progress"])
+        self.act("implementer", "open", 1, "--base", "main", "--title", "feat: Topic", refused="is closed")
+        self.act("implementer", "stop", 1, body=False)
+        self.assertEqual(self.hub.items[1]["labels"], [{"name": "bug"}])
+        self.act("implementer", "stop", 1, body=False, refused="not awaiting acknowledgment")
+        writes = list(self.hub.writes)
+        self.act("lead", "cancel", 1)
+        self.assertEqual(self.hub.writes, writes)
+
+    def test_cancel_records_reason_once_for_a_manual_close_awaiting_stop(self):
+        self.act("implementer", "claim", 1, body=False)
+        self.hub.items[1].update(state="closed", state_reason="not_planned")
+
+        self.act("lead", "cancel", 1)
+        self.act("lead", "cancel", 1)
+
+        self.assertEqual(self.hub.status(1), ["status:in-progress"])
+        self.assertEqual(self.hub.comments[1][-1], {"user": {"login": bot("lead")}, "body": "撤回原因\n\n说明"})
+        self.assertEqual(len(self.hub.comments[1]), 2)
+
+    def test_cancel_returned_pull_closes_it_and_keeps_label_until_stop(self):
+        self.opened()
+        self.act("lead", "return", 2)
+        self.act("lead", "cancel", 2)
+        self.assertEqual((self.hub.items[2]["state"], self.hub.status(2)), ("closed", ["status:changes"]))
+        self.assertFalse(self.hub.merged)
+        self.assertEqual(self.hub.items[1]["state"], "open")
+        self.act("implementer", "submit", 2, refused="is closed")
+        self.act("implementer", "stop", 2, body=False)
+        self.assertEqual(self.hub.status(2), [])
+
+    def test_cancel_resumes_after_the_comment_or_closure(self):
+        action = ("lead", "cancel", 1, "--body-file", self.text)
+        self.interrupted(*action, method="PATCH", path="/issues/1")
+        self.assertEqual(self.hub.items[1]["state"], "open")
+        self.interrupted(*action, method="PUT", path="/issues/1/labels")
+        self.assertEqual(self.hub.items[1]["state"], "closed")
+        self.assertEqual(self.hub.status(1), ["status:ready"])
+        self.act("lead", "cancel", 1)
+        self.assertEqual((len(self.hub.comments[1]), self.hub.status(1)), (1, []))
+
+    def test_stop_can_confirm_a_manual_close_as_not_planned(self):
+        self.act("implementer", "claim", 1, body=False)
+        self.hub.items[1].update(state="closed", state_reason="not_planned")
+        self.act("implementer", "stop", 1, body=False)
+        self.assertEqual(self.hub.status(1), [])
+
+    def test_stop_refuses_open_completed_merged_and_foreign_items(self):
+        self.opened()
+        self.act("implementer", "stop", 1, body=False, refused="not awaiting acknowledgment")
+        self.hub.items[1].update(state="closed", state_reason="completed")
+        self.act("lead", "cancel", 1, refused="already closed as completed")
+        self.act("implementer", "stop", 1, body=False, refused="not awaiting acknowledgment")
+        pull = self.hub.items[2]
+        pull.update(state="closed", labels=[{"name": "status:changes"}], user={"login": "someone-else"})
+        self.act("implementer", "stop", 2, body=False, refused="not awaiting acknowledgment")
+        pull.update(user={"login": bot("implementer")}, pull_request={"merged_at": "2026-12-30T00:00:00Z"})
+        self.hub.merged = True
+        self.act("lead", "cancel", 2, refused="already merged")
+        self.act("implementer", "stop", 2, body=False, refused="not awaiting acknowledgment")
 
     def test_comment_keeps_the_status(self):
         self.act("implementer", "comment", 1)
