@@ -99,6 +99,8 @@ agent-control control.py replay --state ./review.sqlite3
 
 [程序架构](docs/architecture.md)包含运行时序、事件协议、存储与恢复策略。
 [设计思想](docs/design-rationale.md)解释 Loop、Workflow 和 Skill 的分工。
+[GitHub 协作配置](docs/github-collaboration.md)说明本仓库的角色、控制标签、监听和复用方法。
+[GitHub App 配置](docs/github-app-setup.md)说明各角色的 App 权限、私钥和使用方法。
 
 本地回归覆盖独立项目接入、事件重发、恢复未写出的提示、来源失败、提醒与上报以及回放。
 生产接入还需要验证实际监控转送、会话按引用读取，以及具体业务回调。
