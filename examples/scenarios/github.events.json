@@ -1,0 +1,7 @@
+{
+  "github": {
+    "github.open-pr": "@github.workflow.md#实现 Issue",
+    "github.review-pr": "@github.workflow.md#审核 PR",
+    "github.merge-pr": "@github.workflow.md#合并 PR"
+  }
+}

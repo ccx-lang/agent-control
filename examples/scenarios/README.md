@@ -1,23 +1,25 @@
 # 三个可运行的模拟应用
 
 三个应用共用一个虚拟管理服务。它把模拟记录、操作结果和规范化事件写入 SQLite，
-每个应用只注册自己的事件源和业务判断。你可以用终端工具操作虚拟目标，也可以启动本地 HTTP 服务。
-三个流程都用虚拟目标快照作为业务依据。客服场景用 [事件表](support.events.json) 映射查询结果中的当前事件，并选用 `complete_when_absent` 判断完成。另两个场景通过条件和跟踪回调判断，并用 `ctx.consume(event.key)` 确认唤醒事件。
+你可以用终端工具操作虚拟目标，也可以启动本地 HTTP 服务。
+每个应用的 Python 适配器根据完整的虚拟目标记录判断当前可做的操作。控制器按各自的事件表将当前事件映射到流程步骤。通知中的 `message` 提供记录号，客服使用 `ticket` 字段，其余两个应用使用 `record`。三个应用都显式选用 `complete_when_absent`。当查询确认某个操作已结束，该操作就从应用的待办快照移除。
 
-| 场景 | 流程 | 推进的依据 |
+| 场景 | 事件表 | 推进的依据 |
 | --- | --- | --- |
-| [GitHub 协同开发](github.workflow.md) | Issue → 提交 PR → 审核 → 合并 | CI 通过才派审核，同一头提交审核通过才派合并 |
-| [客服](support.workflow.md) | 工单分流 → 回复 → 结案 | 工单有回复后等待模拟客户确认，确认后才派结案 |
-| [私人助理](personal.workflow.md) | 邮件、日程、购物、工作、生活、账单、保险、缴费 | 各类事项以虚拟记录为证据，购物和缴费等模拟所有者批准后才执行 |
+| [GitHub 协同开发](github.workflow.md) | [github.events.json](github.events.json) | CI 通过才派审核，同一头提交审核通过才派合并 |
+| [客服](support.workflow.md) | [support.events.json](support.events.json) | 分流后回复，客户确认解决后才派结案 |
+| [私人助理](personal.workflow.md) | [personal.events.json](personal.events.json) | 邮件、日程等按业务记录推进，定时工作到点才派发，购物和缴费须经所有者批准 |
 
 ## 一次跑完
 
-在仓库根目录运行。这个演示会代替 Agent 和外部角色发出操作，验证每一步的通知、结束记录和回放。
-三个应用各有独立的控制器状态，虚拟管理服务的模拟数据放在临时目录。
+在仓库根目录运行。演示会代替 Agent 和外部角色发出操作，验证通知中的事件、步骤和记录号，以及任务结束和回放。
+每个场景在独立的临时状态中演示成功和拒绝两条路径。审核退回时不会派合并，客户不满意时工单保持开放，所有者拒绝时不会下单或缴费。
+定时工作由下列回归测试控制查询时间，验证到点前等待、到点后只派发一次，以及记录操作后结束。
 
 ```sh
 python3 -B examples/scenarios/run_demo.py
 python3 -B examples/scenarios/run_demo.py personal
+python3 -B -m unittest discover -s tests -p test_virtual_target.py -k scheduled_work
 ```
 
 ## 让真实会话接手
@@ -40,6 +42,8 @@ python3 examples/scenarios/virtual_target.py act github issue-18 record-ci \
   --actor ci --data '{"head":"demo-head","result":"passed"}'
 ```
 
+如果虚拟目标的数据库无法读取，监听保留待办并在标准错误报告查询故障，`explain` 会显示不可用的来源。恢复原来的数据库后，监听根据最新记录继续处理。
+
 ## 虚拟服务接口
 
 用 `virtual_target.py show SCENARIO` 看当前记录，用 `virtual_target.py events SCENARIO` 输出
@@ -48,6 +52,7 @@ python3 examples/scenarios/virtual_target.py act github issue-18 record-ci \
 
 若要将管理目标放在独立进程中，启动本地 HTTP 服务，并在控制器进程中设置
 `AGENT_CONTROL_DEMO_URL=http://127.0.0.1:8770`。应用适配器会通过 HTTP 获取同样的状态和事件。
+虚拟目标由 `seed` 初始化。数据库无法读取时，HTTP 查询返回 503。
 
 ```sh
 python3 examples/scenarios/virtual_target.py serve --port 8770

@@ -1,59 +1,42 @@
-"""Application-side adapter and callbacks for the simulated target."""
+"""Query adapters shared by the three simulation scenarios."""
 
 import json
 import os
 from urllib.request import urlopen
 
-from agent_control import Candidate, Event, Outcome, SourceResult
+from agent_control import Event, SourceResult, complete_when_absent
 
 from virtual_target import VirtualTarget
 
 
-def source(scenario):
+def register_scenario(controller, scenario, next_action, *, event_names=None, message_field="record"):
     target = VirtualTarget(os.environ.get("AGENT_CONTROL_DEMO_DB", ".demo-target.sqlite3"))
     url = os.environ.get("AGENT_CONTROL_DEMO_URL")
+    event_names = event_names or {}
 
-    def collect(cursor, checked_at):
+    def interpret(raw, now):
+        snapshot = {}
+        for key, record in raw["records"].items():
+            action = next_action(record, now)
+            if action is None:
+                continue
+            snapshot[f"{key}:{action}"] = {
+                "key": key,
+                "event": event_names.get(action, f"{scenario}.{action}"),
+                "message": {message_field: key},
+                "data": {"record": key, "title": record["title"], "action": action,
+                         "facts": record["facts"], "evidence": record["actions"]},
+            }
+        return SourceResult(snapshot=snapshot, events=tuple(Event.parse(event) for event in raw["events"]),
+                            cursor=raw["cursor"])
+
+    def collect(cursor, now):
         after = cursor or 0
         if url:
             with urlopen(f"{url.rstrip('/')}/{scenario}/snapshot?after={after}", timeout=5) as response:
                 result = json.load(response)
         else:
             result = target.observation(scenario, after)
-        return SourceResult(snapshot=result["records"],
-                            events=tuple(Event.parse(event) for event in result["events"]),
-                            cursor=result["cursor"])
+        return interpret(result, now)
 
-    return collect
-
-
-def register_action(controller, target, kind, action, *, after=(), when=None):
-    """A scenario requests an action and uses the recorded result as evidence."""
-    suffix = action.replace("-", "_")
-
-    def candidates(ctx):
-        records = ctx.snapshots[target]
-        for event in ctx.events:
-            ctx.consume(event.key)
-        for item in records.values():
-            actions = item["actions"]
-            if item["kind"] != kind or action in actions or not all(key in actions for key in after):
-                continue
-            if when is None or when(actions):
-                yield Candidate(item["id"], {
-                    "record": item["id"], "title": item["title"], "action": action,
-                    "facts": item["facts"], "evidence": actions,
-                })
-
-    def track(task, ctx):
-        item = ctx.snapshots[target].get(task["key"])
-        if item is None:
-            return Outcome("unknown", "virtual target record unavailable")
-        if action in item["actions"]:
-            return Outcome("done", f"virtual target recorded {action}")
-        return Outcome()
-
-    candidates.__name__ = f"request_{suffix}"
-    track.__name__ = f"track_{suffix}"
-    controller.condition(candidates)
-    controller.track(track)
+    controller.source(scenario, collect, every=1, status=complete_when_absent)
