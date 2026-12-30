@@ -341,6 +341,52 @@ class AlertTest(unittest.TestCase):
         with self.store.connect(readonly=True) as database:
             self.assertIsNone(database.execute("SELECT name FROM sqlite_master WHERE name='deferred_batches'").fetchone())
 
+    def discard(self, source, *options):
+        controller = Controller("role")
+        controller.source("feed")
+
+        @controller.condition
+        def condition(ctx):
+            return []
+
+        self.application(controller, "feed")
+        return self.cli("discard", source, "--older-than", "1h", "--reason", "obsolete", *options)
+
+    def test_discard_rejects_unknown_source_and_lists_registered_ones(self):
+        self.store.collect("feed", SourceResult(events=(Event("feed", "old", "item"),)), 1)
+        for store in (self.store, Store(self.root / "missing.sqlite3")):
+            with self.subTest(state=store.path.name):
+                self.store = store
+                result = self.discard("fed", "--include-unseen")
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("unknown source: fed", result.stderr)
+                self.assertIn("registered sources: feed, other", result.stderr)
+
+    def test_discard_accepts_unregistered_source_with_stored_events(self):
+        self.store.collect("retired", SourceResult(events=(Event("retired", "old", "item"),)), 1)
+        for options, count in (((), 0), (("--include-unseen",), 1), (("--include-unseen",), 0)):
+            result = self.discard("retired", *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {"source": "retired", "discarded": count})
+
+    def test_discard_accepts_unregistered_source_whose_events_await_migration(self):
+        with self.store.connect() as database:
+            database.execute("CREATE TABLE deferred_batches (source TEXT PRIMARY KEY, body TEXT)")
+            database.execute("INSERT INTO deferred_batches VALUES (?,?)",
+                             ("retired", json_text({"events": [Event("retired", "old", "item").as_dict()]})))
+        result = self.discard("retired")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"source": "retired", "discarded": 0})
+
+    def test_discard_reports_zero_for_registered_source_without_events(self):
+        for store in (self.store, Store(self.root / "missing.sqlite3")):
+            with self.subTest(state=store.path.name):
+                self.store = store
+                result = self.discard("feed")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {"source": "feed", "discarded": 0})
+
     def test_discard_protects_events_still_unseen_by_another_subscribing_step(self):
         controller = Controller("role")
         controller.source("feed")
