@@ -14,7 +14,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-from github_app import REPO, environment, login
+from github_app import REPO, awaiting_stop, environment, login, withdrawal_label
 
 
 CLOSES = re.compile(r"^Closes #(\d+)$", re.M)
@@ -63,12 +63,12 @@ def closed_issues(body):
     return [int(number) for number in CLOSES.findall((body or "").replace("\r", ""))]
 
 
-def item(args, kind, *statuses):
-    """Read an open Issue or pull request and check its status label."""
+def item(args, kind, *statuses, allow_closed=False):
+    """Read an Issue or pull request and check its state and status label."""
     raw = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}")
     actual = "pull" if "pull_request" in raw else "issue"
     require(kind in (None, actual), f"#{args.number} is not {'a pull request' if kind == 'pull' else 'an Issue'}")
-    require(raw["state"] == "open", f"#{args.number} is closed")
+    require(allow_closed or raw["state"] == "open", f"#{args.number} is closed")
     found = [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
     require(not statuses or (len(found) == 1 and found[0] in statuses),
             f"#{args.number} has {', '.join(found) or 'no status label'}; {args.action} needs {' or '.join(statuses)}")
@@ -282,6 +282,47 @@ def unblock(args):
     return args.number, f"status:{args.to}"
 
 
+def cancel(args):
+    raw = item(args, None, allow_closed=True)
+    reason = f"撤回原因\n\n{read_text(args.body_file)}"
+    changes = {"state": "closed"}
+    path = f"repos/{REPO}/issues/{args.number}"
+    pull_request = raw["kind"] == "pull"
+    if pull_request:
+        path = f"repos/{REPO}/pulls/{args.number}"
+        require(api(args.role, "GET", path).get("merged") is False, f"#{args.number} is already merged")
+    else:
+        require(raw["state"] == "open" or raw.get("state_reason") == "not_planned",
+                f"#{args.number} is already closed as {raw.get('state_reason') or 'completed'}")
+        changes["state_reason"] = "not_planned"
+    if raw["state"] == "open":
+        comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
+        latest = comments[-1] if comments else {}
+        # A retry after a failed close can reuse the reason that was already posted.
+        if (latest.get("user") or {}).get("login") != login(args.role) or latest.get("body") != reason:
+            comment(args, reason)
+        closed = api(args.role, "PATCH", path, changes)
+        require(not pull_request or closed.get("merged") is False, f"#{args.number} is already merged")
+    statuses = [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
+    keep = withdrawal_label(raw)
+    if keep not in statuses:
+        keep = None
+    if statuses != ([keep] if keep else []):
+        set_status(args, raw, keep)
+    return args.number, "closed"
+
+
+def stop(args):
+    raw = item(args, None, allow_closed=True)
+    pending = awaiting_stop(raw)
+    if pending and raw["kind"] == "pull":
+        detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
+        pending = detail["state"] == "closed" and detail.get("merged") is False
+    require(pending, f"#{args.number} is not awaiting acknowledgment of a withdrawal")
+    set_status(args, raw, None)
+    return args.number, "stopped"
+
+
 BODY = ("--body-file", {"required": True, "metavar": "FILE", "help": "Markdown text, or - for standard input"})
 TITLE = ("--title", {"required": True})
 HEAD = ("--head", {"required": True, "metavar": "SHA", "help": "the full commit that was reviewed"})
@@ -303,6 +344,8 @@ ACTIONS = {
     "block": (("lead", "implementer"), block, "mark an item as blocked", (BODY,)),
     "unblock": (("lead",), unblock, "resume a blocked item",
                 (("--to", {"required": True, "choices": ("ready", "in-progress", "review", "changes")}), BODY)),
+    "cancel": (("lead",), cancel, "withdraw an Issue or pull request and record why", (BODY,)),
+    "stop": (("implementer",), stop, "acknowledge a withdrawn Issue or pull request", ()),
 }
 
 
@@ -333,7 +376,7 @@ def main(arguments=None):
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
         return 1
     # GitHub redirects between both forms when a comment, block or unblock was on the other kind.
-    on_issue = args.action in {"create", "ready", "claim", "comment", "block", "unblock"}
+    on_issue = args.action in {"create", "ready", "claim", "comment", "block", "unblock", "cancel", "stop"}
     print(json.dumps({"action": args.action, "number": number, "status": status,
                       "url": f"https://github.com/{REPO}/{'issues' if on_issue else 'pull'}/{number}"}))
     return 0

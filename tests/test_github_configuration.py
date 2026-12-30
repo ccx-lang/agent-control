@@ -56,18 +56,31 @@ def review_event(sequence, reviewer=bot("reviewer"), *, state="approved", head="
 
 
 class GitHubFixture:
-    def __init__(self, repo=DEFAULT_REPO, *, issues=(), pulls=(), histories=None):
+    def __init__(self, repo=DEFAULT_REPO, *, issues=(), pulls=(), histories=None, closed_issues=(), closed_pulls=()):
         self.repo = repo
         self.issues = issues
         self.pulls = pulls
         self.histories = histories or {}
+        self.closed_issues = closed_issues
+        self.closed_pulls = closed_pulls
+        self.calls = []
 
     def __call__(self, path):
+        self.calls.append(path)
         base = f"repos/{self.repo}/"
         if path == base + "issues?state=open&per_page=100":
             return self.issues
         if path == base + "pulls?state=open&per_page=100":
             return self.pulls
+        if path == base + "issues?state=closed&labels=status:in-progress&per_page=100":
+            return self.closed_issues
+        if path == base + "issues?state=closed&labels=status:changes&per_page=100":
+            return self.closed_pulls
+        match = re.fullmatch(re.escape(base) + r"pulls/(\d+)", path)
+        if match:
+            number = int(match[1])
+            return [{"state": raw["state"], "merged": raw.get("merged", False)}
+                    for raw in self.closed_pulls if raw["number"] == number]
         match = re.fullmatch(re.escape(base) + r"issues/(\d+)/timeline\?per_page=100", path)
         if match:
             return self.histories.get(int(match[1]), [])
@@ -189,6 +202,69 @@ class GitHubConfigurationTest(unittest.TestCase):
         claimed = self.check(app, collect, github, now=1)
         self.assertEqual(self.new_work(claimed), {})
         self.assertEqual(claimed.tasks[first["id"]]["state"], "active")
+
+    def test_manual_withdrawal_reaches_the_implementer_and_ends_after_stop(self):
+        app, collect = self.load(role="implementer")
+        item = issue(1, "status:in-progress")
+        timeline = [label_event(1, "status:in-progress")]
+        github = GitHubFixture(issues=[item], histories={1: timeline})
+        working = self.new_work(self.check(app, collect, github))[1]
+
+        item.update(state="closed", state_reason="not_planned")
+        timeline.append({"event": "closed", "id": 2, "created_at": "2026-12-29T18:00:02Z"})
+        github.issues = []
+        github.closed_issues = [item]
+        decision = self.check(app, collect, github, now=1)
+        notice = self.new_work(decision)[1]
+        self.assertEqual(notice["step"], "stop-work")
+        self.assertEqual(decision.tasks[working["id"]]["state"], "cancelled")
+        self.assertEqual(self.new_work(self.check(app, collect, github, now=2)), {})
+
+        github.histories[1] = timeline[:1]
+        uncertain = self.check(app, collect, github, now=3)
+        self.assertEqual(uncertain.tasks[notice["id"]]["state"], "active")
+        self.assertTrue(uncertain.tasks[notice["id"]]["blocked"])
+        github.histories[1] = timeline
+
+        self.store = Store(self.store.path.with_name("late-listener.sqlite3"))
+        self.store.initialize()
+        late = self.new_work(self.check(app, collect, github, now=4))[1]
+        self.assertEqual(late["id"], notice["id"])
+        item["labels"] = []
+        github.closed_issues = []
+        ended = self.check(app, collect, github, now=5)
+        self.assertEqual(ended.tasks[late["id"]]["state"], "done")
+        self.assertEqual(self.new_work(ended), {})
+
+        item.update(state="open", state_reason="reopened", labels=names("status:ready"))
+        timeline += [{"event": "reopened", "id": 3, "created_at": "2026-12-29T18:00:03Z"},
+                     label_event(4, "status:ready")]
+        github.issues = [item]
+        reopened = self.new_work(self.check(app, collect, github, now=6))[1]
+        self.assertEqual(reopened["step"], "implement-issue")
+        self.assertNotEqual(reopened["id"], working["id"])
+
+    def test_only_unmerged_pulls_by_the_implementer_and_not_planned_issues_stop(self):
+        app, collect = self.load(role="implementer")
+        completed = {**issue(1, "status:in-progress"), "state": "closed", "state_reason": "completed"}
+        merged = {**pull(2, "status:changes"), "state": "closed", "pull_request": {"merged_at": "2026-12-29"}}
+        foreign = {**pull(3, "status:changes", author="another-worker"), "state": "closed",
+                   "pull_request": {"merged_at": None}}
+        withdrawn = {**pull(4, "status:changes"), "state": "closed", "pull_request": {"merged_at": None}}
+        merging = {**pull(5, "status:changes"), "state": "closed", "pull_request": {"merged_at": None},
+                   "merged": True}
+        github = GitHubFixture(closed_issues=[completed], closed_pulls=[merged, foreign, withdrawn, merging],
+                               histories={4: [{"event": "closed", "id": 8, "created_at": "2026-12-29T18:00:08Z"}]})
+        work = self.new_work(self.check(app, collect, github))
+        self.assertEqual({number: task["step"] for number, task in work.items()}, {4: "stop-work"})
+
+    def test_other_roles_do_not_query_withdrawn_items(self):
+        for role in ("lead", "reviewer"):
+            with self.subTest(role=role):
+                app, collect = self.load(role=role)
+                github = GitHubFixture()
+                self.check(app, collect, github)
+                self.assertFalse(any("state=closed" in path for path in github.calls))
 
     def test_reviewer_finishes_with_its_own_verdict_and_skips_its_own_pulls(self):
         app, collect = self.load(role="reviewer")

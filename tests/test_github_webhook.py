@@ -141,7 +141,7 @@ class QueryWakeupTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def github(self, path):
-        if "/issues?" in path:
+        if "/issues?state=open" in path:
             self.starts.append(self.clock.now)
             self.on_query()
         return []

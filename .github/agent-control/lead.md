@@ -32,3 +32,4 @@
 处理待办中受阻的 Issue 或 PR，`N` 是它的编号。
 
 - 恢复工作：`python3 .github/agent-control/act.py lead unblock N --to STATUS --body-file FILE`
+- 撤回事项：`python3 .github/agent-control/act.py lead cancel N --body-file FILE`

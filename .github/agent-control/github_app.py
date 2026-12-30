@@ -26,11 +26,32 @@ if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", REPO) or REPO.endswith(("/
     raise ValueError("AGENT_CONTROL_REPO must name a GitHub OWNER/REPO")
 APPS = json.loads(Path(__file__).with_name("apps.json").read_text(encoding="utf-8"))
 RENEW_BEFORE = 600
+ISSUE_WORK_LABEL = "status:in-progress"
+PULL_WORK_LABEL = "status:changes"
 tokens = {}
 
 
 def login(role):
     return f"{APPS[role]['slug']}[bot]"
+
+
+def withdrawal_label(item):
+    if "pull_request" not in item:
+        return ISSUE_WORK_LABEL
+    if (item.get("user") or {}).get("login") == login("implementer"):
+        return PULL_WORK_LABEL
+    return None
+
+
+def awaiting_stop(item):
+    label = withdrawal_label(item)
+    statuses = [entry["name"] for entry in item["labels"] if entry["name"].startswith("status:")]
+    if item.get("state") != "closed" or label is None or statuses != [label]:
+        return False
+    if "pull_request" in item:
+        pull = item["pull_request"]
+        return "merged_at" in pull and pull["merged_at"] is None
+    return item.get("state_reason") == "not_planned"
 
 
 def private_key(role):
