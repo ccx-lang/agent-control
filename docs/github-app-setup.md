@@ -60,7 +60,7 @@ python3 $app implementer git push origin feat/topic
 
 没有运行 `webhook.py` 的机器每 60 秒查询 GitHub，无需准备 Webhook Secret。启停接收器时，正在运行的角色监听可以继续工作。每个 App 有一个 Webhook 地址。角色分布在不同机器时，各机器选本机角色的 App，配置自己的 Secret 和隧道地址。所有角色在同一台机器时，只配置一个 App。
 
-1. 在运行 Webhook 接收器的机器执行下列命令。命令把 32 个随机字节编码成十六进制字符串，直接保存为私钥目录里的 `webhook.secret`，文件权限为 `600`。如果文件已存在，命令报错并保留原文件。[OpenSSL 随机数命令](https://docs.openssl.org/3.5/man1/openssl-rand/)
+1. 在运行 Webhook 接收器的机器执行下列命令。命令把 32 个随机字节编码成十六进制字符串，直接保存为私钥目录里的 `webhook.secret`，文件权限为 `600`。如果文件已存在，命令报错并保留原文件。若文件为空，删除该空文件后重新执行。[OpenSSL 随机数命令](https://docs.openssl.org/3.5/man1/openssl-rand/)
 
    ```sh
    key_dir="${AGENT_CONTROL_KEYS:-$HOME/.config/ccx-agent}"
