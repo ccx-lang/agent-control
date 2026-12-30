@@ -159,6 +159,7 @@ def open_pull(args):
     item(args, "issue", "status:in-progress")
     body = read_text(args.body_file)
     branch = git("branch", "--show-current")
+    require(branch, "switch to a feature branch; HEAD is detached")
     owner = REPO.split("/")[0]
     existing = api(args.role, "GET", f"repos/{REPO}/pulls?state=open&head={owner}:{quote(branch)}&per_page=100")
     for raw in existing:

@@ -228,6 +228,9 @@ class GitHubActionTest(unittest.TestCase):
             with self.subTest(change=change), patch.dict(self.checkout, change):
                 base = "release" if change.get("branch") == "release" else "main"
                 self.act("implementer", "open", 1, "--base", base, "--title", "feat: Topic", refused=message)
+        with patch.dict(self.checkout, {"branch": "main"}):
+            self.act("implementer", "open", 1, "--base", "release", "--title", "feat: Topic",
+                     refused="switch to a feature branch")
         self.act("implementer", "open", 1, "--base", "main", "--title", "feat: Topic")
         self.act("lead", "return", 2)
         with patch.dict(self.checkout, {"branch": "other"}):
@@ -302,17 +305,22 @@ class GitHubActionTest(unittest.TestCase):
         self.assertIn("feat/topic", self.hub.branches)
 
     def test_interrupted_claim_and_open_can_be_repeated(self):
-        self.interrupted("implementer", "claim", 1, method="PUT", path="/issues/1/labels")
+        self.interrupted("implementer", "claim", 1, method="POST", path="/issues/1/comments")
         self.act("implementer", "claim", 1, body=False)
         self.act("implementer", "claim", 1, body=False)
         opening = ("implementer", "open", 1, "--base", "main", "--title", "feat: Topic")
         self.interrupted(*opening, "--body-file", self.text, method="PUT", path="/issues/2/labels")
         self.assertEqual(self.hub.status(2), [])
+        for change in ({"user": {"login": "someone-else"}}, {"body": "Closes #7"}):
+            with self.subTest(change=change), patch.dict(self.hub.items[2], change):
+                self.act(*opening, refused="already has pull request #2")
         self.act(*opening)
         self.assertEqual(self.hub.status(2), ["status:review"])
         self.assertEqual([path for _, method, path, _ in self.hub.writes if (method, path) == ("POST", f"{BASE}/pulls")],
                          [f"{BASE}/pulls"])
         self.act(*opening, refused="already has pull request #2")
+        with patch.dict(self.checkout, {"branch": ""}):
+            self.act(*opening, refused="HEAD is detached")
 
     def test_items_in_an_unexpected_state_are_refused(self):
         self.act("lead", "ready", 1, body=False, refused="already has status:ready")
