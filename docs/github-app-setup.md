@@ -104,11 +104,11 @@ done
 
 > 你是本仓库的实现者。按 `docs/github-collaboration.md` 工作，并启动监听。
 
-会话的登录账号与 GitHub 角色无关。角色通过 [act.py](../.github/agent-control/act.py) 改动 GitHub，它总是使用该角色的 App，不会使用本机登录的个人账号。直接运行的 `gh` 和 `git push` 仍是个人账号，角色不用它们改动 GitHub，程序不会阻止。
+会话的登录账号与 GitHub 角色无关。角色通过 [act.py](../.github/agent-control/act.py) 读取和操作事项，使用当前角色的 App。会话中的沙箱和命令授权见[会话权限](agent-session-permissions.md)。
 
 ## 直接使用 App 身份
 
-`act.py` 没有的操作，用 `github_app.py` 以某个角色运行 `gh` 或 `git`：
+`act.py` 之外的操作，由操作人在终端用 `github_app.py` 以相应角色运行 `gh` 或 `git`。
 
 ```sh
 app=.github/agent-control/github_app.py

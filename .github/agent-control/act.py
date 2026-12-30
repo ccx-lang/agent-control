@@ -86,6 +86,19 @@ def pull(args, *statuses):
     return {**raw, "head": detail["head"]["sha"], "branch": detail["head"]["ref"]}
 
 
+def inspect(args):
+    raw = item(args, None, allow_closed=True)
+    result = {
+        "item": raw,
+        "comments": api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100"),
+    }
+    if raw["kind"] == "pull":
+        path = f"repos/{REPO}/pulls/{args.number}"
+        result["reviews"] = api(args.role, "GET", f"{path}/reviews?per_page=100")
+        result["inline_comments"] = api(args.role, "GET", f"{path}/comments?per_page=100")
+    return result
+
+
 def set_status(args, raw, status):
     # One request replaces the label, so that no listener sees two status labels or none.
     labels = [label["name"] for label in raw["labels"] if not label["name"].startswith("status:")]
@@ -335,6 +348,7 @@ TITLE = ("--title", {"required": True})
 HEAD = ("--head", {"required": True, "metavar": "SHA", "help": "the full commit that was reviewed"})
 COMMENTS = ("--comments", {"metavar": "FILE", "help": "JSON list of {path, line, body} inline comments"})
 ACTIONS = {
+    "inspect": (("lead", "implementer", "reviewer"), inspect, "read an Issue or pull request and its discussion", ()),
     "create": (("lead",), create, "open an Issue that is ready to claim", (TITLE, BODY)),
     "ready": (("lead",), ready, "make an existing Issue ready to claim", ()),
     "claim": (("implementer",), claim, "claim a ready Issue, or confirm an earlier claim", ()),
@@ -380,10 +394,14 @@ def main(arguments=None):
     try:
         verify_checkout(Path.cwd())
         print(f"GitHub repository: {REPO} ({args.role})", file=sys.stderr, flush=True)
-        number, status = ACTIONS[args.action][1](args)
+        result = ACTIONS[args.action][1](args)
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
         return 1
+    if args.action == "inspect":
+        print(json.dumps(result))
+        return 0
+    number, status = result
     # GitHub redirects between both forms when a comment, block or unblock was on the other kind.
     on_issue = args.action in {"create", "ready", "claim", "comment", "block", "unblock", "cancel", "stop"}
     print(json.dumps({"action": args.action, "number": number, "status": status,

@@ -16,6 +16,8 @@ agent-control control.py check --probe --state ./review.sqlite3
 
 接受推送的起始应用见 [README](../README.md#在一个新项目里试用)，自定义查询源见[应用层测试指南](application-testing.md#替换外部输入)。
 
+GitHub 协作的沙箱配置和普通应用的扩展办法见[会话权限](agent-session-permissions.md)。第一次下载框架时，项目配置还未出现，先在终端克隆，或在已有会话中单独批准这条下载命令。
+
 ## 在 Codex 会话接收通知
 
 `codex-monitor` 在独立的公开仓库发布。它需要 Python 3.9 或以上及支持 `codex queue --resume` 的 Codex CLI。已登录的 Codex CLI 可用 `codex queue --help` 核对该选项。

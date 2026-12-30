@@ -9,3 +9,5 @@ __pycache__/
 build/
 dist/
 .openidea/
+.agent-control-state/
+.agent-control-worktrees/
