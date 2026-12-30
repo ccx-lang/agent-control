@@ -198,6 +198,10 @@ def main(argv=None):
             source = name(args.item)
             count = store.discard(application.workflow, source, timestamp() - args.older_than, args.reason,
                                   include_unseen=args.include_unseen)
+            # Checked afterwards because discard may first migrate old events into the table.
+            if source not in application.controller.sources and not store.has_events(source):
+                raise ValueError(f"unknown source: {source}; it is not registered and has no stored events; "
+                                 f"use one of the registered sources: {', '.join(sorted(application.controller.sources))}")
             emit_json({"source": source, "discarded": count})
         elif args.mode == "pending":
             emit_json([present_task(task, task["id"]) for task in store.tasks()

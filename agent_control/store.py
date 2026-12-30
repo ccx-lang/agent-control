@@ -378,6 +378,13 @@ class Store:
                          (event_fingerprint(json.loads(body)), discard_seq, source, ident))
         database.execute("DELETE FROM consumed WHERE source=? AND id=?", (source, ident))
 
+    def has_events(self, source):
+        """Report whether any event of the source is stored, including released ones."""
+        if not self.path.is_file():
+            return False
+        with self.connect(readonly=True) as database:
+            return database.execute("SELECT 1 FROM events WHERE source=? LIMIT 1", (source,)).fetchone() is not None
+
     def discard(self, workflow, source, cutoff, reason, *, include_unseen=False):
         if not reason.strip():
             raise ValueError("a discard reason is required")
