@@ -169,3 +169,23 @@ python3 -B -m agent_control "$query_project/control.py" test
   done
 )
 ```
+
+## 用变异测试检查用例
+
+变异测试让 Cosmic Ray 逐次改变一处应用代码，并运行原来的测试。未改动的代码须先通过同一条测试命令。`killed` 表示测试因改动失败，`survived` 表示测试仍通过。工具执行失败或测试超时的变体要单独核对。
+
+在本仓库根目录运行下面的命令。默认在三个 GitHub 角色的离线协议用例之后运行 GitHub 配置和查询唤醒单元测试。指定 `--data-only` 可单独衡量协议用例。工具通过 `uv` 在仓库外缓存固定版本的 Cosmic Ray，源码副本和会话数据库放在临时目录。命令完成后自动清理临时目录，原检出和运行中的监听不受影响。有关工具行为见 [Cosmic Ray 教程](https://cosmic-ray.readthedocs.io/en/latest/tutorials/intro/)。
+
+```sh
+cpu run -- python3 -B tools/mutation_check.py
+```
+
+检查其他应用时，从该应用根目录调用同一个脚本。用 `--module` 选择应用代码，用 `--test-command` 给出在该目录可以运行的离线测试命令。只传应用实现文件或包，预期和测试代码留在变异范围之外。例如检查本仓库的私人助理。
+
+```sh
+cpu run -- python3 -B tools/mutation_check.py \
+  --module examples/scenarios/personal.py \
+  --test-command 'python3 -B -m agent_control examples/scenarios/personal.py test examples/scenarios/personal.conformance.json'
+```
+
+查看存活变体的位置和差异，先确定它会改变什么可观察结果。若它会漏派、错派、提前结束或留下待办，补一条能让结果产生分歧的原始输入和预期。读取、身份和外部失败等无法由离线输入表达的行为，用独立测试覆盖。如果对于应用支持的值两种写法等价，记录等价的理由。若变化只影响可调参数，先核对它是否属于明确的行为约定。比较补测前后时使用相同范围、测试命令以及每条测试的时限。可用 `--json` 逐行导出完整结果，审核时报告发现数、剩余变体的性质和未验证的范围。
