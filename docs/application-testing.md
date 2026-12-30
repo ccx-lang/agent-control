@@ -16,7 +16,7 @@ python3 -B -m agent_control "$project/control.py" test
 (
   set -e
   for role in lead implementer reviewer; do
-    AGENT_CONTROL_REPO=ccx-lang/agent-control python3 -B -m agent_control \
+    python3 -B -m agent_control \
       ".github/agent-control/$role.py" test ".github/agent-control/$role.conformance.json"
   done
 )

@@ -126,20 +126,21 @@ class WebhookServer(ThreadingHTTPServer):
 
 
 def main():
-    from github_app import REPO
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be in range 0–65535")
     try:
+        from github_app import REPO
+
         with WebhookServer(REPO, args.port) as server:
-            print(f"Listening on http://127.0.0.1:{server.server_port}{WEBHOOK_PATH}", file=sys.stderr, flush=True)
+            print(f"GitHub repository: {REPO}; listening on http://127.0.0.1:{server.server_port}{WEBHOOK_PATH}",
+                  file=sys.stderr, flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         pass
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         sys.exit(f"webhook: {error}")
 
 

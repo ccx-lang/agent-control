@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -14,12 +15,15 @@ from unittest.mock import patch
 
 
 CONFIG = Path(__file__).resolve().parents[1] / ".github" / "agent-control"
-REPO = "ccx-lang/agent-control"
+PROJECT = json.loads((CONFIG / "apps.json").read_text(encoding="utf-8"))
+with patch.dict(os.environ):
+    os.environ.pop("AGENT_CONTROL_REPO", None)
+    REPO = runpy.run_path(str(CONFIG / "github_app.py"))["REPO"]
 BASE = f"repos/{REPO}"
 
 
 def bot(role):
-    return f"ccx-agent-{role}[bot]"
+    return f"{PROJECT[role]['slug']}[bot]"
 
 
 class FakeGitHub:
@@ -99,7 +103,7 @@ class FakeGitHub:
 
     def pull(self, base="main"):
         return {**self.items[2], "merged": self.merged, "base": {"ref": base},
-                "head": {"sha": self.head, "ref": "feat/topic", "repo": {"full_name": REPO}}}
+                "head": {"sha": self.head, "ref": "feat/topic", "repo": {"full_name": REPO.title()}}}
 
     def review(self, role, state, commit):
         self.reviews.append({"user": {"login": bot(role) if role in {"lead", "reviewer"} else role},
@@ -153,7 +157,7 @@ class GitHubActionTest(unittest.TestCase):
         arguments = [str(value) for value in arguments] + (["--body-file", str(self.text)] if body else [])
         out, err = StringIO(), StringIO()
         writes = len(self.hub.writes)
-        with redirect_stdout(out), redirect_stderr(err):
+        with patch.dict(os.environ, {"AGENT_CONTROL_REPO": REPO}), redirect_stdout(out), redirect_stderr(err):
             code = self.module.main(arguments)
         if refused:
             self.assertEqual(code, 1, out.getvalue())
@@ -189,7 +193,7 @@ class GitHubActionTest(unittest.TestCase):
         self.assertEqual(self.hub.items[2]["body"], "Closes #1\n\n说明")
         self.assertEqual(self.hub.status(2), ["status:review"])
         self.act("reviewer", "request-changes", 2, "--head", self.hub.head)
-        self.hub.thread("ccx-agent-reviewer")
+        self.hub.thread(PROJECT["reviewer"]["slug"])
         self.act("lead", "release", 2, body=False, refused="has not approved the current head")
         self.act("lead", "return", 2)
         self.hub.local = "b" * 40
@@ -245,7 +249,7 @@ class GitHubActionTest(unittest.TestCase):
     def test_only_the_latest_reviewer_verdict_on_the_current_head_releases(self):
         self.opened()
         self.hub.review("someone-else", "APPROVED", self.hub.head)
-        self.hub.review("ccx-agent-reviewer", "APPROVED", self.hub.head)
+        self.hub.review(PROJECT["reviewer"]["slug"], "APPROVED", self.hub.head)
         self.hub.review("reviewer", "APPROVED", "older")
         self.act("lead", "release", 2, body=False, refused="has not approved")
         self.hub.review("reviewer", "APPROVED", self.hub.head)
@@ -278,8 +282,8 @@ class GitHubActionTest(unittest.TestCase):
 
     def test_release_leaves_threads_of_other_people_open(self):
         self.approved()
-        self.hub.thread("ccx-agent-reviewer")
-        self.hub.thread("ccx-agent-reviewer", kind="User")
+        self.hub.thread(PROJECT["reviewer"]["slug"])
+        self.hub.thread(PROJECT["reviewer"]["slug"], kind="User")
         self.act("lead", "release", 2, body=False)
         self.assertEqual([thread["isResolved"] for thread in self.hub.threads], [True, False])
 

@@ -24,8 +24,9 @@ class ConformanceTest(unittest.TestCase):
     def load_role(self, role):
         cwd = Path.cwd()
         try:
-            with patch.dict(os.environ, {"AGENT_CONTROL_REPO": "ccx-lang/agent-control"}), \
+            with patch.dict(os.environ), \
                     patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()):
+                os.environ.pop("AGENT_CONTROL_REPO", None)
                 for module in ("control", "github_app", "webhook"):
                     sys.modules.pop(module, None)
                 return load_application(GITHUB / f"{role}.py")
