@@ -26,23 +26,27 @@ Loop 让工作持续推进，Workflow 规定步骤，Skill 提供做法。事件
 
 ## 安装
 
-需要 macOS 或 Linux，以及 Python 3.9 或以上，没有其他依赖。在仓库目录中安装命令入口：
+需要 macOS 或 Linux，以及 Python 3.9 或以上。用独立的虚拟环境安装命令入口。
 
 ```sh
 git clone https://github.com/ccx-lang/agent-control.git
 cd agent-control
-python3 -m pip install .
+python3 -m venv "$HOME/.local/share/agent-control/venv"
+. "$HOME/.local/share/agent-control/venv/bin/activate"
+python -m pip install .
 ```
 
-也可以不安装，在仓库目录中直接运行 `python3 -m agent_control`。
+新开终端或 Agent 会话时，重新激活该环境，或用其中的 `bin/agent-control`。在源码目录可以直接运行 `python3 -m agent_control`。[监听、更新与卸载](docs/deployment.md)
 
 ## 在一个新项目里试用
 
-`init` 生成一个独立的文档审核示例。进入生成的目录后检查流程。
+`init` 生成一个独立的文档审核示例。进入生成的目录，准备一份示例文档并检查流程。
 
 ```sh
-agent-control init /tmp/review-demo
-cd /tmp/review-demo
+project=$(mktemp -d)
+agent-control init "$project"
+cd "$project"
+printf '%s\n' '# 发布清单' '版本已核对，待补充回滚步骤。' > brief.md
 agent-control control.py check
 ```
 
@@ -100,6 +104,8 @@ agent-control control.py replay --state ./review.sqlite3
 [设计思想](docs/design-rationale.md)解释 Loop、Workflow 和 Skill 的分工。
 [GitHub 协作配置](docs/github-collaboration.md)说明本仓库的角色、控制标签、监听和复用方法。
 [GitHub App 配置](docs/github-app-setup.md)说明各角色的 App 权限、私钥和使用方法。
+[本地部署](docs/deployment.md)说明 Codex 通知工具的安装、监听恢复和维护命令。
+[第三方部署演练](docs/deployment-trial.md)记录实际试用的结果与问题。[安装与目录方案](docs/deployment-proposal.md)列出待决定的部署改进。
 
 本地回归覆盖独立项目接入、事件重发、恢复未写出的提示、来源失败、提醒与上报以及回放。
 生产接入还需要验证实际监控转送、会话按引用读取，以及具体业务回调。

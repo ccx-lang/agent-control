@@ -115,6 +115,8 @@ agent-control control.py                                             # 交给 Cl
 codex-monitor --watch --name "项目待办" -- agent-control control.py    # Codex
 ```
 
+通知工具的安装和不同会话的运行步骤见[本地部署](deployment.md#在-codex-会话接收通知)。
+
 `agent-control` 命令负责提供 `agent_control` 模块，脚本因此不受项目 Python 环境的影响。
 
 单步流程可以用只含一个步骤的 `workflow.md`。业务判断保留在控制器函数中，增删步骤时仍可复用这些函数。
