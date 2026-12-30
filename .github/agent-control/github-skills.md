@@ -1,6 +1,8 @@
 # GitHub 协作
 
-按角色流程读取待办。以下命令在自己的检出根目录运行，`N` 是事项编号，`SHA` 取待办数据的 `head`。用 `act.py` 改动 GitHub。它使用本角色的身份，核对标签、头提交和结论后才执行，并负责换标签和收尾。它拒绝执行时，按给出的原因处理。需要提问或补充说明时，用 `python3 .github/agent-control/act.py ROLE comment N --body-file FILE`，`ROLE` 是当前角色。
+主管、实现者和审核者在开始下一个待办前，先查看远端 `main` 自本角色监听启动后合并的改动。如果涉及 `agent_control/` 或 `.github/agent-control/`，把运行监听的检出更新到最新的 `main`，再重启本角色的监听，沿用原状态库。
+
+按角色流程读取待办。以下命令在自己的检出根目录运行，`N` 是事项编号，`SHA` 取待办数据的 `head`。用 `act.py` 改动 GitHub。它使用本角色的身份，核对标签、头提交和结论后才执行，并负责换标签和收尾。它拒绝执行时，按给出的原因处理，不要改用 `gh` 或 `git push` 绕过。需要提问或补充说明时，用 `python3 .github/agent-control/act.py ROLE comment N --body-file FILE`。`ROLE` 是当前角色，评论不改变事项状态。
 
 用 `gh` 分别读取正文和讨论评论，决定常写在评论里。以下两条读取命令适用于 Issue 和 PR，`n` 填对应编号。
 
@@ -51,7 +53,7 @@ gh api --paginate "repos/$repo/pulls/$n/comments?per_page=100" \
 
 - 读审核总结、行内意见和主管的评论，逐条处理修改要求。审核总结中的建议，只改主管写明要改的。审核已批准时，处理主管追加的修改要求。
 - 不同意某条时写明理由和证据，不要默默跳过。
-- 在 PR 分支上测试并创建新的修正提交。正文写每条意见的处理结果和验证结果。用 `python3 .github/agent-control/act.py implementer submit N --body-file FILE` 推送并再次送审。
+- 在 PR 分支上测试，以新提交修正，不改写已审核的提交。正文写每条意见的处理结果和验证结果。用 `python3 .github/agent-control/act.py implementer submit N --body-file FILE` 推送并再次送审。
 - 需要主管决定时，按 [实现 Issue](#implement-issue) 的阻塞流程处理。
 
 ## stop-work
