@@ -360,8 +360,21 @@ class AlertTest(unittest.TestCase):
                 result = self.discard("fed", "--include-unseen")
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertEqual(result.stdout, "")
-                self.assertIn("unknown source: fed", result.stderr)
-                self.assertIn("registered sources: feed, other", result.stderr)
+                self.assertIn("unknown source: fed; it is not registered and has no stored events; "
+                              "use one of the registered sources: feed, other", result.stderr)
+
+    def test_discard_without_registered_sources_asks_to_register_them(self):
+        (self.root / "workflow.md").write_text("## Work\n- id: work\n- condition: condition\n"
+                                               "- notify_only: true\n", encoding="utf-8")
+        path = self.root / "control.py"
+        path.write_text("from agent_control import Controller\ncontroller = Controller('role')\n"
+                        "@controller.condition\ndef condition(ctx): return []\n", encoding="utf-8")
+        result = subprocess.run([sys.executable, "-B", "-m", "agent_control", str(path), "discard", "fed",
+                                 "--older-than", "1h", "--reason", "obsolete", "--state", str(self.store.path)],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("register the required sources", result.stderr)
+        self.assertNotIn("use one of", result.stderr)
 
     def test_discard_accepts_unregistered_source_with_stored_events(self):
         self.store.collect("retired", SourceResult(events=(Event("retired", "old", "item"),)), 1)

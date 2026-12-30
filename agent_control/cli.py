@@ -200,8 +200,8 @@ def main(argv=None):
                                   include_unseen=args.include_unseen)
             # Checked afterwards because discard may first migrate old events into the table.
             if source not in application.controller.sources and not store.has_events(source):
-                registered = ", ".join(sorted(application.controller.sources)) or "none"
-                raise ValueError(f"unknown source: {source}; it has no stored events; registered sources: {registered}")
+                raise ValueError(f"unknown source: {source}; it is not registered and has no stored events; "
+                                 f"use one of the registered sources: {', '.join(sorted(application.controller.sources))}")
             emit_json({"source": source, "discarded": count})
         elif args.mode == "pending":
             emit_json([present_task(task, task["id"]) for task in store.tasks()
