@@ -134,7 +134,7 @@ gh api --paginate "repos/$repo/pulls/$n/comments?per_page=100" \
 
    `python3 .github/agent-control/act.py lead release N`
 
-3. 需要修改时写明具体要求和理由，再退回。
+3. 需要修改时写明问题、预期结果和理由，再退回。
 
    `python3 .github/agent-control/act.py lead return N --body-file FILE`
 
