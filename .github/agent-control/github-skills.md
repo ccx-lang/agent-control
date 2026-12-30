@@ -33,7 +33,7 @@
 
 ## verify-release
 
-1. 核对审核者 App 对当前头提交给出了 `APPROVED`，仓库要求的检查全部通过，没有未解决的线程，并已取得维护者对合并的同意。
+1. 核对审核者 App 对当前头提交给出了 `APPROVED`，没有时换回 `status:review`。再核对仓库要求的检查全部通过，没有未解决的线程，并已取得维护者对合并的同意。
 2. 运行 `gh pr merge N --squash --match-head-commit HEAD_SHA --body-file FILE`，`FILE` 写改动原因和验证结果。不指定正文时，GitHub 会自动加上 App 的 `Co-authored-by`。合并后核对关联 Issue 已关闭，合并到非默认分支时不会自动关闭，需手动关闭。去掉 Issue 的 `status:` 标签，再删除远端功能分支。
 
 ## resolve-block

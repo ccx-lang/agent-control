@@ -98,6 +98,9 @@ def item_state(raw, kind):
             ready = [entry for entry in timeline if entry.get("event") == "labeled"
                      and entry["label"]["name"] == "status:ready" and event_order(entry) < event_order(event)]
             event = max(ready, key=event_order, default=event)
+        # Closing an item ends its task; reopening it with the same label starts another.
+        reopened = [entry for entry in timeline if entry.get("event") == "reopened"]
+        event = max([event, *reopened], key=event_order)
         item["key"] = json.dumps([REPO, kind, item["number"], event["id"], item.get("head")], separators=(",", ":"))
     return item
 

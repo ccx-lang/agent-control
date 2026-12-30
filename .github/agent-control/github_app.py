@@ -33,8 +33,12 @@ def login(role):
     return f"{APPS[role]['slug']}[bot]"
 
 
+def key_directory():
+    return Path(os.environ.get("AGENT_CONTROL_KEYS", "~/.config/ccx-agent")).expanduser()
+
+
 def private_key(role):
-    directory = Path(os.environ.get("AGENT_CONTROL_KEYS", "~/.config/ccx-agent")).expanduser()
+    directory = key_directory()
     keys = sorted(directory.glob(f"{APPS[role]['slug']}.*pem"))
     if len(keys) != 1:
         raise RuntimeError(f"expected one {APPS[role]['slug']}.*pem in {directory}, found {len(keys)}")
@@ -93,7 +97,7 @@ def environment(role):
         ("url.https://github.com/.insteadOf", "ssh://git@github.com/"),
     )
     values = {**os.environ, "GH_TOKEN": installation_token(role), "GH_HOST": "github.com", "GH_REPO": REPO,
-              "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": str(len(config))}
+              "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "false", "GIT_CONFIG_COUNT": str(len(config))}
     for index, (key, value) in enumerate(config):
         values[f"GIT_CONFIG_KEY_{index}"] = key
         values[f"GIT_CONFIG_VALUE_{index}"] = value
