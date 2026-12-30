@@ -78,7 +78,64 @@ python3 -B -m agent_control "$project/control.py" test
 
 ## 替换外部输入
 
-写一个只解释原始输入的函数。正式查询从外部系统取原始输入，`fixture` 将替代输入交给同一函数。仓库的 GitHub 适配器以 API 路径作为查询键，测试输入按路径提供虚拟响应。模拟读取失败时，GitHub 用例会给出这样的查询条目。
+下例用 `tickets.json` 作为管理目标。`collect` 和 `fixture` 共用 `snapshot` 转换，工作流通过事件表派发。由于每次成功读取都列出全部未完成事项，状态函数可以选用 `complete_when_absent`。
+
+```sh
+query_project=$(mktemp -d)
+python3 -B - "$query_project" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+project = Path(sys.argv[1])
+(project / "control.py").write_text('''import json
+from pathlib import Path
+from agent_control import Controller, SourceResult, complete_when_absent
+
+controller = Controller("tickets", event_table="events.json")
+
+def snapshot(raw):
+    if "error" in raw:
+        raise OSError(raw["error"])
+    return SourceResult(snapshot={key: {"event": "ticket.opened"} for key in raw["open"]})
+
+def collect(cursor, now):
+    return snapshot(json.loads(Path("tickets.json").read_text(encoding="utf-8")))
+
+def fixture(raw, cursor, now):
+    return snapshot(raw)
+
+controller.source("tickets", collect, status=complete_when_absent, fixture=fixture)
+''', encoding="utf-8")
+(project / "workflow.md").write_text("## Reply\n- id: reply\n- needs: tickets\n", encoding="utf-8")
+(project / "events.json").write_text('{"tickets":{"ticket.opened":"@workflow.md#Reply"}}', encoding="utf-8")
+(project / "tickets.json").write_text('{"open":["t-1"]}', encoding="utf-8")
+
+item = {"source": "tickets", "item": "t-1", "key": "t-1", "event": "ticket.opened", "message": None}
+task = {"source": "tickets", "step": "reply", "key": "t-1", "state": "active",
+        "blocked": False, "reason": "", "message": None}
+notice = {"step": "@workflow.md#Reply", "key": "t-1", "kind": "new",
+          "event": "ticket.opened", "message": None, "origin": None}
+
+def moment(at, raw, observations, task, notices=(), error=None):
+    return {"at": at, "queries": {"tickets": {"input": raw, "error": error}}, "push": [],
+            "expect": {"observations": observations, "events": [], "tasks": [task], "notices": list(notices)}}
+
+opened = {"open": ["t-1"]}
+suite = {"version": 1, "cases": [{"name": "回复工单", "moments": [
+    moment(0, opened, [item], task, [notice]),
+    moment(1, opened, [item], task),
+    moment(2, {"error": "unavailable"}, [], {**task, "blocked": True}, error="OSError: unavailable"),
+    moment(3, {"open": []}, [], {**task, "state": "done", "reason": "item left the application's pending list"}),
+]}]}
+(project / "conformance.json").write_text(json.dumps(suite), encoding="utf-8")
+PY
+python3 -B -m agent_control "$query_project/control.py" test
+```
+
+上面的失败时刻检查应用如何解释替代输入。文件缺失、权限和远端故障需要用另一个测试覆盖实际读取。三个模拟场景的用例通过 `missing_target` 让 `fixture` 对临时目录中的缺失文件执行正式查询路径，不读取用户配置的目标。
+
+仓库的 GitHub 适配器以 API 路径作为查询键，测试输入按路径提供虚拟响应。模拟 GitHub API 读取失败时，用例会给出这样的查询条目。
 
 ```json
 {

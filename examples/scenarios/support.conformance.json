@@ -28,7 +28,7 @@
         },
         {
           "at": 2,
-          "queries": {"support":{"input":{"error":"fixture: virtual target unavailable"},"error":"OSError: fixture: virtual target unavailable"}},
+          "queries": {"support":{"input":{"missing_target":true},"error":"FileNotFoundError: fixture: virtual target unavailable"}},
           "push": [],
           "expect": {
             "observations": [],

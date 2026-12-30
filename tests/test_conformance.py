@@ -10,10 +10,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from agent_control import Outcome, SourceResult
+from agent_control import Candidate, Controller, Outcome, SourceResult
 from agent_control.conformance import FIELDS, REQUIREMENTS, run_suite
 from agent_control.engine import OUTCOMES, decide, make_notice
-from agent_control.workflow import load_application
+from agent_control.workflow import Application, load_application, parse_workflow
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +71,71 @@ class ConformanceTest(unittest.TestCase):
                                          "test", str(scenarios / f"{name}.conformance.json")],
                                         cwd=ROOT, text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_scenarios_detect_missing_target_returned_as_empty_observation(self):
+        scenarios = ROOT / "examples" / "scenarios"
+        for name in ("github", "support", "personal"):
+            with self.subTest(scenario=name):
+                cwd = Path.cwd()
+                try:
+                    with patch.object(sys, "path", sys.path.copy()):
+                        application = load_application(scenarios / f"{name}.py")
+                finally:
+                    os.chdir(cwd)
+                target_type = application.controller.sources[name].collect.__globals__["VirtualTarget"]
+                with patch.object(target_type, "observation", return_value={"records": {}, "events": [], "cursor": 0}):
+                    reports = run_suite(application, scenarios / f"{name}.conformance.json")
+                self.assertTrue(any(row.get("field", "").endswith(f".queries.{name}.error")
+                                    and row["status"] == "failed" for row in reports), reports)
+
+    def test_condition_step_requires_both_dispatch_and_terminal_state(self):
+        controller = Controller("reviewer")
+        controller.source("manual")
+
+        @controller.condition
+        def manual_candidate(ctx):
+            for event in ctx.events:
+                if event.type == "manual.ready":
+                    yield Candidate(event.data["key"], {}, consumes=(event.key,))
+
+        @controller.track
+        def manual_status(task, ctx):
+            for event in ctx.events:
+                if event.type == "manual.done" and event.data["key"] == task["key"]:
+                    return Outcome("done", "action recorded", consumes=(event.key,))
+            return Outcome()
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflow = root / "workflow.md"
+            workflow.write_text("## Manual\n- id: manual\n- needs: manual\n"
+                                "- condition: manual_candidate\n- track: manual_status\n", encoding="utf-8")
+            application = Application(root, controller, parse_workflow(workflow, controller))
+            suite = root / "conformance.json"
+            start = {"version": 1, "source": "manual", "id": "first", "type": "manual.ready", "data": {"key": "one"}}
+            done = {**start, "id": "last", "type": "manual.done"}
+            task = {"source": None, "step": "manual", "key": "one", "state": "active", "blocked": False,
+                    "reason": "", "message": None}
+            notice = {"step": "@workflow.md#Manual", "key": "one", "kind": "new", "event": None,
+                      "message": None, "origin": None}
+
+            def moment(at, events, tasks, notices):
+                return {"at": at, "queries": {}, "push": events,
+                        "expect": {"observations": [], "events": [], "tasks": tasks, "notices": notices}}
+
+            moments = [moment(0, [], [], []), moment(1, [start], [task], [notice]), moment(2, [start], [task], []),
+                       moment(3, [done], [{**task, "state": "done", "reason": "action recorded"}], [])]
+            for count in (1, 3, 4):
+                with self.subTest(moment_count=count):
+                    suite.write_text(json.dumps({"version": 1, "cases": [{"name": "manual", "moments": moments[:count]}]}),
+                                     encoding="utf-8")
+                    reports = run_suite(application, suite)
+                    lifecycles = [row for row in reports if row.get("requirement") == "step_lifecycle"]
+                    self.assertEqual(len(lifecycles), 1, reports)
+                    lifecycle = lifecycles[0]
+                    self.assertEqual(lifecycle["target"], ["manual"])
+                    self.assertEqual(lifecycle["status"], "passed" if count == 4 else "missing", reports)
+                    self.assertEqual(all(row["status"] == "passed" for row in reports), count == 4, reports)
 
     def test_protocol_document_lists_the_fields_states_and_requirements(self):
         document = (ROOT / "docs" / "application-protocol.md").read_text(encoding="utf-8")

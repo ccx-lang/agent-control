@@ -39,7 +39,7 @@
         },
         {
           "at": 7,
-          "queries": {"personal":{"input":{"error":"fixture: virtual target unavailable"},"error":"OSError: fixture: virtual target unavailable"}},
+          "queries": {"personal":{"input":{"missing_target":true},"error":"FileNotFoundError: fixture: virtual target unavailable"}},
           "push": [],
           "expect": {
             "observations": [],

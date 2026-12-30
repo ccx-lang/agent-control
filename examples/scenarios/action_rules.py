@@ -2,6 +2,8 @@
 
 import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
 from agent_control import Event, SourceResult, complete_when_absent
@@ -10,12 +12,11 @@ from virtual_target import VirtualTarget
 
 
 def register_scenario(controller, scenario, next_action, *, event_names=None, message_field="record"):
-    target = VirtualTarget(os.environ.get("AGENT_CONTROL_DEMO_DB", ".demo-target.sqlite3"))
-    url = os.environ.get("AGENT_CONTROL_DEMO_URL")
+    configured_target = VirtualTarget(os.environ.get("AGENT_CONTROL_DEMO_DB", ".demo-target.sqlite3"))
+    configured_url = os.environ.get("AGENT_CONTROL_DEMO_URL")
     event_names = event_names or {}
 
-    def observe(read, now):
-        raw = read()
+    def interpret(raw, now):
         snapshot = {}
         for key, record in raw["records"].items():
             action = next_action(record, now)
@@ -31,21 +32,22 @@ def register_scenario(controller, scenario, next_action, *, event_names=None, me
         return SourceResult(snapshot=snapshot, events=tuple(Event.parse(event) for event in raw["events"]),
                             cursor=raw["cursor"])
 
-    def read_target(after):
+    def collect(cursor, now, *, target=configured_target, url=configured_url):
+        after = cursor or 0
         if url:
             with urlopen(f"{url.rstrip('/')}/{scenario}/snapshot?after={after}", timeout=5) as response:
-                return json.load(response)
-        return target.observation(scenario, after)
-
-    def collect(cursor, now):
-        return observe(lambda: read_target(cursor or 0), now)
+                return interpret(json.load(response), now)
+        return interpret(target.observation(scenario, after), now)
 
     def fixture(raw, cursor, now):
-        def read():
-            if "error" in raw:
-                raise OSError(raw["error"])
-            return raw
-
-        return observe(read, now)
+        if raw.get("missing_target") is True:
+            with TemporaryDirectory(prefix="agent-control-missing-target-") as directory:
+                target = VirtualTarget(Path(directory) / "missing.sqlite3")
+                try:
+                    return collect(cursor, now, target=target, url=None)
+                except FileNotFoundError as error:
+                    # Keep the fixture's message independent of the temporary path.
+                    raise FileNotFoundError("fixture: virtual target unavailable") from error
+        return interpret(raw, now)
 
     controller.source(scenario, collect, every=1, status=complete_when_absent, fixture=fixture)

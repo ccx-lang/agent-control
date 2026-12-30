@@ -23,6 +23,7 @@ FIELDS = {
 }
 REQUIREMENTS = {
     "lifecycle": "派发并结束映射事件",
+    "step_lifecycle": "派发该步骤的待办并使它进入终态",
     "repeat": "重复输入且无新增通知",
     "query_failure": "查询失败后保留待办",
     "orphan_done": "无对应待办的完成事件不产生任务",
@@ -265,11 +266,12 @@ class Simulation:
                     raise FixtureFailure("notices", "已经派发过的任务不能重复产生首次通知", actual=notice["task"])
                 task = result.tasks[notice["task"]]
                 pair = task.get("route_source"), task.get("event")
-                if pair in self.routes:
-                    self.started[task["id"]] = pair
-        for ident, pair in self.started.items():
+                self.started[task["id"]] = task["step"], pair
+        for ident, (step, pair) in self.started.items():
             if result.tasks[ident]["state"] in TERMINAL:
-                self.covered.add(("lifecycle", *pair))
+                self.covered.add(("step_lifecycle", step))
+                if pair in self.routes:
+                    self.covered.add(("lifecycle", *pair))
         for event in pushed:
             if (event.source, event.type) in self.done_events and not any(
                 task.get("route_source") == event.source and task["key"] == event.data.get("key")
@@ -281,6 +283,7 @@ class Simulation:
 def requirements(application):
     routes = [route for step in application.workflow.steps for route in step.routes]
     result = {("repeat",)}
+    result.update(("step_lifecycle", step.id) for step in application.workflow.steps)
     result.update(("lifecycle", route.source, route.event) for route in routes)
     result.update(("orphan_done", route.source) for route in routes if route.done is not None)
     result.update(("query_failure", source)
