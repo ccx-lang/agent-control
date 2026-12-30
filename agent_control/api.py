@@ -126,6 +126,7 @@ class Source:
     every: float
     fresh_for: Optional[float]
     status: Optional[Callable] = None
+    fixture: Optional[Callable] = None
 
 
 class Controller:
@@ -147,7 +148,7 @@ class Controller:
         self.conditions = {}
         self.tracking = {}
 
-    def source(self, source, collect=None, *, every=60, fresh_for=None, status=None):
+    def source(self, source, collect=None, *, every=60, fresh_for=None, status=None, fixture=None):
         source = name(source)
         if source in self.sources:
             raise ValueError(f"source already registered: {source}")
@@ -155,10 +156,12 @@ class Controller:
             raise ValueError(f"source must be callable: {source}")
         if status is not None and (collect is None or not callable(status)):
             raise ValueError(f"source status must be callable and requires a query source: {source}")
+        if fixture is not None and (collect is None or not callable(fixture)):
+            raise ValueError(f"source fixture must be callable and requires a query source: {source}")
         self.sources[source] = Source(
             collect, positive_seconds(every),
             positive_seconds(fresh_for) if fresh_for is not None else None,
-            status,
+            status, fixture,
         )
 
     def condition(self, function):

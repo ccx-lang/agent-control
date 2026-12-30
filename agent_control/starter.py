@@ -26,6 +26,61 @@ def report(alert):
   }
 }
 """,
+    "conformance.json": """{
+  "version": 1,
+  "cases": [
+    {
+      "name": "文档审核完整流程",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {},
+          "push": [{"version":1,"source":"documents","id":"unmatched","type":"document.reviewed","data":{"key":"other"}}],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [],
+            "notices": []
+          }
+        },
+        {
+          "at": 1,
+          "queries": {},
+          "push": [{"version":1,"source":"documents","id":"request","type":"document.review_requested","data":{"key":"document-1","message":{"document":"fixture"},"path":"brief.md"}}],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"documents","step":"review-document","key":"document-1","state":"active","blocked":false,"reason":"","message":{"document":"fixture"}}],
+            "notices": [{"step":"@workflow.md#Review document","key":"document-1","kind":"new","event":"document.review_requested","message":{"document":"fixture"},"origin":null}]
+          }
+        },
+        {
+          "at": 2,
+          "queries": {},
+          "push": [{"version":1,"source":"documents","id":"request","type":"document.review_requested","data":{"key":"document-1","message":{"document":"fixture"},"path":"brief.md"}}],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"documents","step":"review-document","key":"document-1","state":"active","blocked":false,"reason":"","message":{"document":"fixture"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 3,
+          "queries": {},
+          "push": [{"version":1,"source":"documents","id":"done","type":"document.reviewed","data":{"key":"document-1"}}],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"documents","step":"review-document","key":"document-1","state":"done","blocked":false,"reason":"matching completion event received","message":{"document":"fixture"}}],
+            "notices": []
+          }
+        }
+      ]
+    }
+  ]
+}
+""",
     "workflow.md": """## Review document
 - 编号: review-document
 - 依赖: documents

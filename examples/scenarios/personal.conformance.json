@@ -1,0 +1,341 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "定时安排工作",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"work","title":"Synthetic record","facts":{"start_at":5},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [],
+            "notices": []
+          }
+        },
+        {
+          "at": 5,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"work","title":"Synthetic record","facts":{"start_at":5},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:record-plan","key":"fixture-1","event":"personal.record-plan","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"work","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#工作","key":"fixture-1","kind":"new","event":"personal.record-plan","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 6,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"work","title":"Synthetic record","facts":{"start_at":5},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:record-plan","key":"fixture-1","event":"personal.record-plan","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"work","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 7,
+          "queries": {"personal":{"input":{"error":"fixture: virtual target unavailable"},"error":"OSError: fixture: virtual target unavailable"}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"work","key":"fixture-1","state":"active","blocked":true,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 8,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"work","title":"Synthetic record","facts":{"start_at":5},"actions":{"record-plan":{"next_action":"Fixture next"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"work","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "购物审批通过后下单",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"shopping","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:prepare-cart","key":"fixture-1","event":"personal.prepare-cart","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"shopping","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#购物","key":"fixture-1","kind":"new","event":"personal.prepare-cart","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"shopping","title":"Synthetic record","facts":{},"actions":{"prepare-cart":{"item":"Paper","quoted_total":19}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"shopping","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 2,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"shopping","title":"Synthetic record","facts":{},"actions":{"prepare-cart":{"item":"Paper","quoted_total":19},"approve":{"approval":"approved"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:place-order","key":"fixture-1","event":"personal.place-order","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"order","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}},{"source":"personal","step":"shopping","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#确认后下单","key":"fixture-1","kind":"new","event":"personal.place-order","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 3,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"shopping","title":"Synthetic record","facts":{},"actions":{"prepare-cart":{"item":"Paper","quoted_total":19},"approve":{"approval":"approved"},"place-order":{"order_id":"fixture-order"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"order","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}},{"source":"personal","step":"shopping","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "购物拒绝审批时不下单",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"shopping","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:prepare-cart","key":"fixture-1","event":"personal.prepare-cart","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"shopping","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#购物","key":"fixture-1","kind":"new","event":"personal.prepare-cart","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"shopping","title":"Synthetic record","facts":{},"actions":{"prepare-cart":{"item":"Paper","quoted_total":19},"approve":{"approval":"refused"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"shopping","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "缴费前核对并审批",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"payment","title":"Synthetic record","facts":{"payee":"Synthetic vendor","amount":18},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:prepare-payment","key":"fixture-1","event":"personal.prepare-payment","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"prepare-payment","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#缴费准备","key":"fixture-1","kind":"new","event":"personal.prepare-payment","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"payment","title":"Synthetic record","facts":{"payee":"Synthetic vendor","amount":18},"actions":{"prepare-payment":{"payee":"Synthetic vendor","amount":18},"approve":{"approval":"approved"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:pay","key":"fixture-1","event":"personal.pay","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"pay","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}},{"source":"personal","step":"prepare-payment","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#确认后缴费","key":"fixture-1","kind":"new","event":"personal.pay","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 2,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"payment","title":"Synthetic record","facts":{"payee":"Synthetic vendor","amount":18},"actions":{"prepare-payment":{"payee":"Synthetic vendor","amount":18},"approve":{"approval":"approved"},"pay":{"receipt":"fixture-receipt"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"pay","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}},{"source":"personal","step":"prepare-payment","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "email",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"email","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:draft-reply","key":"fixture-1","event":"personal.draft-reply","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"email","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#邮件","key":"fixture-1","kind":"new","event":"personal.draft-reply","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"email","title":"Synthetic record","facts":{},"actions":{"draft-reply":{"draft":"Fixture reply"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"email","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "calendar",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"calendar","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:reserve-slot","key":"fixture-1","event":"personal.reserve-slot","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"calendar","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#日程","key":"fixture-1","kind":"new","event":"personal.reserve-slot","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"calendar","title":"Synthetic record","facts":{},"actions":{"reserve-slot":{"slot":"Fixture slot"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"calendar","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "life",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"life","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:set-reminder","key":"fixture-1","event":"personal.set-reminder","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"life","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#生活","key":"fixture-1","kind":"new","event":"personal.set-reminder","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"life","title":"Synthetic record","facts":{},"actions":{"set-reminder":{"reminder_time":"Fixture time"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"life","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "bill",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"bill","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:verify-bill","key":"fixture-1","event":"personal.verify-bill","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"bill","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#账单","key":"fixture-1","kind":"new","event":"personal.verify-bill","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"bill","title":"Synthetic record","facts":{},"actions":{"verify-bill":{"checked_amount":49,"result":"matched"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"bill","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "insurance",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"insurance","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:record-checklist","key":"fixture-1","event":"personal.record-checklist","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"insurance","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#保险","key":"fixture-1","kind":"new","event":"personal.record-checklist","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"insurance","title":"Synthetic record","facts":{},"actions":{"record-checklist":{"renewal_date":"2027-01-01","documents":[]}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"insurance","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "拒绝审批时不缴费",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"payment","title":"Synthetic record","facts":{"payee":"Synthetic vendor","amount":18},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"personal","item":"fixture-1:prepare-payment","key":"fixture-1","event":"personal.prepare-payment","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"personal","step":"prepare-payment","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@personal.workflow.md#缴费准备","key":"fixture-1","kind":"new","event":"personal.prepare-payment","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"personal":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"payment","title":"Synthetic record","facts":{"payee":"Synthetic vendor","amount":18},"actions":{"prepare-payment":{"payee":"Synthetic vendor","amount":18},"approve":{"approval":"refused"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"personal","step":"prepare-payment","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    }
+  ]
+}

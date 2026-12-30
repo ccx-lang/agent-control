@@ -14,7 +14,8 @@ def register_scenario(controller, scenario, next_action, *, event_names=None, me
     url = os.environ.get("AGENT_CONTROL_DEMO_URL")
     event_names = event_names or {}
 
-    def interpret(raw, now):
+    def observe(read, now):
+        raw = read()
         snapshot = {}
         for key, record in raw["records"].items():
             action = next_action(record, now)
@@ -30,13 +31,21 @@ def register_scenario(controller, scenario, next_action, *, event_names=None, me
         return SourceResult(snapshot=snapshot, events=tuple(Event.parse(event) for event in raw["events"]),
                             cursor=raw["cursor"])
 
-    def collect(cursor, now):
-        after = cursor or 0
+    def read_target(after):
         if url:
             with urlopen(f"{url.rstrip('/')}/{scenario}/snapshot?after={after}", timeout=5) as response:
-                result = json.load(response)
-        else:
-            result = target.observation(scenario, after)
-        return interpret(result, now)
+                return json.load(response)
+        return target.observation(scenario, after)
 
-    controller.source(scenario, collect, every=1, status=complete_when_absent)
+    def collect(cursor, now):
+        return observe(lambda: read_target(cursor or 0), now)
+
+    def fixture(raw, cursor, now):
+        def read():
+            if "error" in raw:
+                raise OSError(raw["error"])
+            return raw
+
+        return observe(read, now)
+
+    controller.source(scenario, collect, every=1, status=complete_when_absent, fixture=fixture)

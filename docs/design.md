@@ -166,27 +166,7 @@ codex-monitor --watch --name "项目待办" -- agent-control control.py    # Cod
 
 ### events.json
 
-`Controller(..., event_table="events.json")` 启用与流程文件同目录的事件映射表。最外层是来源名称，内层是事件名称。多个角色可共用该表，每个角色只使用指向自己流程文件的条目。
-
-```json
-{
-  "documents": {
-    "document.review_requested": {"step": "@workflow.md#审核文档", "done": "document.reviewed"}
-  },
-  "tickets": {
-    "ticket.opened": "@workflow.md#处理工单",
-    "ticket.assigned": "@workflow.md#处理工单"
-  }
-}
-```
-
-- 推送来源由包含 `step` 和 `done` 的条目声明。`data.key` 为非空业务键，开始和完成事件使用同一个键，每轮新工作使用新键。`data.message` 可选，其余数据用于 `task ID`。事件的 `id` 用于去重，与业务键独立。同一个键收到多条开始事件时，待办保留最后到达的有效数据。已结束的键仍可在 `explain` 中核对跳过的原因。
-- 收到格式符合事件协议、但不符合映射要求的推送时，框架跳过这条事件，继续处理其他事件。标准错误和该次检查的 `explain` 包含来源、事件 ID 和原因。修正后用新事件 ID 重发。
-- 查询来源在控制器注册采集和状态函数，映射值为步骤引用。采集函数返回以事项标识为索引的快照。记录的 `event` 是当前事件名，`key` 可显式设置本轮任务键，省略时使用事项标识。`data` 是业务事实，`message` 可选。没有可派发事件的记录也可以纳入快照，供状态函数判断。同一键的事件仍映射到同一步时，续用待办。
-- 用 `controller.source("tickets", collect, status=task_status)` 注册一个来源共用的状态函数。`task_status(task, snapshot)` 接收该来源的待办记录与最近一次成功的查询快照，返回 `Outcome`。记录的 `key` 是业务键，`route_item` 是快照中的事项标识，`event` 是当前待办关联的事件。旧任务可能还没有后两个字段。状态函数只读输入，也可用于回放。
-- `done` 和 `cancelled` 结束任务，`pending`、`hold` 和 `unknown` 保留它。状态缺失、不合规、抛错或查询失败时保留任务，原因可用 `explain` 查看。框架不会据事项缺失或事件改变推断完成。若应用保证快照中的事项标识覆盖所有未完成的任务，可以显式选用 `status=complete_when_absent`。
-
-映射步骤保留稳定编号、依赖和 Skill 引用。一个步骤选择表映射或条件及跟踪回调，`check` 会报告两者同时配置或都未配置的步骤，并核对文件、标题、来源和查询来源的状态函数。[查询与写出协议](architecture.md#检查时机与一次性输入)
+用事件表表达来源事件与流程步骤的对应关系。一个步骤选择表映射或条件及跟踪回调。表映射保留步骤的稳定编号、依赖和 Skill 引用。`check` 核对文件、标题、来源和查询来源的状态函数。字段与示例见[应用层协议](application-protocol.md#事件表与输入)。
 
 ### workflow.md
 
@@ -314,18 +294,20 @@ work: 1
 | `agent-control CONTROL cancel ID --reason 原因` | 手动关闭未结束的遗留任务，持久保存取消原因 |
 | `agent-control CONTROL discard SOURCE --older-than 7d --reason 原因` | 清理指定源的已读旧事件并记录原因。加 `--include-unseen` 才包含未读事件。源既未注册也没有事件记录时报错并列出已注册的源 |
 | `agent-control CONTROL replay` | 用记录的检查输入和时间比较流程规则修改前后的结果 |
+| `agent-control CONTROL test [FILE]` | 使用离线数据模拟应用实现，报告测试失败和缺少的必测项。省略 `FILE` 时读取控制器目录的 `conformance.json` |
 
 状态默认保存在 Git 公共目录的 `agent-control/角色名.sqlite3`，各工作树共用。不在 Git 仓库中时，保存在用户状态目录中以项目路径区分的位置。`--state` 可以指定数据库文件。同一状态库只允许一个监听，包括 `wait`。
 
 ### 退出状态
 
-脚本可以依赖以下三个状态：
+脚本可以依赖以下状态。
 
 | 状态 | 含义 |
 | --- | --- |
 | 0 | 命令正常结束。持续监听和 `wait` 开始监听后，收到 SIGTERM 或 SIGINT 而停止时也返回 0 |
 | 2 | 参数、控制器文件、流程、状态库或输入有误，或者已有监听在运行。原因写在标准错误 |
 | 3 | `wait` 到达 `--timeout` 指定的时限，没有输出提示 |
+| 4 | `test` 有失败的用例、缺少必测项或测试数据不完整 |
 
 `wait` 返回 0 不一定有提示，被信号停止时标准输出为空，脚本要检查标准输出。其他非零状态都按失败处理，不要依赖具体数值，例如控制器脚本自己抛出异常或退出时的状态。
 

@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "客户确认后结案",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"support":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"ticket","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"support","item":"fixture-1:route-ticket","key":"fixture-1","event":"support.opened","message":{"ticket":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"support","step":"route-ticket","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"ticket":"fixture-1"}}],
+            "notices": [{"step":"@support.workflow.md#工单分流","key":"fixture-1","kind":"new","event":"support.opened","message":{"ticket":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"support":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"ticket","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"support","item":"fixture-1:route-ticket","key":"fixture-1","event":"support.opened","message":{"ticket":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"support","step":"route-ticket","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"ticket":"fixture-1"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 2,
+          "queries": {"support":{"input":{"error":"fixture: virtual target unavailable"},"error":"OSError: fixture: virtual target unavailable"}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"support","step":"route-ticket","key":"fixture-1","state":"active","blocked":true,"reason":"","message":{"ticket":"fixture-1"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 3,
+          "queries": {"support":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"ticket","title":"Synthetic record","facts":{},"actions":{"route-ticket":{"queue":"demo"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"support","item":"fixture-1:send-reply","key":"fixture-1","event":"support.route-ticket","message":{"ticket":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"support","step":"reply-ticket","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"ticket":"fixture-1"}},{"source":"support","step":"route-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}}],
+            "notices": [{"step":"@support.workflow.md#回复工单","key":"fixture-1","kind":"new","event":"support.route-ticket","message":{"ticket":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 4,
+          "queries": {"support":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"ticket","title":"Synthetic record","facts":{},"actions":{"route-ticket":{"queue":"demo"},"send-reply":{"reply":"Synthetic reply"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"support","step":"reply-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}},{"source":"support","step":"route-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 5,
+          "queries": {"support":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"ticket","title":"Synthetic record","facts":{},"actions":{"route-ticket":{"queue":"demo"},"send-reply":{"reply":"Synthetic reply"},"confirm-resolution":{"confirmation":"confirmed"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"support","item":"fixture-1:close-ticket","key":"fixture-1","event":"support.confirm-resolution","message":{"ticket":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"support","step":"close-ticket","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"ticket":"fixture-1"}},{"source":"support","step":"reply-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}},{"source":"support","step":"route-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}}],
+            "notices": [{"step":"@support.workflow.md#结案","key":"fixture-1","kind":"new","event":"support.confirm-resolution","message":{"ticket":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 6,
+          "queries": {"support":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"ticket","title":"Synthetic record","facts":{},"actions":{"route-ticket":{"queue":"demo"},"send-reply":{"reply":"Synthetic reply"},"confirm-resolution":{"confirmation":"confirmed"},"close-ticket":{"summary":"Fixture resolved"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"support","step":"close-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}},{"source":"support","step":"reply-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}},{"source":"support","step":"route-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "客户仍不满意不结案",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"support":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"ticket","title":"Synthetic record","facts":{},"actions":{"route-ticket":{"queue":"demo"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"support","item":"fixture-1:send-reply","key":"fixture-1","event":"support.route-ticket","message":{"ticket":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"support","step":"reply-ticket","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"ticket":"fixture-1"}}],
+            "notices": [{"step":"@support.workflow.md#回复工单","key":"fixture-1","kind":"new","event":"support.route-ticket","message":{"ticket":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"support":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"ticket","title":"Synthetic record","facts":{},"actions":{"route-ticket":{"queue":"demo"},"send-reply":{"reply":"Synthetic reply"},"confirm-resolution":{"confirmation":"not_satisfied"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"support","step":"reply-ticket","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"ticket":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    }
+  ]
+}

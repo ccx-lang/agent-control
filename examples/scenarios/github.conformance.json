@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "批准后合并",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [{"version":1,"source":"github","id":"fixture-1:0","type":"github.opened","data":{"record":"fixture-1"}}],
+          "expect": {
+            "observations": [{"source":"github","item":"fixture-1:open-pr","key":"fixture-1","event":"github.open-pr","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"github","step":"implement-issue","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@github.workflow.md#实现 Issue","key":"fixture-1","kind":"new","event":"github.open-pr","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [{"version":1,"source":"github","id":"fixture-1:0","type":"github.opened","data":{"record":"fixture-1"}}],
+          "expect": {
+            "observations": [{"source":"github","item":"fixture-1:open-pr","key":"fixture-1","event":"github.open-pr","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"github","step":"implement-issue","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 2,
+          "queries": {"github":{"input":{"error":"fixture: virtual target unavailable"},"error":"OSError: fixture: virtual target unavailable"}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"github","step":"implement-issue","key":"fixture-1","state":"active","blocked":true,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        },
+        {
+          "at": 3,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{"open-pr":{"pull_request":42,"head":"fixture-head"},"record-ci":{"head":"fixture-head","result":"passed"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"github","item":"fixture-1:review-pr","key":"fixture-1","event":"github.review-pr","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"github","step":"implement-issue","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}},{"source":"github","step":"review-pr","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@github.workflow.md#审核 PR","key":"fixture-1","kind":"new","event":"github.review-pr","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 4,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{"open-pr":{"pull_request":42,"head":"fixture-head"},"record-ci":{"head":"fixture-head","result":"passed"},"review-pr":{"head":"fixture-head","verdict":"approved"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"github","item":"fixture-1:merge-pr","key":"fixture-1","event":"github.merge-pr","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"github","step":"implement-issue","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}},{"source":"github","step":"merge-pr","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}},{"source":"github","step":"review-pr","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@github.workflow.md#合并 PR","key":"fixture-1","kind":"new","event":"github.merge-pr","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 5,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{"open-pr":{"pull_request":42,"head":"fixture-head"},"record-ci":{"head":"fixture-head","result":"passed"},"review-pr":{"head":"fixture-head","verdict":"approved"},"merge-pr":{"head":"fixture-head","merge_commit":"fixture-merge"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"github","step":"implement-issue","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}},{"source":"github","step":"merge-pr","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}},{"source":"github","step":"review-pr","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "要求修改时不派发合并",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{"open-pr":{"pull_request":42,"head":"fixture-head"},"record-ci":{"head":"fixture-head","result":"passed"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"github","item":"fixture-1:review-pr","key":"fixture-1","event":"github.review-pr","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"github","step":"review-pr","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@github.workflow.md#审核 PR","key":"fixture-1","kind":"new","event":"github.review-pr","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{"open-pr":{"pull_request":42,"head":"fixture-head"},"record-ci":{"head":"fixture-head","result":"passed"},"review-pr":{"head":"fixture-head","verdict":"changes_requested"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"github","step":"review-pr","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "CI 失败时不派发审核",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [{"source":"github","item":"fixture-1:open-pr","key":"fixture-1","event":"github.open-pr","message":{"record":"fixture-1"}}],
+            "events": [],
+            "tasks": [{"source":"github","step":"implement-issue","key":"fixture-1","state":"active","blocked":false,"reason":"","message":{"record":"fixture-1"}}],
+            "notices": [{"step":"@github.workflow.md#实现 Issue","key":"fixture-1","kind":"new","event":"github.open-pr","message":{"record":"fixture-1"},"origin":null}]
+          }
+        },
+        {
+          "at": 1,
+          "queries": {"github":{"input":{"records":{"fixture-1":{"id":"fixture-1","kind":"issue","title":"Synthetic record","facts":{},"actions":{"open-pr":{"pull_request":42,"head":"fixture-head"},"record-ci":{"head":"fixture-head","result":"failed"}}}},"events":[],"cursor":0},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [{"source":"github","step":"implement-issue","key":"fixture-1","state":"done","blocked":false,"reason":"item left the application's pending list","message":{"record":"fixture-1"}}],
+            "notices": []
+          }
+        }
+      ]
+    }
+  ]
+}

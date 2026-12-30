@@ -69,7 +69,7 @@ def verdict(timeline, round_start, head):
     return result
 
 
-def item_state(raw, kind):
+def item_state(raw, kind, query):
     statuses = sorted(label["name"] for label in raw["labels"] if label["name"].startswith("status:"))
     status = statuses[0] if len(statuses) == 1 else None
     item = {"repo": REPO, "number": raw["number"], "kind": kind, "status": status,
@@ -81,7 +81,7 @@ def item_state(raw, kind):
     elif status and (status != "status:changes" or author(raw) == login("implementer")):
         if status == "status:review" and ROLE == "reviewer" and author(raw) == login("reviewer"):
             return item
-        timeline = github(f"repos/{REPO}/issues/{item['number']}/timeline?per_page=100")
+        timeline = query(f"issues/{item['number']}/timeline?per_page=100")
         event = latest_label(timeline, status)
         if event is None or event["event"] != "labeled":
             item["problem"] = "GitHub has not returned the current label application"
@@ -101,18 +101,18 @@ def item_state(raw, kind):
     return item
 
 
-def withdrawn_items():
+def withdrawn_items(query):
     for status in (ISSUE_WORK_LABEL, PULL_WORK_LABEL):
-        for raw in github(f"repos/{REPO}/issues?state=closed&labels={status}&per_page=100"):
+        for raw in query(f"issues?state=closed&labels={status}&per_page=100"):
             if not awaiting_stop(raw):
                 continue
             number = raw["number"]
             kind = "pull" if "pull_request" in raw else "issue"
             if kind == "pull":
-                detail = github(f"repos/{REPO}/pulls/{number}")[0]
+                detail = query(f"pulls/{number}")[0]
                 if detail["state"] != "closed" or detail.get("merged") is not False:
                     continue
-            timeline = github(f"repos/{REPO}/issues/{number}/timeline?per_page=100")
+            timeline = query(f"issues/{number}/timeline?per_page=100")
             lifecycle = max((entry for entry in timeline if entry.get("event") in {"closed", "reopened"}),
                             key=event_order, default=None)
             item = {"repo": REPO, "number": number, "kind": kind, "status": status, "withdrawn": True,
@@ -170,6 +170,27 @@ def task_status(task, snapshot):
     return Outcome()
 
 
+def observe(query):
+    issues = query("issues?state=open&per_page=100")
+    pulls = query("pulls?state=open&per_page=100")
+    items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
+             + [(raw, "pull") for raw in pulls])
+    snapshot = {str(raw["number"]): observation(item_state(raw, kind, query)) for raw, kind in items}
+    if ROLE == "implementer":
+        snapshot.update((str(item["number"]), observation(item)) for item in withdrawn_items(query))
+    return SourceResult(snapshot=snapshot)
+
+
+def fixture(responses, cursor, now):
+    def query(path):
+        response = responses[path]
+        if isinstance(response, dict) and "error" in response:
+            raise OSError(response["error"])
+        return response
+
+    return observe(query)
+
+
 def collect(cursor, now):
     global last_query_started, last_signal
 
@@ -185,15 +206,8 @@ def collect(cursor, now):
     # A delivery during the query must remain visible to the next worker.
     last_signal = read_signal(SIGNAL_FILE)
     last_query_started = time.monotonic()
-    issues = github(f"repos/{REPO}/issues?state=open&per_page=100")
-    pulls = github(f"repos/{REPO}/pulls?state=open&per_page=100")
-    items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
-             + [(raw, "pull") for raw in pulls])
-    snapshot = {str(raw["number"]): observation(item_state(raw, kind)) for raw, kind in items}
-    if ROLE == "implementer":
-        snapshot.update((str(item["number"]), observation(item)) for item in withdrawn_items())
-    return SourceResult(snapshot=snapshot)
+    return observe(lambda path: github(f"repos/{REPO}/{path}"))
 
 
 # The worker waits for the next query so the runner can accept a completed snapshot immediately.
-controller.source(SOURCE, collect, every=0.1, fresh_for=180, status=task_status)
+controller.source(SOURCE, collect, every=0.1, fresh_for=180, status=task_status, fixture=fixture)

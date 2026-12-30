@@ -81,7 +81,7 @@ agent-control control.py replay --state ./review.sqlite3
 
 1. 在 `workflow.md` 为每一步声明稳定编号和来源依赖，用 `@文件#章节` 引用处理方法。
 2. 在 `events.json` 里将某个源的事件映射到流程步骤。推送来源的条目同时给出完成事件。
-3. 用 `check` 检查配置。用 `check --probe` 查询来源并预览待办，用 `explain` 和 `replay` 检查规则效果。
+3. 用 `check` 检查配置，再用 `test` 运行填写好的离线用例。用 `check --probe` 查询来源并预览待办，用 `explain` 和 `replay` 检查规则效果。
 
 接入 GitHub 一类需要主动查询的管理目标时，在 `control.py` 注册查询适配器及该来源共用的状态函数。对派发或跟踪有专门规则的步骤，可用 `@controller.condition` 和 `@controller.track` 编写判断。[事件映射与应用接口](docs/design.md#eventsjson)
 
@@ -95,6 +95,8 @@ agent-control control.py replay --state ./review.sqlite3
 ## 架构与验证
 
 [程序架构](docs/architecture.md)包含运行时序、事件协议、存储与恢复策略。
+[应用层协议说明](docs/application-protocol.md)列出应用接口和测试数据标准。
+[应用层测试指南](docs/application-testing.md)说明怎样从 `init` 开始编写和运行用例。
 [设计思想](docs/design-rationale.md)解释 Loop、Workflow 和 Skill 的分工。
 [GitHub 协作配置](docs/github-collaboration.md)说明本仓库的角色、控制标签、监听和复用方法。
 [GitHub App 配置](docs/github-app-setup.md)说明各角色的 App 权限、私钥和使用方法。
