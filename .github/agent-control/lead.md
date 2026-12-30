@@ -17,7 +17,7 @@
 - track: handoff
 - refs: @github-skills.md#verify-release
 
-核对待办中已放行的 PR，`N` 是它的编号。维护者同意后合并。
+核对待办中已放行的 PR，`N` 是它的编号。
 
 - 合并并收尾：`python3 .github/agent-control/act.py lead merge N --body-file FILE`
 - 还需修改：`python3 .github/agent-control/act.py lead return N --body-file FILE`
