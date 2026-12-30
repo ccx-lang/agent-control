@@ -1,6 +1,7 @@
 """Run the virtual target and the three workflows without a live service or agent."""
 
 import argparse
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
@@ -36,11 +37,19 @@ class Demo:
 
     def collect(self, expected=()):
         notices = self.call("wait", "--timeout", "0", statuses=(0, 3))
-        sections = sorted(ref.split("#", 1)[1] for notice in notices for ref in notice["references"])
-        if sections != sorted(expected):
-            raise RuntimeError(f"{self.scenario}: expected {list(expected)}, received {sections}")
+        sections = []
         for notice in notices:
-            print(f"  {notice['step']}  {' '.join(notice['references'])}")
+            filename, title = notice["step"].removeprefix("@").split("#", 1)
+            if filename != f"{self.scenario}.workflow.md":
+                raise RuntimeError(f"{self.scenario}: unexpected workflow reference {notice['step']}")
+            lines = (HERE / filename).read_text(encoding="utf-8").splitlines()
+            start = lines.index(f"## {title}") + 1
+            step_lines = takewhile(lambda line: not line.startswith("## "), lines[start:])
+            references = [line.removeprefix("- 技能: ") for line in step_lines if line.startswith("- 技能: ")]
+            sections.extend(ref.split("#", 1)[1] for ref in references)
+            print(f"  {notice['step']}  {' '.join(references)}")
+        if sorted(sections) != sorted(expected):
+            raise RuntimeError(f"{self.scenario}: expected {list(expected)}, received {sections}")
 
     def act(self, record, action, data, actor="agent"):
         return self.target.act(self.scenario, record, action, data, actor)

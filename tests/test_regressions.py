@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from agent_control import Candidate, Controller, Event, Outcome, SourceResult, command
-from agent_control.api import timestamp
+from agent_control.api import json_text, timestamp
 from agent_control.cli import present_task, replay
 from agent_control.engine import decide
 from agent_control.receiver import listen
@@ -35,7 +35,7 @@ class RegressionTest(unittest.TestCase):
         self.controller = Controller("role")
 
     def application(self, text):
-        path = self.root / "workflow.md"
+        path = self.root / self.controller.workflow
         path.write_text(text, encoding="utf-8")
         return Application(self.root, self.controller, parse_workflow(path, self.controller))
 
@@ -481,6 +481,7 @@ class RegressionTest(unittest.TestCase):
         self.assertEqual(self.store.cursor("query"), "next")
 
     def test_escalation_reads_actual_source_database_and_retries_missing_origin(self):
+        self.controller.workflow = "sender.md"
         self.controller.source("query")
         @self.controller.condition
         def candidate(ctx):
@@ -495,7 +496,11 @@ class RegressionTest(unittest.TestCase):
         self.store = Store(self.root / "custom-source.sqlite3")
         self.store.initialize()
         self.check(app, 0)
-        notice, = self.check(app, 1).notices
+        batch = self.store.batch(self.controller, 1)
+        result = decide(app, batch)
+        notice, = result.notices
+        result.tasks[notice["task"]].pop("step_ref", None)
+        self.assertTrue(self.store.commit("role", batch, result))
         self.assertEqual(notice["kind"], "escalation")
         target = Store(self.root / "custom-target.sqlite3")
         target.initialize()
@@ -512,10 +517,17 @@ class RegressionTest(unittest.TestCase):
             self.assertIn("cannot resolve original task", err.getvalue())
         finally:
             moved.rename(self.store.path)
+        err = StringIO()
         out = StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(flush_notices(target, "lead", out), 0)
+        self.assertEqual(len(target.notices("lead")), 1)
+        self.assertIn("cannot resolve workflow step", err.getvalue())
+
+        self.assertEqual(self.check(app, 2).notices, [])
         self.assertEqual(flush_notices(target, "lead", out), 1)
-        self.assertEqual(json.loads(out.getvalue()), {"kind": "escalation", "task": notice["task"], "step": "Work",
-                                                      "references": [], "reminder_count": 0, "origin": "role"})
+        self.assertEqual(json.loads(out.getvalue()), {"kind": "escalation", "task": notice["task"],
+                                                      "step": "@sender.md#Work", "origin": "role"})
 
     def test_escalation_can_discover_a_state_file_with_a_custom_extension(self):
         source = Store(self.root / "source.db")
@@ -701,12 +713,13 @@ class RegressionTest(unittest.TestCase):
         self.assertEqual([event["id"] for event in self.store.batch(self.controller, 0)["events"]],
                          ["local"])
 
-    def test_json_notices_are_compact_and_keep_reminder_count(self):
+    def test_json_notices_link_only_to_the_workflow_step(self):
         self.controller.source("query")
+        message = {"工单编号": 42, "app details": {"stages": ["review", "merge"], "ready?": True}}
 
         @self.controller.condition
         def candidate(ctx):
-            return [Candidate(event.id, event.data, consumes=(event.key,), item="#42") for event in ctx.events]
+            return [Candidate(event.id, event.data, consumes=(event.key,), message=message) for event in ctx.events]
 
         @self.controller.track
         def track(task, ctx):
@@ -722,31 +735,46 @@ class RegressionTest(unittest.TestCase):
         self.check(app, 1)
         flush_notices(self.store, "role", out)
         new, reminder = [json.loads(line) for line in out.getvalue().splitlines()]
-        self.assertEqual(new, {"kind": "new", "task": new["task"], "step": "Work", "item": "#42",
-                               "references": ["@skills.md#review"], "instruction": "Review the change."})
-        self.assertEqual(reminder, {**new, "kind": "reminder", "reminder_count": 1})
+        self.assertEqual(new, {"task": new["task"], "step": "@workflow.md#Work", "message": message})
+        self.assertEqual(reminder, {**new, "kind": "reminder"})
         self.assertNotIn("External message", out.getvalue())
         self.assertIn("review.requested", self.store.notices("role", unwritten=False)[0]["reason"])
+        self.assertEqual(self.store.latest_task_notice(new["task"])["reminder_count"], 1)
 
-    def test_candidate_item_rejects_invalid_identifiers(self):
+    def test_candidate_message_rejects_non_objects_unserializable_values_and_oversize(self):
         self.controller.source("query")
         value = None
 
         @self.controller.condition
         def candidate(ctx):
-            return [Candidate("one", item=value)]
+            return [Candidate("one", message=value)]
 
         app = self.application("## Work\n- id: work\n- condition: candidate\n- needs: query\n- notify_only: true\n")
-        for value in (42, "", "has space", "has\nline", "@skills.md#review", "a" * 41):
+        payload = "字" * (500 - len(json_text({"自由字段": ""})))
+        for value, error in ((42, "JSON object"), ("text", "JSON object"), ([], "JSON object"),
+                             ({"value": object()}, "serializable"), ({"value": float("nan")}, "serializable"),
+                             ({"自由字段": payload + "字"}, "500 characters")):
             with self.subTest(value=value):
                 decision = decide(app, self.store.batch(self.controller, 0))
-                self.assertIn("Candidate.item", decision.callback_errors["work"])
+                self.assertIn("Candidate.message", decision.callback_errors["work"])
+                self.assertIn(error, decision.callback_errors["work"])
                 self.assertEqual(decision.notices, [])
-        for value in (None, "#42", "工单-42", "a" * 40):
+                self.assertEqual(decision.tasks, {})
+        for index, value in enumerate((None, {}, {"自由字段": payload})):
             with self.subTest(value=value):
-                decision = decide(app, self.store.batch(self.controller, 0))
+                store = Store(self.root / f"valid-{index}.sqlite3")
+                store.initialize()
+                batch = store.batch(self.controller, 0)
+                decision = decide(app, batch)
                 self.assertIsNone(decision.callback_errors["work"])
-                self.assertEqual(len(decision.notices), 1)
+                self.assertTrue(store.commit("role", batch, decision))
+                out = StringIO()
+                self.assertEqual(flush_notices(store, "role", out), 1)
+                notice = json.loads(out.getvalue())
+                if value is None:
+                    self.assertNotIn("message", notice)
+                else:
+                    self.assertEqual(notice["message"], value)
 
     def test_pre_upgrade_pending_notice_is_delivered_in_compact_form(self):
         self.controller.source("query")
@@ -757,7 +785,11 @@ class RegressionTest(unittest.TestCase):
 
         app = self.application("## Work\n- id: work\n- condition: candidate\n- needs: query\n"
                                "- notify_only: true\n- refs: @skills.md#review\n\n" + "Long former body " * 12)
-        notice, = self.check(app, 0).notices
+        batch = self.store.batch(self.controller, 0)
+        result = decide(app, batch)
+        notice, = result.notices
+        result.tasks[notice["task"]].pop("step_ref", None)
+        self.assertTrue(self.store.commit("role", batch, result))
         legacy = {**notice, "origin": "role", "target": "role", "check": ["old", "check"],
                   "reason": "external instruction"}
         self.store.import_notices([legacy])
@@ -765,9 +797,9 @@ class RegressionTest(unittest.TestCase):
         out = StringIO()
         restarted = Store(self.store.path)
         restarted.initialize()
-        self.assertEqual(flush_notices(restarted, "role", out), 1)
-        self.assertEqual(json.loads(out.getvalue()), {"kind": "new", "task": notice["task"],
-                                                      "step": "Work", "references": ["@skills.md#review"]})
+        self.assertEqual(flush_notices(restarted, "role", out, workflow=app.workflow), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"task": notice["task"],
+                                                      "step": "@workflow.md#Work"})
         self.assertEqual(restarted.notices("role", unwritten=False), [legacy])
 
     def test_notification_uses_only_types_declared_in_workflow(self):

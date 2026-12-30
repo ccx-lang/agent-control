@@ -5,10 +5,12 @@ FILES = {
     "control.py": """import json
 import sys
 
-from agent_control import Candidate, Controller, Outcome
+from agent_control import Controller
 
-controller = Controller("reviewer")
-controller.source("documents")
+controller = Controller("reviewer", event_table="events.json")
+# For a queried source you own, import complete_when_absent and opt in only if
+# its snapshot lists every pending item. Otherwise provide your own status function.
+# controller.source("documents", collect, status=complete_when_absent)
 
 
 @controller.on_alert
@@ -17,27 +19,15 @@ def report(alert):
     print(json.dumps(alert, ensure_ascii=False), file=sys.stderr)
 
 
-@controller.condition
-def requested(ctx):
-    for event in ctx.events:
-        if event.type == "document.review_requested":
-            yield Candidate(event.id, event.data, consumes=(event.key,))
-        elif event.type != "document.reviewed":
-            ctx.consume(event.key)
-
-
-@controller.track
-def reviewed(task, ctx):
-    matches = tuple(event.key for event in ctx.events
-                    if event.type == "document.reviewed" and event.data.get("request") == task["key"])
-    if matches:
-        return Outcome("done", consumes=matches)
-    return Outcome()
+""",
+    "events.json": """{
+  "documents": {
+    "document.review_requested": {"step": "@workflow.md#Review document", "done": "document.reviewed"}
+  }
+}
 """,
     "workflow.md": """## Review document
 - 编号: review-document
-- 条件: requested
-- 完成: reviewed
 - 依赖: documents
 - 技能: @skills.md#review
 
@@ -48,18 +38,18 @@ Review the document.
 ## review
 
 Read the requested document and record any blocking problems with references to the relevant passages.
-Record a `document.reviewed` event with the original request identifier.
+Send a `document.reviewed` event with the original `data.key`.
 """,
     "rule.md": """# Controller session
 
 Start the controller from this project with your session's Monitor. In Codex use
 `codex-monitor --watch --name 'Document reviews' -- agent-control control.py`.
 
-When a JSON notification arrives, use its `task` value as `ID` in
-`agent-control control.py task ID`. Reuse your listener's `--state` if you set one.
-Use the task's `data` field as project input.
-For an `@file#section` reference, apply the section already in context. If it is missing or
-known to have changed, use your file tools to read the specified section before continuing.
+When a JSON notification arrives, follow its `step` reference to the workflow heading.
+Read that step's `技能` (`refs`) setting to find the Skill. Reuse the current workflow step
+and Skill if they are in context. Read either section again when it is missing or has changed.
+Use the notice's `task` value as `ID` in `agent-control control.py task ID` to read the
+task's `data`. Reuse your listener's `--state` if you set one.
 """,
 }
 

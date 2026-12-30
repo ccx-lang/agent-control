@@ -13,7 +13,6 @@ from .api import Event, json_text, timestamp
 from .engine import TERMINAL, decide, make_notice
 from .receiver import listen
 from .store import Store, source_record
-from .workflow import NOTICE_INSTRUCTION_LIMIT
 
 
 def origin_store(store, notice):
@@ -53,22 +52,22 @@ def import_escalations(store, role, previous_errors=None):
     return errors
 
 
-def public_notice(notice, task):
-    public = {key: notice[key] for key in ("kind", "task", "step", "references")}
-    if item := task.get("item"):
-        public["item"] = item
-    instruction = notice.get("instruction", "")
-    if instruction and len(instruction) <= NOTICE_INSTRUCTION_LIMIT:
-        public["instruction"] = instruction
-    if notice["kind"] in {"reminder", "escalation"}:
-        public["reminder_count"] = notice.get("reminder_count", task["reminders"])
-    if notice["kind"] == "escalation" and "origin" in notice:
-        public["origin"] = notice["origin"]
+def public_notice(notice, task, step_ref, role):
+    public = {"task": notice["task"], "step": step_ref}
+    if notice["kind"] != "new":
+        public["kind"] = notice["kind"]
+    if event := task.get("event"):
+        public["event"] = event
+    if "message" in task:
+        public["message"] = task["message"]
+    if notice["kind"] == "escalation":
+        public["origin"] = role
     return public
 
 
-def flush_notices(store, role, out, unavailable_steps=()):
+def flush_notices(store, role, out, unavailable_steps=(), *, workflow=None):
     count = 0
+    step_refs = {step.id: step.reference for step in workflow.steps} if workflow else {}
     for notice in store.notices(role):
         try:
             task = task_for(store, role, notice["task"])
@@ -88,7 +87,15 @@ def flush_notices(store, role, out, unavailable_steps=()):
             continue
         if task["blocked"] or task["state"] in {"waiting", "hold"}:
             continue
-        print(json_text(public_notice(notice, task)), file=out, flush=True)
+        origin = notice["origin"]
+        step_ref = task.get("step_ref")
+        if origin == role:
+            step_ref = step_refs.get(task["step"], step_ref)
+        if not step_ref:
+            print(f"cannot resolve workflow step for task {notice['task']}; keeping notice pending; "
+                  f"check the workflow and restart the {origin} listener", file=sys.stderr)
+            continue
+        print(json_text(public_notice(notice, task, step_ref, origin)), file=out, flush=True)
         store.written(notice["id"])
         count += 1
     return count
@@ -280,7 +287,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
         delivery.advance(now)
         if checking:
             peer_errors = import_escalations(store, role, peer_errors)
-            if flush_notices(store, role, out, unavailable_steps) and once:
+            if flush_notices(store, role, out, unavailable_steps, workflow=application.workflow) and once:
                 break
         if once and timeout is not None and tick - started >= timeout:
             if not initial and (timeout != 0 or not futures):

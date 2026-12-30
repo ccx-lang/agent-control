@@ -16,7 +16,7 @@ from .receiver import MAX_EVENT_BYTES, receive
 from .runner import probe, public_notice, run, task_for
 from .starter import start_project
 from .store import EventBacklogFull, Store, state_path
-from .workflow import NOTICE_INSTRUCTION_LIMIT, load_application
+from .workflow import load_application
 
 
 def emit_json(value):
@@ -29,7 +29,8 @@ def present_task(task, ident):
     if task["state"] in {"done", "cancelled"}:
         return {key: task[key] for key in ("id", "state", "blocked", "detail") if key in task}
     return {key: task[key] for key in
-            ("id", "key", "state", "step", "title", "item", "blocked", "detail", "instruction", "references", "data")
+            ("id", "key", "state", "step", "title", "step_ref", "message", "event", "blocked", "detail", "instruction",
+             "references", "data")
             if key in task}
 
 
@@ -215,15 +216,13 @@ def main(argv=None):
         elif args.mode == "check":
             if application.controller.alert_handler is None:
                 print("agent-control: no on_alert handler registered; alerts go to stderr and explain", file=sys.stderr)
-            for step in application.workflow.steps:
-                if len(step.instruction) > NOTICE_INSTRUCTION_LIMIT:
-                    path = application.root / application.controller.workflow
-                    print(f"{path}: {step.id}: workflow body exceeds {NOTICE_INSTRUCTION_LIMIT} characters; "
-                          "put instructions in the referenced section", file=sys.stderr)
             if args.probe:
                 with redirect_stdout(sys.stderr):
                     result = probe(application, store.batch(application.controller, timestamp()))
-                notices = [public_notice(notice, result.tasks[notice["task"]]) for notice in result.notices]
+                notices = []
+                for notice in result.notices:
+                    task = result.tasks[notice["task"]]
+                    notices.append(public_notice(notice, task, task["step_ref"], role))
                 emit_json({"reasons": result.reasons, "notices": notices})
             else:
                 emit_json({"role": role, "steps": [step.id for step in application.workflow.steps]})

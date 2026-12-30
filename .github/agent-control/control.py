@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from agent_control import Candidate, Controller, Outcome, SourceResult
+from agent_control import Controller, Outcome, SourceResult
 from github_app import APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, awaiting_stop, environment, login
 from webhook import read_signal, signal_path
 
@@ -23,20 +23,13 @@ SIGNAL_DEBOUNCE = 0.5
 SIGNAL_FILE = signal_path(REPO)
 last_query_started = None
 last_signal = None
-ROUTES = {
-    "lead": {"status:review", "status:approved", "status:blocked"},
-    "implementer": {"status:ready", "status:in-progress", "status:changes"},
-    "reviewer": {"status:review"},
-}
-if ROLE not in ROUTES:
+if ROLE not in APPS:
     raise ValueError("run lead.py, implementer.py, or reviewer.py instead of control.py")
-if ROUTES.keys() - APPS.keys():
-    raise ValueError("apps.json must name a GitHub App for lead, implementer, and reviewer")
 
 LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(
     (Path(__file__).resolve().parent.parent / "labels.json").read_text(encoding="utf-8")
 )}
-controller = Controller(ROLE, workflow=f"{ROLE}.md")
+controller = Controller(ROLE, workflow=f"{ROLE}.md", event_table="events.json")
 
 
 def github(path):
@@ -49,14 +42,6 @@ def github(path):
 
 def author(entry):
     return (entry.get("user") or {}).get("login")
-
-
-def handles(raw, status):
-    if status not in ROUTES[ROLE]:
-        return False
-    if status == "status:changes":
-        return author(raw) == login("implementer")
-    return ROLE != "reviewer" or author(raw) != login("reviewer")
 
 
 def event_order(event):
@@ -91,9 +76,11 @@ def item_state(raw, kind):
             "title": raw["title"], "url": raw["html_url"]}
     if kind == "pull":
         item.update(head=raw["head"]["sha"], base=raw["base"]["ref"], draft=raw["draft"])
-    if statuses and (not status or kind not in LABELS.get(status, ())):
+    if statuses and (not status or (status in LABELS and kind not in LABELS[status])):
         item["problem"] = "GitHub item has incompatible or multiple status labels"
-    elif handles(raw, status):
+    elif status and (status != "status:changes" or author(raw) == login("implementer")):
+        if status == "status:review" and ROLE == "reviewer" and author(raw) == login("reviewer"):
+            return item
         timeline = github(f"repos/{REPO}/issues/{item['number']}/timeline?per_page=100")
         event = latest_label(timeline, status)
         if event is None or event["event"] != "labeled":
@@ -109,7 +96,8 @@ def item_state(raw, kind):
         # Closing an item ends its task; reopening it with the same label starts another.
         reopened = [entry for entry in timeline if entry.get("event") == "reopened"]
         event = max([event, *reopened], key=event_order)
-        item["key"] = json.dumps([REPO, kind, item["number"], event["id"], item.get("head")], separators=(",", ":"))
+        key = json.dumps([REPO, kind, item["number"], event["id"], item.get("head")], separators=(",", ":"))
+        item["key"] = key
     return item
 
 
@@ -136,6 +124,52 @@ def withdrawn_items():
             yield item
 
 
+def observation(item):
+    kind = item["kind"]
+    row = {"data": item, "message": {kind: f"#{item['number']}"}}
+    if "key" in item:
+        row["key"] = item["key"]
+        if item.get("withdrawn"):
+            row["event"] = "item.withdrawn"
+        elif review := item.get("review"):
+            row["event"] = "pull.reviewed"
+            row["key"] = f"{item['key']}:{review['id']}"
+        else:
+            row["event"] = f"{kind}.{item['status'].removeprefix('status:')}"
+    return row
+
+
+def task_status(task, snapshot):
+    previous = task["data"]
+    observed = snapshot.get(str(previous["number"]))
+    event = task.get("event") or observation(previous).get("event")
+    if observed is None:
+        if event == "item.withdrawn":
+            return Outcome("done", "GitHub withdrawal no longer needs acknowledgment")
+        return Outcome("cancelled", "GitHub item closed")
+    current = observed["data"]
+    if "problem" in current:
+        return Outcome("unknown", current["problem"])
+    if event == "item.withdrawn":
+        if observed.get("key") != task["key"]:
+            return Outcome("cancelled", "GitHub withdrawal was superseded")
+    elif current.get("withdrawn"):
+        return Outcome("cancelled", "GitHub item withdrawn")
+    elif current["status"] == "status:blocked" and previous["status"] != "status:blocked":
+        return Outcome("hold", "GitHub item is blocked")
+    elif current.get("key") == previous["key"]:
+        if event == "pull.reviewed":
+            if (current.get("review") or {}).get("id") != previous["review"]["id"]:
+                return Outcome("cancelled", "GitHub review was withdrawn or superseded")
+        elif previous["status"] == "status:review" and current.get("review"):
+            return Outcome("done", "GitHub review verdict was recorded")
+    elif current["status"] is None or current.get("head") != previous.get("head"):
+        return Outcome("cancelled", "GitHub label or revision was withdrawn")
+    else:
+        return Outcome("done", "GitHub workflow moved to a different handoff")
+    return Outcome()
+
+
 def collect(cursor, now):
     global last_query_started, last_signal
 
@@ -155,72 +189,11 @@ def collect(cursor, now):
     pulls = github(f"repos/{REPO}/pulls?state=open&per_page=100")
     items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
              + [(raw, "pull") for raw in pulls])
-    snapshot = {str(raw["number"]): item_state(raw, kind) for raw, kind in items}
+    snapshot = {str(raw["number"]): observation(item_state(raw, kind)) for raw, kind in items}
     if ROLE == "implementer":
-        snapshot.update((str(item["number"]), item) for item in withdrawn_items())
+        snapshot.update((str(item["number"]), observation(item)) for item in withdrawn_items())
     return SourceResult(snapshot=snapshot)
 
 
 # The worker waits for the next query so the runner can accept a completed snapshot immediately.
-controller.source(SOURCE, collect, every=0.1, fresh_for=180)
-
-
-def work_for(*statuses):
-    def condition(ctx):
-        for item in ctx.snapshots[SOURCE].values():
-            if item["status"] in statuses and "key" in item and not (item.get("review") or item.get("withdrawn")):
-                yield Candidate(item["key"], item, item=f"#{item['number']}")
-
-    # Use the same stable name in the workflow and on registration.
-    condition.__name__ = statuses[0].removeprefix("status:").replace("-", "_")
-    return controller.condition(condition)
-
-
-work_for("status:ready", "status:in-progress")
-work_for("status:changes")
-work_for("status:review")
-work_for("status:approved")
-work_for("status:blocked")
-
-
-@controller.condition
-def receive_review(ctx):
-    for item in ctx.snapshots[SOURCE].values():
-        if review := item.get("review"):
-            yield Candidate(f"{item['key']}:{review['id']}", item, item=f"#{item['number']}")
-
-
-@controller.condition
-def withdrawn(ctx):
-    for item in ctx.snapshots[SOURCE].values():
-        if item.get("withdrawn") and "key" in item:
-            yield Candidate(item["key"], item, item=f"#{item['number']}")
-
-
-@controller.track
-def handoff(task, ctx):
-    previous = task["data"]
-    current = ctx.snapshots[SOURCE].get(str(previous["number"]))
-    if current is None:
-        if task["step"] == "stop-work":
-            return Outcome("done", "GitHub withdrawal no longer needs acknowledgment")
-        return Outcome("cancelled", "GitHub item closed")
-    if "problem" in current:
-        return Outcome("unknown", current["problem"])
-    if task["step"] == "stop-work":
-        if current.get("key") != previous["key"]:
-            return Outcome("cancelled", "GitHub withdrawal was superseded")
-        return Outcome()
-    if current.get("withdrawn"):
-        return Outcome("cancelled", "GitHub item withdrawn")
-    if current["status"] == "status:blocked" and previous["status"] != "status:blocked":
-        return Outcome("hold", "GitHub item is blocked")
-    if current.get("key") == previous["key"]:
-        if task["step"] == "review-pr" and current["review"]:
-            return Outcome("done", "GitHub review verdict was recorded")
-        if task["step"] == "receive-review" and (current["review"] or {}).get("id") != previous["review"]["id"]:
-            return Outcome("cancelled", "GitHub review was withdrawn or superseded")
-        return Outcome()
-    if current["status"] is None or current.get("head") != previous.get("head"):
-        return Outcome("cancelled", "GitHub label or revision was withdrawn")
-    return Outcome("done", "GitHub workflow moved to a different handoff")
+controller.source(SOURCE, collect, every=0.1, fresh_for=180, status=task_status)

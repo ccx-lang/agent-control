@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+from shutil import copytree
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 from agent_control import SourceResult
 from agent_control.cli import replay
-from agent_control.engine import decide
+from agent_control.engine import decide, make_notice, task_id
 from agent_control.runner import flush_notices
 from agent_control.store import Store
 from agent_control.workflow import Application, parse_workflow
@@ -139,20 +140,28 @@ class GitHubConfigurationTest(unittest.TestCase):
             work[number] = task
         return work
 
-    def test_every_role_step_delivers_a_compact_notice_with_an_item_number(self):
+    def test_every_role_step_delivers_a_workflow_reference_and_application_message(self):
         scenarios = {
-            "lead": [("status:review", {"review": {"id": 1}}), ("status:approved", {}), ("status:blocked", {})],
-            "implementer": [("status:ready", {}), ("status:changes", {}), ("status:in-progress", {"withdrawn": True})],
-            "reviewer": [("status:review", {})],
+            "lead": [("pull", "pull.reviewed"), ("pull", "pull.approved"), ("issue", "issue.blocked")],
+            "implementer": [("issue", "issue.ready"), ("pull", "pull.changes"), ("issue", "item.withdrawn")],
+            "reviewer": [("pull", "pull.review")],
         }
         for role, rows in scenarios.items():
             with self.subTest(role=role):
                 app, _ = self.load(role=role)
                 store = Store(self.store.path.with_name(role + ".sqlite3"))
                 store.initialize()
-                snapshot = {str(number): {"number": number, "key": str(number), "status": status,
-                                          "title": OUTSIDE_TITLE, "review": None, **fields}
-                            for number, (status, fields) in enumerate(rows, 1)}
+                snapshot = {}
+                for number, (kind, event) in enumerate(rows, 1):
+                    key = str(number)
+                    status = event.split(".", 1)[1]
+                    data = {"key": key, "kind": kind, "number": number, "title": OUTSIDE_TITLE,
+                            "status": f"status:{status}"}
+                    if event == "pull.reviewed":
+                        data.update(status="status:review", review={"id": 1})
+                    if event == "item.withdrawn":
+                        data.update(status="status:in-progress", withdrawn=True)
+                    snapshot[key] = {"key": key, "event": event, "message": {kind: f"#{number}"}, "data": data}
                 store.collect("github", SourceResult(snapshot=snapshot), 0)
                 batch = store.batch(app.controller, 0)
                 decision = decide(app, batch)
@@ -162,15 +171,16 @@ class GitHubConfigurationTest(unittest.TestCase):
                 flush_notices(store, role, output)
                 lines = output.getvalue().splitlines()
                 notices = [json.loads(line) for line in lines]
-                self.assertCountEqual([notice["step"] for notice in notices], [step.title for step in app.workflow.steps])
+                self.assertCountEqual([notice["step"] for notice in notices],
+                                      [f"@{role}.md#{step.title}" for step in app.workflow.steps])
                 for line, notice in zip(lines, notices):
                     with self.subTest(step=notice["step"]):
                         task = decision.tasks[notice["task"]]
-                        self.assertLessEqual(len(line), 250)
-                        self.assertEqual(notice["item"], f"#{task['data']['number']}")
-                        self.assertTrue(notice["references"])
+                        self.assertLessEqual(len(line), 200)
+                        self.assertEqual(set(notice), {"event", "task", "message", "step"})
+                        self.assertEqual(notice["message"], {task["data"]["kind"]: f"#{task['data']['number']}"})
                         self.assertNotIn(OUTSIDE_TITLE, line)
-                        self.assertNotIn("act.py", line)
+                        self.assertNotIn("@github-skills.md", line)
 
     def test_label_manifest_uses_the_six_ccx_control_states(self):
         manifest = json.loads((GITHUB / "labels.json").read_text(encoding="utf-8"))
@@ -198,6 +208,50 @@ class GitHubConfigurationTest(unittest.TestCase):
                         file, section = reference[1:].split("#", 1)
                         content = (CONFIG / file).read_text(encoding="utf-8")
                         self.assertRegex(content, rf"(?mi)^#+\s+{re.escape(section)}\s*$")
+
+    def test_new_status_needs_only_an_event_table_entry_and_workflow_step(self):
+        github_dir = self.store.path.parent / "github"
+        copytree(GITHUB, github_dir)
+        config = github_dir / "agent-control"
+        table = config / "events.json"
+        entries = json.loads(table.read_text(encoding="utf-8"))
+        entries["github"]["issue.triage"] = "@implementer.md#分流"
+        table.write_text(json.dumps(entries), encoding="utf-8")
+        with (config / "implementer.md").open("a", encoding="utf-8") as file:
+            file.write("\n## 分流\n- id: triage\n- needs: github\n- refs: @github-skills.md#implement-issue\n")
+        with patch(__name__ + ".CONFIG", config):
+            app, collect = self.load(role="implementer")
+        github = GitHubFixture(issues=[issue(1, "status:triage")],
+                               histories={1: [label_event(1, "status:triage")]})
+        task = self.new_work(self.check(app, collect, github))[1]
+        self.assertEqual(task["step"], "triage")
+        self.assertEqual(task["event"], "issue.triage")
+
+    def test_legacy_task_and_unsent_notice_use_the_current_mapping_once(self):
+        app, collect = self.load(role="implementer")
+        github = GitHubFixture(issues=[issue(1, "status:ready")], histories={1: [label_event(1, "status:ready")]})
+        with patch.dict(collect.__globals__, {"github": github, "QUERY_INTERVAL": 0}):
+            self.store.collect("github", collect(None, 0), 0)
+        batch = self.store.batch(app.controller, 0)
+        legacy = decide(app, batch)
+        task, = legacy.tasks.values()
+        for field in ("step_ref", "event", "route_source", "route_item", "message"):
+            task.pop(field)
+        ident = task_id("implementer", task["step"], task["key"])
+        task["id"] = ident
+        legacy.tasks = {ident: task}
+        legacy.notices = [make_notice(task, "new")]
+        self.assertTrue(self.store.commit("implementer", batch, legacy))
+
+        reopened = Store(self.store.path)
+        self.store = reopened
+        decision = self.check(app, collect, github, now=1)
+        self.assertEqual(decision.notices, [])
+        self.assertEqual(list(decision.tasks), [ident])
+        output = StringIO()
+        self.assertEqual(flush_notices(reopened, "implementer", output, workflow=app.workflow), 1)
+        self.assertEqual(json.loads(output.getvalue()), {"event": "issue.ready", "message": {"issue": "#1"},
+                                                        "step": "@implementer.md#实现 Issue", "task": ident})
 
     def test_lead_gets_approvals_and_blockers_without_dispatching_mislabeled_items(self):
         app, collect = self.load()

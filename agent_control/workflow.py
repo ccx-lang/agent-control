@@ -1,6 +1,8 @@
 """Parse the small Markdown workflow format; application logic lives in Python."""
 
 from dataclasses import dataclass
+from difflib import get_close_matches
+import json
 from pathlib import Path
 import os
 import re
@@ -25,14 +27,19 @@ REMINDER = re.compile(
 )
 
 
-NOTICE_INSTRUCTION_LIMIT = 100
+@dataclass(frozen=True)
+class EventRoute:
+    source: str
+    event: str
+    done: Optional[str]
+    entry: str
 
 
 @dataclass(frozen=True)
 class Step:
     id: str
     title: str
-    condition: str
+    condition: Optional[str]
     track: Optional[str]
     needs: tuple
     on: tuple
@@ -43,6 +50,8 @@ class Step:
     report_to: Optional[str]
     notify_only: bool
     instruction: str
+    reference: str
+    routes: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -63,18 +72,23 @@ def split_values(value):
     return tuple(item.strip() for item in re.split("[,，]", value) if item.strip())
 
 
-def read_step(title, settings, body, controller, groups):
+def read_step(title, settings, body, controller, groups, filename, routes):
     if "id" not in settings:
         raise ValueError("explicit step id (编号) is required")
     condition = settings.get("condition")
-    if condition not in controller.conditions:
-        raise ValueError(f"unknown condition: {condition!r}")
+    if routes and (condition or "track" in settings):
+        raise ValueError(f"{routes[0].entry}: mapped step also has a condition or tracking callback")
+    if not routes:
+        if condition is None and controller.event_table is not None:
+            raise ValueError("step requires an event table entry or condition")
+        if condition not in controller.conditions:
+            raise ValueError(f"unknown condition: {condition!r}{suggest(condition, controller.conditions)}")
     mode = settings.get("notify_only", "false")
     if mode not in {"false", "true", "否", "是"}:
         raise ValueError("notify_only must be true or false")
     notify_only = mode in {"true", "是"}
     track = settings.get("track")
-    if not notify_only and track not in controller.tracking:
+    if not routes and not notify_only and track not in controller.tracking:
         raise ValueError(f"unknown tracking callback: {track!r}")
     if notify_only and (track or "reminder" in settings or "report_to" in settings):
         raise ValueError("notify_only steps use only the first notification")
@@ -86,6 +100,9 @@ def read_step(title, settings, body, controller, groups):
     unknown = set(needs) - controller.sources.keys()
     if unknown:
         raise ValueError(f"unknown sources: {', '.join(sorted(unknown))}")
+    for route in routes:
+        if route.source not in needs:
+            raise ValueError(f"{route.entry}: add {route.source!r} to the step's dependencies")
     refs = split_values(settings.get("refs", ""))
     if any(not REFERENCE.fullmatch(ref) for ref in refs):
         raise ValueError("references must use @file#section")
@@ -108,13 +125,12 @@ def read_step(title, settings, body, controller, groups):
         raise ValueError("report_to requires a reminder interval")
     return Step(settings["id"], title, condition, track, needs,
                 split_values(settings.get("on", "")), refs, group, interval, attempts,
-                report_to, notify_only, "\n".join(body).strip())
+                report_to, notify_only, "\n".join(body).strip(), f"@{filename}#{title}", tuple(routes))
 
 
-def parse_workflow(path, controller):
-    lines = path.read_text(encoding="utf-8").splitlines()
-    groups = {}
+def workflow_sections(lines):
     sections = []
+    preamble = []
     fenced = False
     for number, line in enumerate(lines, 1):
         if line.lstrip().startswith("```"):
@@ -123,13 +139,85 @@ def parse_workflow(path, controller):
             sections.append((number, line[3:].strip(), []))
         elif sections:
             sections[-1][2].append(line)
-        elif not fenced and (match := CAPACITY.fullmatch(line) or LEGACY_CAPACITY.fullmatch(line)):
+        elif not fenced:
+            preamble.append((number, line))
+    return sections, preamble
+
+
+def suggest(value, choices):
+    matches = get_close_matches(value, choices, n=3) if isinstance(value, str) else []
+    return f"; did you mean {', '.join(matches)}?" if matches else ""
+
+
+def read_event_table(table_path, workflow_path, sections, controller):
+    try:
+        table = json.loads(table_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{table_path}:{error.lineno}:{error.colno}: invalid JSON: {error.msg}") from error
+    if not isinstance(table, dict):
+        raise ValueError(f"{table_path}: expected an object keyed by source")
+    headings = {workflow_path.name: [title for _, title, _ in sections]}
+    routes = {}
+    for source, entries in table.items():
+        if not isinstance(entries, dict):
+            raise ValueError(f"{table_path}: {source}: expected an object keyed by event")
+        for event, value in entries.items():
+            entry = f"{table_path}: {source}.{event}"
+            if not event.strip():
+                raise ValueError(f"{entry}: expected a nonempty event name")
+            done = None
+            if isinstance(value, dict):
+                done = value.get("done")
+                if set(value) != {"step", "done"} or not isinstance(done, str) or not done.strip() or done == event:
+                    raise ValueError(f"{entry}: expected a step and a distinct, nonempty done event")
+                value = value["step"]
+            if not isinstance(value, str) or not REFERENCE.fullmatch(value):
+                raise ValueError(f"{entry}: expected @workflow-file#step-title")
+            filename, title = value[1:].split("#", 1)
+            if filename not in headings:
+                peer = workflow_path.parent / filename
+                if peer.name != filename or not peer.is_file():
+                    choices = [file.name for file in workflow_path.parent.glob("*.md")]
+                    raise ValueError(f"{entry}: unknown workflow file {filename!r}{suggest(filename, choices)}")
+                peer_sections, _ = workflow_sections(peer.read_text(encoding="utf-8").splitlines())
+                headings[filename] = [heading for _, heading, _ in peer_sections]
+            if title not in headings[filename]:
+                raise ValueError(f"{entry}: unknown step {title!r}{suggest(title, headings[filename])}")
+            if headings[filename].count(title) != 1:
+                raise ValueError(f"{entry}: step title {title!r} is ambiguous in {filename}")
+            if filename != workflow_path.name:
+                continue
+            if source not in controller.sources:
+                if done is None:
+                    raise ValueError(f"{entry}: source {source!r} is not registered{suggest(source, controller.sources)}")
+                try:
+                    controller.source(source)
+                except ValueError as error:
+                    raise ValueError(f"{entry}: {error}") from error
+            queried = controller.sources[source].collect is not None
+            if queried != (done is None):
+                expected = "a step reference" if queried else "a step and a done event"
+                raise ValueError(f"{entry}: source {source!r} requires {expected}")
+            if queried and controller.sources[source].status is None:
+                raise ValueError(f"{entry}: query source {source!r} requires a status callback")
+            routes.setdefault(title, []).append(EventRoute(source, event, done, entry))
+    return routes
+
+
+def parse_workflow(path, controller):
+    sections, preamble = workflow_sections(path.read_text(encoding="utf-8").splitlines())
+    groups = {}
+    for number, line in preamble:
+        if match := CAPACITY.fullmatch(line) or LEGACY_CAPACITY.fullmatch(line):
             group = name(match[1])
             if group in groups or int(match[2]) < 1:
                 raise ValueError(f"{path}:{number}: invalid capacity for {group}")
             groups[group] = int(match[2])
     if not sections:
         raise ValueError(f"{path}: expected at least one level-two workflow heading")
+    routes = {}
+    if controller.event_table is not None:
+        routes = read_event_table(path.parent / controller.event_table, path, sections, controller)
     steps = []
     for number, title, lines in sections:
         settings = {}
@@ -154,7 +242,7 @@ def parse_workflow(path, controller):
                     raise ValueError(f"empty setting: {setting[1]}")
                 settings[key] = setting[2].strip()
                 index += 1
-            step = read_step(title, settings, lines[index:], controller, groups)
+            step = read_step(title, settings, lines[index:], controller, groups, path.name, routes.get(title, ()))
             if any(previous.id == step.id for previous in steps):
                 raise ValueError(f"duplicate step id: {step.id}")
         except ValueError as error:
