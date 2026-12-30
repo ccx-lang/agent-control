@@ -151,6 +151,21 @@ class QueryWakeupTest(unittest.TestCase):
         self.collect(None, 0)
         self.assertEqual(self.starts, [0, 60])
 
+    def test_query_starts_when_waiting_overshoots_the_deadline(self):
+        advance = self.clock.sleep
+
+        def oversleep(seconds):
+            self.assertGreater(seconds, 0)
+            advance(seconds + 0.01)
+
+        self.clock.sleep = oversleep
+        self.collect(None, 0)
+        self.collect(None, 0)
+        self.assertEqual(len(self.starts), 2)
+        self.assertEqual(self.starts[0], 0)
+        self.assertGreater(self.starts[1], 60)
+        self.assertLess(self.starts[1], 60.02)
+
     def test_signal_wakes_waiting_query_and_debounces_a_burst(self):
         self.collect(None, 0)
 

@@ -212,14 +212,14 @@ class ConformanceTest(unittest.TestCase):
         application = self.load_role("implementer")
         suite = json.loads((GITHUB / "implementer.conformance.json").read_text(encoding="utf-8"))
         del suite["cases"][0]["moments"][0]["expect"]["notices"]
-        suite["cases"].pop()
+        suite["cases"] = [case for case in suite["cases"] if case["name"] != "pull.changes"]
         with TemporaryDirectory() as directory:
             path = Path(directory) / "incomplete.json"
             path.write_text(json.dumps(suite), encoding="utf-8")
             reports = run_suite(application, path)
         self.assertTrue(any(report["status"] == "failed" and report["field"] == "moments[1].expect.notices"
                             for report in reports), reports)
-        self.assertIn({"requirement": "lifecycle", "target": ["github", "item.withdrawn"], "status": "missing",
+        self.assertIn({"requirement": "lifecycle", "target": ["github", "pull.changes"], "status": "missing",
                        "detail": "补充能验证此要求的用例：派发并结束映射事件"}, reports)
 
     def test_failed_read_must_not_be_reported_as_an_empty_snapshot(self):

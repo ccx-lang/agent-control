@@ -140,6 +140,34 @@ class GitHubConfigurationTest(unittest.TestCase):
             work[number] = task
         return work
 
+    def test_read_api_combines_every_page_and_reports_failed_queries(self):
+        _, collect = self.load()
+        github = collect.__globals__["github"]
+        path = f"repos/{DEFAULT_REPO}/pulls?per_page=100"
+        command = ["gh", "api", "--method", "GET", "--paginate", "--slurp", path]
+        pages = [[{"number": 1}, {"number": 2}], [], {"number": 3}]
+        read_success = subprocess.CompletedProcess(command, 0, json.dumps(pages), "")
+        read_failure = subprocess.CompletedProcess(command, 1, "[]", "\n  temporarily unavailable\n")
+        app_environment = {"GH_TOKEN": "test-token"}
+        with patch.dict(github.__globals__, {"environment": lambda role: app_environment}), \
+                patch("subprocess.run", side_effect=(read_success, read_failure)) as run:
+            self.assertEqual(github(path), [{"number": 1}, {"number": 2}, {"number": 3}])
+            with self.assertRaisesRegex(RuntimeError, r"GitHub GET .*: temporarily unavailable$"):
+                github(path)
+        for invocation in run.call_args_list:
+            self.assertEqual(invocation.args[0], command)
+            self.assertEqual(invocation.kwargs["env"], app_environment)
+            self.assertTrue(invocation.kwargs["capture_output"])
+            self.assertTrue(invocation.kwargs["text"])
+
+    def test_legacy_withdrawal_completes_after_acknowledgment(self):
+        app, _ = self.load(role="implementer")
+        status = app.controller.sources["github"].status
+        previous = {"kind": "pull", "number": 42, "key": "withdrawal-42", "withdrawn": True}
+        result = status({"key": previous["key"], "data": previous}, {})
+        self.assertEqual((result.state, result.detail),
+                         ("done", "GitHub withdrawal no longer needs acknowledgment"))
+
     def test_every_role_step_delivers_a_workflow_reference_and_application_message(self):
         scenarios = {
             "lead": [("pull", "pull.reviewed"), ("pull", "pull.approved"), ("issue", "issue.blocked")],
