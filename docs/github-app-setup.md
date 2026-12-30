@@ -24,7 +24,7 @@
 3. 点 **Create GitHub App**。在打开的设置页记下 **Client ID**，以及页面地址末尾的 App 名称（slug）。
 4. 在左侧选 **Credentials → Key pairs**，点 **New key**。浏览器会下载一个 `.pem` 文件，这就是私钥，按[保存私钥](#保存私钥)处理。
 5. 在左侧选 **Install App**，点组织旁的 **Install**，选 **Only select repositories**，选中目标仓库，再点 **Install**。
-6. 把 Client ID 和 slug 填入 [apps.json](../.github/agent-control/apps.json) 中对应的角色。它们不是秘密，可以提交。
+6. 把 Client ID 和 slug 填入 [apps.json](../.github/agent-control/apps.json) 中对应的角色。它们可以提交。脚本从当前检出的 Git `origin` 取得目标仓库。[选择目标仓库](github-collaboration.md#选择目标仓库)
 
 三个 App 都完成后，[检查配置](#检查配置)。GitHub 的说明见[注册 App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)、[安装自己的 App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)和[管理私钥](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)。
 
@@ -87,16 +87,16 @@ chmod 600 ~/.config/ccx-agent/*.pem
 
 ## 检查配置
 
-在仓库目录中运行，把 `OWNER/REPO` 换成目标仓库：
+从目标仓库的检出中运行。命令使用本地 Git `origin` 和 `apps.json` 的角色身份。
 
 ```sh
 for role in lead implementer reviewer; do
-  AGENT_CONTROL_REPO=OWNER/REPO python3 .github/agent-control/github_app.py "$role" \
+  python3 .github/agent-control/github_app.py "$role" \
     gh api installation/repositories --jq '.repositories[].full_name'
 done
 ```
 
-每个角色各输出一行 `OWNER/REPO` 就表示私钥、Client ID 和安装都正确。出错时按[排错表](#直接使用-app-身份)处理。这个检查不涉及各项权限，缺少权限时，相应操作会返回 403。
+每个角色各输出一行与 Git `origin` 对应的 `OWNER/REPO`，表示私钥、Client ID 和安装都正确。出错时按[排错表](#直接使用-app-身份)处理。这个检查不涉及各项权限，缺少权限时，相应操作会返回 403。
 
 ## 在会话中使用角色
 
@@ -112,7 +112,7 @@ done
 
 ```sh
 app=.github/agent-control/github_app.py
-python3 $app lead gh api graphql -f query='{viewer{login}}'   # 应显示 ccx-agent-lead[bot]
+python3 $app lead gh api graphql -f query='{viewer{login}}'   # 应显示配置中的主管 App 登录名
 python3 $app implementer git push origin feat/topic
 ```
 
@@ -120,6 +120,7 @@ python3 $app implementer git push origin feat/topic
 
 | 现象 | 处理 |
 | --- | --- |
+| `Git origin` 地址错误或 `AGENT_CONTROL_REPO disagrees` | 核对当前检出的 `origin`，去掉冲突的旧环境设置，按[选择目标仓库](github-collaboration.md#选择目标仓库)处理 |
 | `expected one ... found 0` 或 `found 2` | 核对私钥的目录、文件名和数量 |
 | 返回 401 | Client ID 与私钥不对应，或本机时间不准 |
 | 返回 404 | App 没有安装到目标仓库，按[增加仓库](#给已有的-app-增加仓库)处理 |
@@ -136,7 +137,7 @@ python3 $app implementer git push origin feat/topic
    (umask 077; set -C; mkdir -p "$key_dir" && openssl rand -hex 32 > "$key_dir/webhook.secret")
    ```
 
-2. 在两个终端分别启动接收器与 HTTPS 隧道。把 `YOUR-DOMAIN` 换成实际隧道域名。复用其他仓库时，接收器和角色监听设置相同的 `AGENT_CONTROL_REPO=OWNER/REPO`。
+2. 在两个终端分别启动接收器与 HTTPS 隧道。把 `YOUR-DOMAIN` 换成实际隧道域名。从同一项目的检出启动接收器和角色监听。
 
    ```sh
    python3 -B .github/agent-control/webhook.py

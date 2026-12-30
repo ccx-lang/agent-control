@@ -29,6 +29,24 @@ def ignore(directory, entries):
     return SKIP_FILES(directory, entries) | {name for name in entries if Path(directory, name).is_symlink()}
 
 
+def copy_origin(workspace, project, env):
+    if not (workspace / ".git").exists():
+        return
+    fetch = subprocess.run(["git", "remote", "get-url", "--all", "origin"], cwd=workspace,
+                           env=env, capture_output=True, text=True, timeout=5)
+    if fetch.returncode:
+        return
+    push = subprocess.run(["git", "remote", "get-url", "--push", "--all", "origin"], cwd=workspace,
+                          env=env, capture_output=True, text=True, timeout=5, check=True)
+    subprocess.run(["git", "init", "-q", "--template="], cwd=project, env=env, timeout=5, check=True)
+    for field, urls in (("url", fetch.stdout), ("pushurl", push.stdout)):
+        for url in urls.splitlines():
+            result = subprocess.run(["git", "config", "--local", "--add", f"remote.origin.{field}", url],
+                                    cwd=project, env=env, capture_output=True, timeout=5)
+            if result.returncode:
+                raise ValueError("could not copy Git origin to the temporary checkout")
+
+
 def report_counts(lines):
     counts = Counter()
     for line in lines.splitlines():
@@ -70,6 +88,9 @@ def main(argv=None):
             directory = Path(temporary)
             project = directory / "project"
             shutil.copytree(workspace, project, ignore=ignore)
+            env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            copy_origin(workspace, project, env)
             relative_module = module.relative_to(workspace)
             if not (project / relative_module).exists():
                 parser.error("--module was excluded from the temporary copy")
@@ -83,8 +104,6 @@ def main(argv=None):
                 encoding="utf-8",
             )
             session = directory / "session.sqlite"
-            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-
             def run(*arguments, stdout=sys.stderr):
                 return subprocess.run([uv, "tool", "run", "--from", COSMIC_RAY, *arguments],
                                       cwd=project, env=env, stdout=stdout, text=True, check=True)
@@ -100,7 +119,7 @@ def main(argv=None):
                 run("cr-report", "--surviving-only", "--show-diff", str(session), stdout=sys.stdout)
                 print(f"Detected by tests: {counts['killed']} | Timed out: {counts['timeout']} | "
                       f"Survived: {counts['survived']} | Other or incomplete: {counts['other']}")
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"mutation check: {error}", file=sys.stderr)
         return 2
     return 0

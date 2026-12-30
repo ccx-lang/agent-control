@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 from agent_control import Controller, Outcome, SourceResult
@@ -25,6 +26,7 @@ last_query_started = None
 last_signal = None
 if ROLE not in APPS:
     raise ValueError("run lead.py, implementer.py, or reviewer.py instead of control.py")
+print(f"GitHub repository: {REPO} ({ROLE})", file=sys.stderr, flush=True)
 
 LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(
     (Path(__file__).resolve().parent.parent / "labels.json").read_text(encoding="utf-8")
@@ -53,13 +55,13 @@ def latest_label(events, name):
                 and event["label"]["name"] == name), key=event_order, default=None)
 
 
-def verdict(timeline, round_start, head):
+def verdict(timeline, round_start, head, reviewer):
     """The reviewer App's verdict on `head` since the review label was applied."""
     result = None
     # Timeline order distinguishes a review from a new round in the same second.
     start = next(index for index, entry in enumerate(timeline) if entry is round_start)
     for entry in timeline[start + 1:]:
-        if entry.get("event") != "reviewed" or entry.get("commit_id") != head or author(entry) != login("reviewer"):
+        if entry.get("event") != "reviewed" or entry.get("commit_id") != head or author(entry) != reviewer:
             continue
         state = (entry.get("state") or "").upper()
         if state in {"APPROVED", "CHANGES_REQUESTED"}:
@@ -69,17 +71,17 @@ def verdict(timeline, round_start, head):
     return result
 
 
-def item_state(raw, kind, query):
+def item_state(raw, kind, query, repository, account):
     statuses = sorted(label["name"] for label in raw["labels"] if label["name"].startswith("status:"))
     status = statuses[0] if len(statuses) == 1 else None
-    item = {"repo": REPO, "number": raw["number"], "kind": kind, "status": status,
+    item = {"repo": repository, "number": raw["number"], "kind": kind, "status": status,
             "title": raw["title"], "url": raw["html_url"]}
     if kind == "pull":
         item.update(head=raw["head"]["sha"], base=raw["base"]["ref"], draft=raw["draft"])
     if statuses and (not status or (status in LABELS and kind not in LABELS[status])):
         item["problem"] = "GitHub item has incompatible or multiple status labels"
-    elif status and (status != "status:changes" or author(raw) == login("implementer")):
-        if status == "status:review" and ROLE == "reviewer" and author(raw) == login("reviewer"):
+    elif status and (status != "status:changes" or author(raw) == account("implementer")):
+        if status == "status:review" and ROLE == "reviewer" and author(raw) == account("reviewer"):
             return item
         timeline = query(f"issues/{item['number']}/timeline?per_page=100")
         event = latest_label(timeline, status)
@@ -87,7 +89,7 @@ def item_state(raw, kind, query):
             item["problem"] = "GitHub has not returned the current label application"
             return item
         if status == "status:review":
-            item["review"] = verdict(timeline, event, item["head"])
+            item["review"] = verdict(timeline, event, item["head"], account("reviewer"))
         if status == "status:in-progress":
             # Claiming a ready Issue continues the same task.
             ready = [entry for entry in timeline if entry.get("event") == "labeled"
@@ -96,15 +98,15 @@ def item_state(raw, kind, query):
         # Closing an item ends its task; reopening it with the same label starts another.
         reopened = [entry for entry in timeline if entry.get("event") == "reopened"]
         event = max([event, *reopened], key=event_order)
-        key = json.dumps([REPO, kind, item["number"], event["id"], item.get("head")], separators=(",", ":"))
+        key = json.dumps([repository, kind, item["number"], event["id"], item.get("head")], separators=(",", ":"))
         item["key"] = key
     return item
 
 
-def withdrawn_items(query):
+def withdrawn_items(query, repository, implementer):
     for status in (ISSUE_WORK_LABEL, PULL_WORK_LABEL):
         for raw in query(f"issues?state=closed&labels={status}&per_page=100"):
-            if not awaiting_stop(raw):
+            if not awaiting_stop(raw, implementer=implementer):
                 continue
             number = raw["number"]
             kind = "pull" if "pull_request" in raw else "issue"
@@ -115,10 +117,10 @@ def withdrawn_items(query):
             timeline = query(f"issues/{number}/timeline?per_page=100")
             lifecycle = max((entry for entry in timeline if entry.get("event") in {"closed", "reopened"}),
                             key=event_order, default=None)
-            item = {"repo": REPO, "number": number, "kind": kind, "status": status, "withdrawn": True,
+            item = {"repo": repository, "number": number, "kind": kind, "status": status, "withdrawn": True,
                     "title": raw["title"], "url": raw["html_url"]}
             if lifecycle is not None and lifecycle["event"] == "closed":
-                item["key"] = json.dumps([REPO, kind, number, "withdrawn", lifecycle["id"]], separators=(",", ":"))
+                item["key"] = json.dumps([repository, kind, number, "withdrawn", lifecycle["id"]], separators=(",", ":"))
             else:
                 item["problem"] = "GitHub has not returned the current closure"
             yield item
@@ -170,14 +172,15 @@ def task_status(task, snapshot):
     return Outcome()
 
 
-def observe(query):
+def observe(query, repository, account):
     issues = query("issues?state=open&per_page=100")
     pulls = query("pulls?state=open&per_page=100")
     items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
              + [(raw, "pull") for raw in pulls])
-    snapshot = {str(raw["number"]): observation(item_state(raw, kind, query)) for raw, kind in items}
+    snapshot = {str(raw["number"]): observation(item_state(raw, kind, query, repository, account)) for raw, kind in items}
     if ROLE == "implementer":
-        snapshot.update((str(item["number"]), observation(item)) for item in withdrawn_items(query))
+        snapshot.update((str(item["number"]), observation(item))
+                        for item in withdrawn_items(query, repository, account("implementer")))
     return SourceResult(snapshot=snapshot)
 
 
@@ -188,7 +191,7 @@ def fixture(responses, cursor, now):
             raise OSError(response["error"])
         return response
 
-    return observe(query)
+    return observe(query, "fixture:repository", lambda role: f"fixture-{role}[bot]")
 
 
 def collect(cursor, now):
@@ -206,7 +209,7 @@ def collect(cursor, now):
     # A delivery during the query must remain visible to the next worker.
     last_signal = read_signal(SIGNAL_FILE)
     last_query_started = time.monotonic()
-    return observe(lambda path: github(f"repos/{REPO}/{path}"))
+    return observe(lambda path: github(f"repos/{REPO}/{path}"), REPO, login)
 
 
 # The worker waits for the next query so the runner can accept a completed snapshot immediately.

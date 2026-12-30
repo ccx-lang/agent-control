@@ -3,7 +3,7 @@
     python3 .github/agent-control/github_app.py ROLE COMMAND [ARG ...]
 
 runs COMMAND, for example `gh` or `git`, with a one-hour installation token of the role's App that
-covers only AGENT_CONTROL_REPO. The token reaches the command through its environment and is never
+covers only the repository selected by the checkout's Git origin. The token reaches the command through its environment and is never
 printed or saved. Private keys stay outside the repository, in AGENT_CONTROL_KEYS
 (default: ~/.config/ccx-agent), as one SLUG.*.pem file per App.
 """
@@ -21,30 +21,92 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
-REPO = os.environ.get("AGENT_CONTROL_REPO", "ccx-lang/agent-control")
-if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", REPO) or REPO.endswith(("/.", "/..")):
-    raise ValueError("AGENT_CONTROL_REPO must name a GitHub OWNER/REPO")
-APPS = json.loads(Path(__file__).with_name("apps.json").read_text(encoding="utf-8"))
+CONFIG = Path(__file__).resolve().with_name("apps.json")
+ROLES = ("lead", "implementer", "reviewer")
+REPOSITORY = r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+"
+GITHUB_ORIGIN = re.compile(rf"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)({REPOSITORY})/?")
 RENEW_BEFORE = 600
 ISSUE_WORK_LABEL = "status:in-progress"
 PULL_WORK_LABEL = "status:changes"
 tokens = {}
 
 
+def load_apps():
+    try:
+        apps = json.loads(CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"read {CONFIG}: {error}; configure the role Apps in apps.json") from error
+    if not isinstance(apps, dict) or set(apps) != set(ROLES):
+        raise ValueError(f"{CONFIG}: fill in lead, implementer and reviewer")
+    for role, app in apps.items():
+        if not isinstance(app, dict) or not isinstance(app.get("client_id"), str) or not app["client_id"].strip():
+            raise ValueError(f"{CONFIG}: set {role}.client_id to the App's Client ID")
+        if not isinstance(app.get("slug"), str) or not re.fullmatch(r"[a-zA-Z0-9-]+", app["slug"]):
+            raise ValueError(f"{CONFIG}: set {role}.slug to the App's GitHub slug")
+    slugs = {app["slug"].casefold() for app in apps.values()}
+    clients = {app["client_id"] for app in apps.values()}
+    if len(slugs) != len(ROLES) or len(clients) != len(ROLES):
+        raise ValueError(f"{CONFIG}: give each role a different GitHub App")
+    return apps
+
+
+def checkout_repository(directory):
+    """Read the local Git origin without contacting its remote."""
+    repositories = set()
+    for options in ((), ("--push",)):
+        direction = "push" if options else "fetch"
+        try:
+            result = subprocess.run(["git", "-C", str(directory), "remote", "get-url", *options, "--all", "origin"],
+                                    capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"})
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"cannot check Git origin for {directory}; check that Git and the checkout are available") from error
+        if result.returncode or not result.stdout.strip():
+            raise ValueError(f"no Git origin {direction} URL for {directory}; clone the target GitHub repository "
+                             "or set origin to its HTTPS or SSH URL")
+        for url in result.stdout.splitlines():
+            match = GITHUB_ORIGIN.fullmatch(url)
+            repo = match[1].removesuffix(".git").casefold() if match else ""
+            if not re.fullmatch(REPOSITORY, repo) or repo.endswith(("/.", "/..")):
+                raise ValueError(f"Git origin {direction} for {directory} must name a GitHub OWNER/REPO over HTTPS or SSH")
+            repositories.add(repo)
+        if len(repositories) != 1:
+            raise ValueError(f"Git origin {direction} for {directory} names different repositories: "
+                             f"{', '.join(sorted(repositories))}; set all origin URLs to the same GitHub repository")
+    return repositories.pop()
+
+
+try:
+    REPO = checkout_repository(CONFIG.parent)
+    selected = os.environ.get("AGENT_CONTROL_REPO")
+    if selected is not None and selected.casefold() != REPO:
+        raise ValueError(f"AGENT_CONTROL_REPO disagrees with Git origin {REPO}; unset it and run in the intended checkout")
+    APPS = load_apps()
+except ValueError as error:
+    if __name__ == "__main__":
+        sys.exit(f"github_app: {error}")
+    raise
+
+
+def verify_checkout(directory):
+    actual = checkout_repository(directory)
+    if actual != REPO:
+        raise ValueError(f"Git origin for {directory} is {actual}; run from the checkout for {REPO}")
+
+
 def login(role):
     return f"{APPS[role]['slug']}[bot]"
 
 
-def withdrawal_label(item):
+def withdrawal_label(item, *, implementer=None):
     if "pull_request" not in item:
         return ISSUE_WORK_LABEL
-    if (item.get("user") or {}).get("login") == login("implementer"):
+    if (item.get("user") or {}).get("login") == (implementer or login("implementer")):
         return PULL_WORK_LABEL
     return None
 
 
-def awaiting_stop(item):
-    label = withdrawal_label(item)
+def awaiting_stop(item, *, implementer=None):
+    label = withdrawal_label(item, implementer=implementer)
     statuses = [entry["name"] for entry in item["labels"] if entry["name"].startswith("status:")]
     if item.get("state") != "closed" or label is None or statuses != [label]:
         return False
@@ -126,8 +188,10 @@ def main(arguments):
         sys.exit(f"usage: github_app.py {{{','.join(APPS)}}} COMMAND [ARG ...]")
     role, *command = arguments
     try:
+        verify_checkout(Path.cwd())
+        print(f"GitHub repository: {REPO} ({role})", file=sys.stderr, flush=True)
         os.execvpe(command[0], command, environment(role))
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         sys.exit(f"github_app: {error}")
 
 

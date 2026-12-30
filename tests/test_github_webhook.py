@@ -130,8 +130,9 @@ class QueryWakeupTest(unittest.TestCase):
         self.starts = []
         self.on_query = lambda: None
 
-        with patch.dict(os.environ, {"AGENT_CONTROL_ROLE": "implementer", "AGENT_CONTROL_REPO": REPO}), \
+        with patch.dict(os.environ, {"AGENT_CONTROL_ROLE": "implementer"}), \
                 patch.object(sys, "path", [str(APP), *sys.path]), patch.dict(sys.modules):
+            os.environ.pop("AGENT_CONTROL_REPO", None)
             sys.modules.pop("github_app", None)
             config = runpy.run_path(str(APP / "control.py"))
         self.collect = config["collect"]

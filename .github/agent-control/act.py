@@ -14,7 +14,12 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-from github_app import REPO, awaiting_stop, environment, login, withdrawal_label
+try:
+    from github_app import REPO, awaiting_stop, environment, login, verify_checkout, withdrawal_label
+except ValueError as error:
+    if __name__ == "__main__":
+        sys.exit(f"act: {error}")
+    raise
 
 
 CLOSES = re.compile(r"^Closes #(\d+)$", re.M)
@@ -372,6 +377,8 @@ def parse(arguments):
 def main(arguments=None):
     args = parse(arguments)
     try:
+        verify_checkout(Path.cwd())
+        print(f"GitHub repository: {REPO} ({args.role})", file=sys.stderr, flush=True)
         number, status = ACTIONS[args.action][1](args)
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
