@@ -112,7 +112,7 @@ def deadlines(application, tasks):
 
 def report_errors(decision, previous_errors):
     current = {step: reason for step, reason in decision.reasons.items()
-               if reason.startswith("callback failed:")}
+               if reason.startswith(("callback failed:", "skipped invalid events:"))}
     for step, reason in current.items():
         if previous_errors.get(step) != reason:
             print(f"{step}: {reason}", file=sys.stderr, flush=True)

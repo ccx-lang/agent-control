@@ -96,18 +96,18 @@ def candidate_order(task):
     return order is None, order or 0, task["key"]
 
 
-def validated_message(value):
+def validated_message(value, field="Candidate.message"):
     if value is None:
         return None
     if not isinstance(value, dict):
-        raise ValueError("Candidate.message must be a JSON object or None")
+        raise ValueError(f"{field} must be a JSON object or None")
     try:
         encoded = json_text(value)
         encoded.encode("utf-8")
     except (TypeError, ValueError, RecursionError) as error:
-        raise ValueError(f"Candidate.message must be JSON serializable: {error}") from error
+        raise ValueError(f"{field} must be JSON serializable: {error}") from error
     if len(encoded) > 500:
-        raise ValueError("Candidate.message must serialize to at most 500 characters")
+        raise ValueError(f"{field} must serialize to at most 500 characters")
     return json.loads(encoded)
 
 
@@ -181,23 +181,31 @@ def query_routes(source, routes, rows):
 
 def push_routes(source, routes, events, tasks):
     proposals, completions, consumed = {}, {}, set()
+    invalid = []
     done_types = set(routes.values()) | {task["route_done"] for task in tasks if "route_done" in task}
     for event in events:
         if event.type not in routes and event.type not in done_types:
             consumed.add(event.key)
             continue
-        key = event.data.get("key")
-        if not isinstance(key, str) or not key:
-            raise ValueError(f"{source}/{event.id}: {event.type} requires a nonempty data.key")
+        try:
+            key = event.data.get("key")
+            if not isinstance(key, str) or not key:
+                raise ValueError("requires a nonempty data.key")
+            message = validated_message(event.data.get("message"), "data.message")
+        except ValueError as error:
+            event_location = f"{source}/{event.id}"
+            invalid.append(f"{event_location!r} ({event.type}): {error}")
+            consumed.add(event.key)
+            continue
         if event.type in routes:
             data = {field: value for field, value in event.data.items() if field not in {"key", "message"}}
-            candidate = Candidate(key, deepcopy(data), (event.key,), message=validated_message(event.data.get("message")))
-            proposals.setdefault(key, (candidate, {"route_source": source, "event": event.type,
-                                                   "route_done": routes[event.type]}))
+            candidate = Candidate(key, deepcopy(data), (event.key,), message=message)
+            done = proposals[key][1]["route_done"] if key in proposals else routes[event.type]
+            proposals[key] = candidate, {"route_source": source, "event": event.type, "route_done": done}
             consumed.add(event.key)
         if event.type in done_types:
             completions.setdefault((event.type, key), []).append(event.key)
-    return proposals.values(), completions, consumed
+    return proposals.values(), completions, consumed, invalid
 
 
 def evaluate_routes(step, controller, sources, events, tasks, now):
@@ -207,6 +215,7 @@ def evaluate_routes(step, controller, sources, events, tasks, now):
     known = {(task.get("route_source"), task["key"]): task for task in tasks}
     candidates, outcomes, consumed = {}, {}, set()
     callback_error = None
+    invalid = []
     for source, routes in by_source.items():
         existing = [task for task in tasks if task.get("route_source", source if len(by_source) == 1 else None) == source]
         visible = [event for event in events if event.source == source]
@@ -214,8 +223,9 @@ def evaluate_routes(step, controller, sources, events, tasks, now):
         status = controller.sources[source].status
         query_tasks = {}
         if status is None:
-            proposals, completions, handled = push_routes(source, routes, visible, existing)
+            proposals, completions, handled, rejected = push_routes(source, routes, visible, existing)
             consumed.update(handled)
+            invalid.extend(rejected)
         else:
             snapshot = deepcopy(sources[source].get("snapshot"))
             proposals = query_routes(source, routes, snapshot)
@@ -253,7 +263,7 @@ def evaluate_routes(step, controller, sources, events, tasks, now):
                 outcomes[ident] = Outcome("unknown", detail)
                 if callback_error is None:
                     callback_error = detail
-    return candidates, outcomes, sorted(consumed), callback_error
+    return candidates, outcomes, sorted(consumed), callback_error, invalid
 
 
 def pause_clock(task, now):
@@ -333,9 +343,10 @@ def decide(application, batch):
         visible = [event for event in events
                    if event.source in step.needs and (step.id, *event.key) not in already]
         callback_error = None
+        invalid = []
         try:
             if step.routes:
-                candidates, outcomes, consumed, callback_error = evaluate_routes(
+                candidates, outcomes, consumed, callback_error, invalid = evaluate_routes(
                     step, controller, sources, visible, by_step[step.id], now,
                 )
                 decision.read_sources[step.id] = tuple(sorted({event.source for event in visible}))
@@ -355,8 +366,16 @@ def decide(application, batch):
         decision.callback_errors[step.id] = callback_error
         evaluated[step.id] = candidates
         decision.consumed.extend((step.id, *key) for key in consumed)
-        decision.reasons[step.id] = (f"callback failed: {callback_error}" if callback_error else
-                                    f"{len(candidates)} eligible candidate(s)")
+        ignored = [tasks[ident] for ident in candidates if ident in tasks and tasks[ident]["state"] in TERMINAL]
+        reason = f"{len(candidates) - len(ignored)} eligible candidate(s)"
+        if ignored:
+            keys = ", ".join(f"{task['key']!r} ({task['state']})" for task in ignored)
+            reason += f"; skipped terminal task keys: {keys}; use a new key for new work"
+        if callback_error:
+            reason = f"callback failed: {callback_error}; {reason}"
+        if invalid:
+            reason = f"skipped invalid events: {'; '.join(invalid)}; send corrected events with new ids; {reason}"
+        decision.reasons[step.id] = reason
         for task in records:
             if outcome := outcomes.get(task["id"]):
                 apply_outcome(task, outcome, now)

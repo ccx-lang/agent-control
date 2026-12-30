@@ -97,12 +97,13 @@ def read_step(title, settings, body, controller, groups, filename, routes):
         example = next(iter(controller.sources), "<source>")
         raise ValueError(f"missing step dependencies; register the required sources and add '- 依赖: {example}' "
                          "(or '- needs: ...')")
+    for route in routes:
+        if route.source not in needs:
+            raise ValueError(f"{route.entry}: source {route.source!r} is not in the step's dependencies "
+                             f"({', '.join(needs)}); correct the source name or update the dependencies")
     unknown = set(needs) - controller.sources.keys()
     if unknown:
         raise ValueError(f"unknown sources: {', '.join(sorted(unknown))}")
-    for route in routes:
-        if route.source not in needs:
-            raise ValueError(f"{route.entry}: add {route.source!r} to the step's dependencies")
     refs = split_values(settings.get("refs", ""))
     if any(not REFERENCE.fullmatch(ref) for ref in refs):
         raise ValueError("references must use @file#section")
@@ -149,11 +150,28 @@ def suggest(value, choices):
     return f"; did you mean {', '.join(matches)}?" if matches else ""
 
 
+class ObjectPairs(list):
+    """Distinguish a JSON object with its original keys from a JSON array."""
+
+
+def unique_table_keys(value, path, parent=()):
+    if not isinstance(value, ObjectPairs):
+        return value
+    result = {}
+    for key, item in value:
+        entry = (*parent, key)
+        if key in result:
+            raise ValueError(f"{path}: {'.'.join(entry)}: duplicate key {key!r}; keep one entry")
+        result[key] = unique_table_keys(item, path, entry)
+    return result
+
+
 def read_event_table(table_path, workflow_path, sections, controller):
     try:
-        table = json.loads(table_path.read_text(encoding="utf-8"))
+        pairs = json.loads(table_path.read_text(encoding="utf-8"), object_pairs_hook=ObjectPairs)
     except json.JSONDecodeError as error:
         raise ValueError(f"{table_path}:{error.lineno}:{error.colno}: invalid JSON: {error.msg}") from error
+    table = unique_table_keys(pairs, table_path)
     if not isinstance(table, dict):
         raise ValueError(f"{table_path}: expected an object keyed by source")
     headings = {workflow_path.name: [title for _, title, _ in sections]}

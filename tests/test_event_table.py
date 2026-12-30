@@ -112,6 +112,77 @@ class EventTableTest(unittest.TestCase):
         second, = changed.notices
         self.assertEqual(changed.tasks[second["task"]]["step"], "other")
 
+    def test_invalid_push_events_do_not_block_later_starts_or_completions(self):
+        app = self.application({"feed": {"work.ready": {"step": "@workflow.md#Work", "done": "work.done"}}},
+                               "## Work\n- id: work\n- needs: feed\n")
+        self.store.receive(Event("feed", "earlier", "work.ready", {"key": "earlier"}))
+        earlier, = self.check(app, 0).notices
+        for ident, kind, data in (
+            ("missing-key", "work.ready", {}),
+            ("long-message", "work.ready", {"key": "bad", "message": {"note": "x" * 501}}),
+            ("wrong-done", "work.done", {"key": "later", "message": []}),
+            ("start-later", "work.ready", {"key": "later"}),
+            ("finish-earlier", "work.done", {"key": "earlier"}),
+        ):
+            self.store.receive(Event("feed", ident, kind, data))
+
+        decision = self.check(app, 1)
+        started, = decision.notices
+        self.assertEqual(decision.tasks[started["task"]]["key"], "later")
+        self.assertEqual(decision.tasks[earlier["task"]]["state"], "done")
+        self.assertEqual(decision.tasks[started["task"]]["state"], "active")
+        reasons = self.store.history(latest=True)[0][1]["reasons"]["work"]
+        self.assertIn("feed/missing-key", reasons)
+        self.assertIn("data.key", reasons)
+        self.assertIn("feed/long-message", reasons)
+        self.assertIn("500 characters", reasons)
+        self.assertIn("feed/wrong-done", reasons)
+        self.assertIn("JSON object", reasons)
+        self.assertEqual(self.store.batch(app.controller, 2)["events"], [])
+        self.store.receive(Event("feed", "finish-later", "work.done", {"key": "later"}))
+        self.assertEqual(self.check(app, 2).tasks[started["task"]]["state"], "done")
+        self.assertEqual(replay(app, self.store.history())["differences"], [])
+
+    def test_latest_start_data_wins_regardless_of_check_boundaries(self):
+        app = self.application({"feed": {"work.ready": {"step": "@workflow.md#Work", "done": "work.done"}}},
+                               "## Work\n- id: work\n- needs: feed\n")
+        for split in (False, True):
+            with self.subTest(split=split):
+                self.store = Store(self.root / f"split-{split}.sqlite3")
+                self.store.initialize()
+                self.store.receive(Event("feed", "first", "work.ready", {"key": "same", "data": "first"}))
+                initial = self.check(app, 0).notices if split else []
+                self.store.receive(Event("feed", "second", "work.ready",
+                                         {"key": "same", "data": "second", "message": {"current": "second"}}))
+                decision = self.check(app, 1)
+                self.assertEqual(len(initial) + len(decision.notices), 1)
+                task, = decision.tasks.values()
+                self.assertEqual(task["data"], {"data": "second"})
+                self.assertEqual(task["message"], {"current": "second"})
+                self.store.receive(Event("feed", "done", "work.done", {"key": "same"}))
+                self.assertEqual(self.check(app, 2).tasks[task["id"]]["state"], "done")
+                self.store.receive(Event("feed", "again", "work.ready", {"key": "same"}))
+                repeated = self.check(app, 3)
+                self.assertEqual(repeated.notices, [])
+                self.assertIn("0 eligible", repeated.reasons["work"])
+                self.assertIn("'same'", repeated.reasons["work"])
+                self.assertIn("done", repeated.reasons["work"])
+
+    def test_repeated_table_keys_are_reported_with_their_entry(self):
+        self.workflow.write_text("## Work\n- id: work\n- needs: feed\n", encoding="utf-8")
+        start = '{"step":"@workflow.md#Work","done":"work.done"}'
+        for contents, reason in (
+            (f'{{"feed":{{"work.ready":{start}}},"feed":{{"work.ready":{start}}}}}',
+             r"events\.json: feed: duplicate.*feed"),
+            (f'{{"feed":{{"work.ready":{start},"work.ready":{start}}}}}',
+             r"events\.json: feed\.work\.ready: duplicate.*work\.ready"),
+        ):
+            with self.subTest(reason=reason):
+                self.table.write_text(contents, encoding="utf-8")
+                controller = Controller("role", event_table=self.table.name)
+                with self.assertRaisesRegex(ValueError, reason):
+                    parse_workflow(self.workflow, controller)
+
     def test_invalid_table_reports_the_file_entry_and_similar_name(self):
         step = "## Work\n- id: work\n- needs: feed\n"
         entries = {"feed": {"work.ready": "@workflow.md#Wrok"}}
@@ -127,6 +198,8 @@ class EventTableTest(unittest.TestCase):
             self.application(entries, step, queried=True)
         with self.assertRaisesRegex(ValueError, r"workflow\.md:1:.*entry or condition"):
             self.application({}, step, queried=True)
+        with self.assertRaisesRegex(ValueError, r"events\.json: feeb\.work\.ready:.*feeb.*feed"):
+            self.application({"feeb": {"work.ready": {"step": "@workflow.md#Work", "done": "work.done"}}}, step)
 
     def test_invalid_json_and_callback_overlap_fail_at_load(self):
         self.workflow.write_text("## Work\n- id: work\n- needs: feed\n- condition: request\n", encoding="utf-8")

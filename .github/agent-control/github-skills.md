@@ -154,8 +154,8 @@ gh api --paginate "repos/$repo/pulls/$n/comments?per_page=100" \
 
 ### 判断要点
 
-- 审核通过、检查通过、线程已解决且改动在 Issue 范围内时，可以合并。
-- 需要 [维护者授权](#create-issue) 的改动先核对 Issue 或会话里的明确同意。
+- 审核和检查通过、线程已解决、改动在 Issue 范围内且已取得适用授权时，直接合并，无需再等确认。
+- 改动需要 [维护者授权](#create-issue)，且 Issue 或会话中还没有维护者的明确同意时，先问再合并。
 - 合并中途出错时可重试同一命令，脚本会跳过已完成的部分。
 
 ## resolve-block
