@@ -1,0 +1,159 @@
+"""GitHub collaboration for this repository using read-only observations.
+
+Each role acts through its own GitHub App. Status labels say whose turn it is, and the login of an
+App proves who opened a pull request or gave a verdict.
+"""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+
+from agent_control import Candidate, Controller, Outcome, SourceResult
+from github_app import APPS, REPO, environment, login
+
+
+ROLE = os.environ.get("AGENT_CONTROL_ROLE")
+SOURCE = "github"
+ROUTES = {
+    "lead": {"status:review", "status:approved", "status:blocked"},
+    "implementer": {"status:ready", "status:in-progress", "status:changes"},
+    "reviewer": {"status:review"},
+}
+if ROLE not in ROUTES:
+    raise ValueError("run lead.py, implementer.py, or reviewer.py instead of control.py")
+if ROUTES.keys() - APPS.keys():
+    raise ValueError("apps.json must name a GitHub App for lead, implementer, and reviewer")
+
+LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(
+    (Path(__file__).resolve().parent.parent / "labels.json").read_text(encoding="utf-8")
+)}
+controller = Controller(ROLE, workflow=f"{ROLE}.md")
+
+
+def github(path):
+    result = subprocess.run(["gh", "api", "--method", "GET", "--paginate", "--slurp", path],
+                            capture_output=True, text=True, timeout=90, env=environment(ROLE))
+    if result.returncode:
+        raise RuntimeError(f"GitHub GET {path}: {result.stderr.strip()[:300]}")
+    return [entry for page in json.loads(result.stdout) for entry in (page if isinstance(page, list) else [page])]
+
+
+def author(entry):
+    return (entry.get("user") or {}).get("login")
+
+
+def handles(raw, status):
+    if status not in ROUTES[ROLE]:
+        return False
+    if status == "status:changes":
+        return author(raw) == login("implementer")
+    return ROLE != "reviewer" or author(raw) != login("reviewer")
+
+
+def event_order(event):
+    return event.get("created_at", ""), event["id"]
+
+
+def latest_label(events, name):
+    return max((event for event in events if event.get("event") in {"labeled", "unlabeled"}
+                and event["label"]["name"] == name), key=event_order, default=None)
+
+
+def verdict(timeline, round_start, head):
+    """The reviewer App's verdict on `head` since the review label was applied."""
+    result = None
+    # Timeline order distinguishes a review from a new round in the same second.
+    start = next(index for index, entry in enumerate(timeline) if entry is round_start)
+    for entry in timeline[start + 1:]:
+        if entry.get("event") != "reviewed" or entry.get("commit_id") != head or author(entry) != login("reviewer"):
+            continue
+        state = (entry.get("state") or "").upper()
+        if state in {"APPROVED", "CHANGES_REQUESTED"}:
+            result = {"id": entry["id"], "state": state, "url": entry.get("html_url")}
+        elif state == "DISMISSED":
+            result = None
+    return result
+
+
+def item_state(raw, kind):
+    statuses = sorted(label["name"] for label in raw["labels"] if label["name"].startswith("status:"))
+    status = statuses[0] if len(statuses) == 1 else None
+    item = {"repo": REPO, "number": raw["number"], "kind": kind, "status": status,
+            "title": raw["title"], "url": raw["html_url"]}
+    if kind == "pull":
+        item.update(head=raw["head"]["sha"], base=raw["base"]["ref"], draft=raw["draft"])
+    if statuses and (not status or kind not in LABELS.get(status, ())):
+        item["problem"] = "GitHub item has incompatible or multiple status labels"
+    elif handles(raw, status):
+        timeline = github(f"repos/{REPO}/issues/{item['number']}/timeline?per_page=100")
+        event = latest_label(timeline, status)
+        if event is None or event["event"] != "labeled":
+            item["problem"] = "GitHub has not returned the current label application"
+            return item
+        if status == "status:review":
+            item["review"] = verdict(timeline, event, item["head"])
+        if status == "status:in-progress":
+            # Claiming a ready Issue continues the same task.
+            ready = [entry for entry in timeline if entry.get("event") == "labeled"
+                     and entry["label"]["name"] == "status:ready" and event_order(entry) < event_order(event)]
+            event = max(ready, key=event_order, default=event)
+        item["key"] = json.dumps([REPO, kind, item["number"], event["id"], item.get("head")], separators=(",", ":"))
+    return item
+
+
+def collect(cursor, now):
+    issues = github(f"repos/{REPO}/issues?state=open&per_page=100")
+    pulls = github(f"repos/{REPO}/pulls?state=open&per_page=100")
+    items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
+             + [(raw, "pull") for raw in pulls])
+    return SourceResult(snapshot={str(raw["number"]): item_state(raw, kind) for raw, kind in items})
+
+
+controller.source(SOURCE, collect, every=60, fresh_for=180)
+
+
+def work_for(*statuses):
+    def condition(ctx):
+        for item in ctx.snapshots[SOURCE].values():
+            if item["status"] in statuses and "key" in item and not item.get("review"):
+                yield Candidate(item["key"], item)
+
+    # Use the same stable name in the workflow and on registration.
+    condition.__name__ = statuses[0].removeprefix("status:").replace("-", "_")
+    return controller.condition(condition)
+
+
+work_for("status:ready", "status:in-progress")
+work_for("status:changes")
+work_for("status:review")
+work_for("status:approved")
+work_for("status:blocked")
+
+
+@controller.condition
+def receive_review(ctx):
+    for item in ctx.snapshots[SOURCE].values():
+        if review := item.get("review"):
+            yield Candidate(f"{item['key']}:{review['id']}", item)
+
+
+@controller.track
+def handoff(task, ctx):
+    previous = task["data"]
+    current = ctx.snapshots[SOURCE].get(str(previous["number"]))
+    if current is None:
+        return Outcome("cancelled", "GitHub item closed")
+    if "problem" in current:
+        return Outcome("unknown", current["problem"])
+    if current["status"] == "status:blocked" and previous["status"] != "status:blocked":
+        return Outcome("hold", "GitHub item is blocked")
+    if current.get("key") == previous["key"]:
+        if task["step"] == "review-pr" and current["review"]:
+            return Outcome("done", "GitHub review verdict was recorded")
+        if task["step"] == "receive-review" and (current["review"] or {}).get("id") != previous["review"]["id"]:
+            return Outcome("cancelled", "GitHub review was withdrawn or superseded")
+        return Outcome()
+    if current["status"] is None or current.get("head") != previous.get("head"):
+        return Outcome("cancelled", "GitHub label or revision was withdrawn")
+    return Outcome("done", "GitHub workflow moved to a different handoff")
