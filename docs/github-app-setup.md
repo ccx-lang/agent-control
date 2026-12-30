@@ -30,17 +30,37 @@
 
 ### 各角色的权限
 
-| 权限 | 主管 | 实现者 | 审核者 |
-| --- | --- | --- | --- |
-| Contents | 读写 | 读写 | 只读 |
-| Issues | 读写 | 读写 | 无 |
-| Pull requests | 读写 | 读写 | 读写 |
-| Checks、Commit statuses | 只读 | 只读 | 只读 |
-| Actions | 读写 | 只读 | 无 |
+创建页的 **Permissions → Repository permissions** 中，每项权限有一个下拉框，可选 **No access**、**Read-only** 或 **Read and write**。展开后按下表设置，表中没有的保持 **No access**。**Organization permissions** 和 **Account permissions** 都不用设置。
 
-审核者没有 Contents 写权限，所以不能推送或合并。GitHub 只把有写权限者的批准计入分支规则要求的批准数，因此现在由主管核对审核结论，不要直接为 `main` 启用必需批准。需要修改 `.github/workflows/` 的角色还要有 Workflows 写权限。
+| 创建页的字段 | 主管 | 实现者 | 审核者 | 用途 |
+| --- | --- | --- | --- | --- |
+| Contents | Read and write | Read and write | Read-only | 读取代码，推送和删除分支，合并 PR |
+| Issues | Read and write | Read and write | Read-only | 读取事项，写评论，更换标签 |
+| Pull requests | Read and write | Read and write | Read and write | 开 PR，提交审核，解决线程 |
+| Checks | Read-only | Read-only | Read-only | 查看检查结果 |
+| Commit statuses | Read-only | Read-only | Read-only | 查看提交状态 |
+| Metadata | Read-only | Read-only | Read-only | GitHub 自动选中，不能取消 |
 
-以后在 App 设置页修改权限，还要由组织 Owner 到安装页批准，新权限才生效。
+以下按需要增加，现有脚本不使用：
+
+- **Actions**：查看 CI 日志用 Read-only，重新运行工作流用 Read and write。
+- **Workflows**：需要推送或合并 `.github/workflows/` 中的改动时，用 Read and write。
+
+公开仓库允许任何人读取，缺少只读权限时也可能正常工作，换成私有仓库才会返回 403 或 404，所以请按表设置。
+
+审核者没有 Contents 写权限，所以不能推送或合并。GitHub 只把有写权限者的批准计入分支规则要求的批准数，因此现在由主管核对审核结论，不要直接为 `main` 启用必需批准。
+
+安装后的 **Configure** 页面用另一种写法列出权限，可以对照核对：
+
+| 角色 | 安装页应显示的权限 |
+| --- | --- |
+| 主管 | Read access to checks, commit statuses, and metadata；Read and write access to code, issues, and pull requests |
+| 实现者 | 与主管相同 |
+| 审核者 | Read access to checks, code, commit statuses, issues, and metadata；Read and write access to pull requests |
+
+其中 `code` 就是创建页的 **Contents**，其余名称相同，排列顺序可能不同。各接口需要的权限见 [GitHub 的权限对照表](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)。
+
+已有的 App 在 **Developer settings → GitHub Apps → Edit → Permissions & events** 修改权限。增加的权限还要由组织 Owner 到安装页批准，才会生效。
 
 ## 给已有的 App 增加仓库
 
