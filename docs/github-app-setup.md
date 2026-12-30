@@ -68,7 +68,7 @@
 3. 在 **Repository access** 保持 **Only select repositories**，从 **Select repositories** 选中新仓库。**不要移除列表中原有的仓库**，否则正在使用它们的角色会立即失去权限。
 4. 点 **Save**，再[检查配置](#检查配置)。
 
-这一步要在网页上完成。用 `gh auth login` 的默认登录调用增加仓库的接口时，即使账号是组织 Owner，GitHub 也返回 403。[修改仓库范围](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)
+上述网页流程可用默认的组织 Owner 登录完成。演练中，使用 `gh auth login` 的现有登录调用增加仓库的 API 返回 403。该 API 另有仓库管理与安装范围权限要求。[修改仓库范围](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps) · [增加仓库 API](https://docs.github.com/en/rest/apps/installations#add-a-repository-to-an-app-installation)
 
 ## 保存私钥
 

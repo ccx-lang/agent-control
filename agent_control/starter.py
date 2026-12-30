@@ -97,8 +97,11 @@ Send a `document.reviewed` event with the original `data.key`.
 """,
     "rule.md": """# Controller session
 
-Start the controller from this project with your session's Monitor. In Codex use
+Start the controller from this project with your session's Monitor. For Codex, install
+[codex-monitor](https://github.com/ccx-lang/codex-monitor#install), then run
 `codex-monitor --watch --name 'Document reviews' -- agent-control control.py`.
+For setup, restart, and troubleshooting, see the
+[deployment guide](https://github.com/ccx-lang/agent-control/blob/main/docs/deployment.md).
 
 When a JSON notification arrives, follow its `step` reference to the workflow heading.
 Read that step's `技能` (`refs`) setting to find the Skill. Reuse the current workflow step

@@ -44,6 +44,13 @@ python3 examples/scenarios/virtual_target.py act github issue-18 record-ci \
   --actor ci --data '{"head":"demo-head","result":"passed"}'
 ```
 
+客服场景中，客服回复之后，由演示者以客户身份确认问题解决。控制器随后通知 Agent 结案。
+
+```sh
+python3 examples/scenarios/virtual_target.py act support ticket-100 confirm-resolution \
+  --actor customer --data '{"confirmation":"confirmed"}'
+```
+
 如果虚拟目标的数据库无法读取，监听保留待办并在标准错误报告查询故障，`explain` 会显示不可用的来源。恢复原来的数据库后，监听根据最新记录继续处理。
 
 ## 虚拟服务接口

@@ -56,7 +56,7 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 运行监听
 
-监听在已打开的会话中启动，见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。先在自己的检出中安装 `agent-control`，再运行自己角色的入口 `lead.py`、`implementer.py` 或 `reviewer.py`：
+监听在已打开的会话中启动，见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。按[本地部署](deployment.md#在-codex-会话接收通知)安装框架和通知工具，再运行自己角色的入口 `lead.py`、`implementer.py` 或 `reviewer.py`。
 
 ```sh
 role=implementer   # lead、implementer 或 reviewer
@@ -94,7 +94,7 @@ Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后
 
 1. 复制 [.github/labels.json](../.github/labels.json)、[.github/agent-control](../.github/agent-control/) 和本页。
 2. 将三个 App 安装到目标仓库，换用其他 App 时修改 `apps.json` 的角色项。确认 `origin` 指向目标仓库，再用[检查配置](github-app-setup.md#检查配置)确认安装和私钥有效。
-3. 用维护者的 `gh` 登录创建标签。以下命令从当前检出的 `origin` 读取并显示目标，再创建标签。
+3. 用主管 App 创建标签。以下命令从当前检出的 `origin` 读取并显示目标，使用主管 App 的安装令牌创建标签。该 App 需要 Issues 写权限。
 
 ```sh
 python3 -B - <<'PY'
@@ -104,12 +104,14 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(".github/agent-control").resolve()))
-from github_app import REPO, verify_checkout
+from github_app import REPO, environment, verify_checkout
 
 verify_checkout(Path.cwd())
-print(f"GitHub repository: {REPO}", file=sys.stderr, flush=True)
+print(f"GitHub repository: {REPO} (lead)", file=sys.stderr, flush=True)
+app_environment = environment("lead")
 for label in json.loads(Path(".github/labels.json").read_text(encoding="utf-8")):
     subprocess.run(["gh", "label", "create", label["name"], "--repo", REPO, "--force",
-                    "--color", label["color"], "--description", label["description"]], check=True)
+                    "--color", label["color"], "--description", label["description"]],
+                   env=app_environment, timeout=30, check=True)
 PY
 ```
