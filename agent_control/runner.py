@@ -278,6 +278,9 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
         if once and timeout is not None and tick - started >= timeout:
             if not initial and (timeout != 0 or not futures):
                 status = 3
+                if first_queries:
+                    print(f"wait: the time limit ended before the first query of {', '.join(sorted(first_queries))} "
+                          "finished; use a longer --timeout", file=sys.stderr, flush=True)
                 break
         initial = False
         stop.wait(0.15)

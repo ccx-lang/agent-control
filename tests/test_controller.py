@@ -42,6 +42,23 @@ class IntegrationTest(unittest.TestCase):
     def control(self, *args, **kwargs):
         return self.exec(str(self.project / "control.py"), *args, "--state", str(self.state), **kwargs)
 
+    def test_wait_reports_a_time_limit_shorter_than_the_first_query(self):
+        control = self.project / "control.py"
+        for delay, expected in ((0.6, True), (0, False)):
+            with self.subTest(delay=delay):
+                control.write_text(
+                    "import time\nfrom agent_control import Controller, SourceResult\ncontroller = Controller('role')\n"
+                    f"controller.source('slow', lambda cursor, now: time.sleep({delay}) or SourceResult(snapshot={{}}))\n"
+                    "@controller.condition\ndef ready(ctx): return []\n", encoding="utf-8")
+                (self.project / "workflow.md").write_text(
+                    "## Work\n- id: work\n- needs: slow\n- condition: ready\n- notify_only: true\n", encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-B", "-m", "agent_control", str(control), "wait", "--timeout", "0.3",
+                     "--state", str(self.state)],
+                    env={**os.environ, "PYTHONPATH": str(ROOT)}, text=True, capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout), (3, ""), result.stderr)
+                self.assertEqual("first query of slow" in result.stderr, expected, result.stderr)
+
     def test_new_project_from_push_to_finish_and_replay(self):
         control = self.project / "control.py"
         source = control.read_text()
