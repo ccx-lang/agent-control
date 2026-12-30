@@ -12,11 +12,11 @@
 
 ## arrange-review
 
-核对 PR 仍带 `status:review`，确认当前头提交。共用账号时，为该提交发一条 `COMMENT` 类型的 PR Review，首两行分别写 `角色：主管` 和 `派审核`。使用 `account` 方式时，向独立审核账号发 Review Request。已有人审核当前版本时，先核对现有结论，再决定是否安排补审。
+核对 PR 仍带 `status:review`，确认当前头提交。共用账号时，为该提交发一条 `COMMENT` 类型的 PR Review，首三行分别写 `角色：主管`、`派审核` 和 `轮次：` 加上待办中的 `review_round`。使用 `account` 方式时，向独立审核账号发 Review Request。已有人审核当前版本时，先核对现有结论，再决定是否安排补审。
 
 ## review-pr
 
-在 GitHub 核对本轮派发和待办中的头提交。审核并测试该提交。共用账号时，提交 `COMMENT` 类型的 PR Review，首两行分别写 `角色：审核` 和 `结论：通过` 或 `结论：需修改`，然后写审核依据。使用 `account` 方式时，提交原生 Approve 或 Request changes。头提交变化后重新核对差异。
+在 GitHub 核对本轮派发和待办中的头提交。审核并测试该提交。共用账号时，提交 `COMMENT` 类型的 PR Review，首三行分别写 `角色：审核`、`结论：通过` 或 `结论：需修改`、`派发：` 加上待办中的 `review_dispatch`，然后写审核依据。使用 `account` 方式时，提交原生 Approve 或 Request changes。头提交变化后重新核对差异。
 
 ## receive-review
 

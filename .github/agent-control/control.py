@@ -98,11 +98,12 @@ def shared_review(item, round_start, login):
                 or review.get("commit_id") != item["head"]
                 or (review.get("submitted_at") or "") < round_start["created_at"]):
             continue
-        signature = (review.get("body") or "").splitlines()[:2]
-        if signature == ["角色：主管", "派审核"]:
+        signature = (review.get("body") or "").splitlines()[:3]
+        if signature == ["角色：主管", "派审核", f"轮次：{round_start['id']}"]:
             dispatch = review["id"]
             result = None
-        elif dispatch is not None and len(signature) == 2 and signature[0] == "角色：审核":
+        elif (dispatch is not None and len(signature) == 3 and signature[0] == "角色：审核"
+              and signature[2] == f"派发：{dispatch}"):
             state = verdicts.get(signature[1])
             if state:
                 result = {"id": review["id"], "login": login, "state": state, "url": review.get("html_url")}
@@ -149,6 +150,8 @@ def item_state(raw, kind, login):
             key.append(item["head"])
         if status == "status:review" and HANDOFF == "shared":
             dispatch, item["reviews"] = shared_review(item, event, login)
+            item["review_round"] = event["id"]
+            item["review_dispatch"] = dispatch
             item["review_assigned"] = dispatch is not None
             if ROLE == "reviewer":
                 if dispatch is None:

@@ -368,8 +368,8 @@ class GitHubConfigurationTest(unittest.TestCase):
         lead_store = self.store
         reviewer_store = Store(self.store.path.with_name("reviewer.sqlite3"))
         reviewer_store.initialize()
-        dispatch = "角色：主管\n派审核"
-        verdict = "角色：审核\n结论：通过\n\n已核对测试。"
+        dispatch = "角色：主管\n派审核\n轮次：10"
+        verdict = "角色：审核\n结论：通过\n派发：14\n\n已核对测试。"
         reviews = [shared_review(9, dispatch), shared_review(11, verdict),
                    shared_review(12, dispatch, author="outside"), shared_review(13, dispatch, head="previous")]
         github = GitHubFixture(pulls=[pull(1, "status:review")], histories={1: [label_event(10, "status:review")]},
@@ -401,8 +401,31 @@ class GitHubConfigurationTest(unittest.TestCase):
         self.assertEqual(result["data"]["review"]["id"], 18)
         self.assertEqual(result["data"]["review"]["state"], "APPROVED")
 
-        reviews.append(shared_review(19, dispatch))
+        reviews.extend([shared_review(19, dispatch), shared_review(20, verdict)])
         self.assertEqual(self.new_work(self.check(lead, collect_lead, github, now=4)), {})
         self.store = reviewer_store
         renewed = self.new_work(self.check(reviewer, collect_reviewer, github, now=4))[1]
         self.assertNotEqual(renewed["id"], review["id"])
+        self.assertEqual(renewed["data"]["review_dispatch"], 19)
+
+    def test_shared_review_binds_dispatch_to_label_even_in_the_same_second(self):
+        lead, collect = self.load(role="lead", handoff=None)
+        status = "status:review"
+        timestamp = "2026-12-29T18:00:10Z"
+        labels = [{**label_event(number, status, event), "created_at": timestamp}
+                  for number, event in ((10, "labeled"), (11, "unlabeled"), (12, "labeled"))]
+        reviews = [{**shared_review(number, body), "submitted_at": timestamp} for number, body in (
+            (20, "角色：主管\n派审核\n轮次：10"), (21, "角色：审核\n结论：通过\n派发：20"),
+        )]
+        github = GitHubFixture(pulls=[pull(1, status)], histories={1: labels}, reviews={1: reviews})
+        arrange = self.new_work(self.check(lead, collect, github))[1]
+        self.assertEqual(arrange["step"], "arrange-review")
+        self.assertEqual(arrange["data"]["review_round"], 12)
+
+        reviews.extend({**shared_review(number, body), "submitted_at": timestamp} for number, body in (
+            (22, "角色：主管\n派审核\n轮次：12"), (23, "角色：审核\n结论：需修改\n派发：22"),
+        ))
+        result = self.new_work(self.check(lead, collect, github, now=1))[1]
+        self.assertEqual(result["step"], "receive-review")
+        self.assertEqual(result["data"]["review"]["id"], 23)
+        self.assertEqual(result["data"]["review"]["state"], "CHANGES_REQUESTED")

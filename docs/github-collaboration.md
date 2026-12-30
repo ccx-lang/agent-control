@@ -21,11 +21,13 @@
 
 1. 主管、实现者和审核者在各自电脑用 `gh` 登录同一个 GitHub 账号。通过 `AGENT_CONTROL_ROLE` 选择各自的角色。一个仓库的每个角色只运行一个活跃会话。
 2. 主管在 Issue 写明范围和验收条件，加 `status:ready`。实现者在自己的检出开始工作，换为 `status:in-progress`，创建关联 Issue 的草稿 PR。
-3. 实现者在 PR 上记录头提交和当前测试结果，加 `status:review`。主管为该头提交提交一条 `COMMENT` 类型的 PR Review，首两行分别写 `角色：主管` 和 `派审核`。审核会话读到这条 Review 后接手。可用 Codex 多 Agent 并行核对测试和行为，结果注明 PR、头提交、命令和结论。
-4. 审核者为同一提交提交 `COMMENT` 类型的 PR Review，首两行写 `角色：审核` 和 `结论：通过` 或 `结论：需修改`。主管收到待办后核对结论，换为 `status:changes` 或 `status:approved`。头提交变化后需要新的派发和审核。审核同一头提交时，主管也可以提交新的派发以开始下一轮。
+3. 实现者在 PR 上记录头提交和当前测试结果，加 `status:review`。主管按下方格式为该头提交提交一条派发审核的 PR Review。审核会话读到这条 Review 后接手。可用 Codex 多 Agent 并行核对测试和行为，结果注明 PR、头提交、命令和结论。
+4. 审核者为同一提交和派发提交审核结论。主管收到待办后核对结论，换为 `status:changes` 或 `status:approved`。头提交变化后需要新的派发和审核。审核同一头提交时，主管也可以提交新的派发以开始下一轮。
 5. 当前仓库按 [AGENTS.md](../AGENTS.md#测试) 记录 Python 3.9 和当前版本的单测及演示结果。维护者或获授权的主管核对这些结果、GitHub 已启用的检查及审核结论后合并。共用账号下的审核评论用于流程交接，GitHub 要求的批准仍须由具备资格的独立账号提交。
 
-提交 Review 时，`body` 指向包含角色签名和说明的文本文件。`head` 使用已核对的提交 SHA。
+共用账号时，派发 Review 的首三行依次是 `角色：主管`、`派审核`、`轮次：` 加待办中的 `review_round`。结论 Review 的首三行依次是 `角色：审核`、`结论：通过` 或 `结论：需修改`、`派发：` 加待办中的 `review_dispatch`。后续行写依据。两个编号把审核绑定到当前标签和具体派发，即使两轮发生在同一秒，也能区分。
+
+提交 Review 时，`body` 指向包含角色签名和说明的文本文件，`head` 是已核对的提交 SHA。
 
 ```sh
 gh api --method POST "repos/$AGENT_CONTROL_REPO/pulls/$pr/reviews" \
