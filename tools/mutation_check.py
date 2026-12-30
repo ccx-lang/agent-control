@@ -2,6 +2,7 @@
 """Run Cosmic Ray against a disposable copy of an application's checkout."""
 
 import argparse
+from collections import Counter
 import json
 import math
 import os
@@ -26,6 +27,21 @@ SKIP_FILES = shutil.ignore_patterns(".git", ".venv", ".DS_Store", "__pycache__",
 
 def ignore(directory, entries):
     return SKIP_FILES(directory, entries) | {name for name in entries if Path(directory, name).is_symlink()}
+
+
+def report_counts(lines):
+    counts = Counter()
+    for line in lines.splitlines():
+        _, result = json.loads(line)
+        if result is None or result["worker_outcome"] != "normal":
+            counts["other"] += 1
+            continue
+        outcome = result["test_outcome"]
+        # Cosmic Ray 8.10.0 records its test timeout as a killed result with this exact output.
+        if outcome == "killed" and result["output"] == "timeout":
+            outcome = "timeout"
+        counts[outcome if outcome in ("killed", "survived", "timeout") else "other"] += 1
+    return counts
 
 
 def main(argv=None):
@@ -70,8 +86,8 @@ def main(argv=None):
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 
             def run(*arguments, stdout=sys.stderr):
-                subprocess.run([uv, "tool", "run", "--from", COSMIC_RAY, *arguments],
-                               cwd=project, env=env, stdout=stdout, check=True)
+                return subprocess.run([uv, "tool", "run", "--from", COSMIC_RAY, *arguments],
+                                      cwd=project, env=env, stdout=stdout, text=True, check=True)
 
             run("cosmic-ray", "baseline", str(config))
             run("cosmic-ray", "init", str(config), str(session))
@@ -79,8 +95,12 @@ def main(argv=None):
             if args.json:
                 run("cosmic-ray", "dump", str(session), stdout=sys.stdout)
             else:
+                results = run("cosmic-ray", "dump", str(session), stdout=subprocess.PIPE)
+                counts = report_counts(results.stdout)
                 run("cr-report", "--surviving-only", "--show-diff", str(session), stdout=sys.stdout)
-    except (OSError, subprocess.CalledProcessError) as error:
+                print(f"Detected by tests: {counts['killed']} | Timed out: {counts['timeout']} | "
+                      f"Survived: {counts['survived']} | Other or incomplete: {counts['other']}")
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"mutation check: {error}", file=sys.stderr)
         return 2
     return 0

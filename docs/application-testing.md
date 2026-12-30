@@ -172,18 +172,20 @@ python3 -B -m agent_control "$query_project/control.py" test
 
 ## 用变异测试检查用例
 
-变异测试让 Cosmic Ray 逐次改变一处应用代码，并运行原来的测试。未改动的代码须先通过同一条测试命令。`killed` 表示测试因改动失败，`survived` 表示测试仍通过。工具执行失败或测试超时的变体要单独核对。
+变异测试让 Cosmic Ray 逐次改变一处应用代码，并运行原来的测试。未改动的代码须先通过同一条测试命令。默认报告列出存活变体的差异，并分别统计测试识别、超时、存活和其他未完成结果。`Detected by tests` 统计测试命令在时限内以非零状态结束的变体。`Timed out` 单独计数。用 `--json` 导出原始结果时，Cosmic Ray 会用 `test_outcome` 为 `killed`、`output` 为 `timeout` 标记超时。
 
-在本仓库根目录运行下面的命令。默认在三个 GitHub 角色的离线协议用例之后运行 GitHub 配置和查询唤醒单元测试。指定 `--data-only` 可单独衡量协议用例。工具通过 `uv` 在仓库外缓存固定版本的 Cosmic Ray，源码副本和会话数据库放在临时目录。命令完成后自动清理临时目录，原检出和运行中的监听不受影响。有关工具行为见 [Cosmic Ray 教程](https://cosmic-ray.readthedocs.io/en/latest/tutorials/intro/)。
+运行前准备 Python 3.9 或以上，并安装 `uv`，确认终端能运行 `python3` 和 `uv`。首次运行由 `uv` 下载固定版本的 Cosmic Ray，并在仓库外缓存。源码副本和会话数据库放在临时目录，命令完成后自动清理。原检出和运行中的监听不受影响。[uv 安装指南](https://docs.astral.sh/uv/getting-started/installation/)
+
+在本仓库根目录运行下面的命令。默认在三个 GitHub 角色的离线协议用例之后运行 GitHub 配置和查询唤醒单元测试。指定 `--data-only` 可单独衡量协议用例。[Cosmic Ray 教程](https://cosmic-ray.readthedocs.io/en/latest/tutorials/intro/)
 
 ```sh
-cpu run -- python3 -B tools/mutation_check.py
+python3 -B tools/mutation_check.py
 ```
 
 检查其他应用时，从该应用根目录调用同一个脚本。用 `--module` 选择应用代码，用 `--test-command` 给出在该目录可以运行的离线测试命令。只传应用实现文件或包，预期和测试代码留在变异范围之外。例如检查本仓库的私人助理。
 
 ```sh
-cpu run -- python3 -B tools/mutation_check.py \
+python3 -B tools/mutation_check.py \
   --module examples/scenarios/personal.py \
   --test-command 'python3 -B -m agent_control examples/scenarios/personal.py test examples/scenarios/personal.conformance.json'
 ```
