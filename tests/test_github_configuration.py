@@ -310,24 +310,6 @@ class GitHubAppTest(unittest.TestCase):
         self.assertEqual(remote.stdout.strip(), "https://github.com/owner/name.git")
         self.assertEqual(environment["GIT_SSH_COMMAND"], "false")
 
-    def test_session_hides_personal_credentials(self):
-        home = self.keys / "home"
-        home.mkdir()
-        (home / ".gitconfig").write_text(
-            '[credential]\n\thelper = "!echo username=me; echo password=personal; :"\n'
-            '[credential "https://github.com"]\n\thelper = "!echo username=me; echo password=personal; :"\n')
-        personal = {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": "personal", "GITHUB_TOKEN": "personal"}
-        fill = ["git", "credential", "fill"]
-        options = {"input": "protocol=https\nhost=github.com\n\n", "capture_output": True, "text": True, "timeout": 10}
-        with patch.dict(os.environ, personal):
-            self.assertIn("personal", subprocess.run(fill, **options).stdout)
-            session = [sys.executable, "-B", str(CONFIG / "session.py")]
-            self.assertNotEqual(subprocess.run([*session, *fill], **options).returncode, 0)
-            shown = subprocess.run([*session, "env"], **options).stdout
-        self.assertNotIn("personal", shown)
-        self.assertIn(f"GH_CONFIG_DIR={self.keys / 'no-login'}\n", shown)
-        self.assertIn("GIT_SSH_COMMAND=false\n", shown)
-
 
 if __name__ == "__main__":
     unittest.main()

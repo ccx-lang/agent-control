@@ -5,7 +5,10 @@
 - track: handoff
 - refs: @github-skills.md#receive-review
 
-核对审核者对当前提交的结论，安排返工或放行。
+核对审核者对待办中 PR 的结论，`N` 是它的编号。
+
+- 放行：`python3 .github/agent-control/act.py lead release N`
+- 退回修改：`python3 .github/agent-control/act.py lead return N --body-file FILE`
 
 ## 核对合并
 - id: verify-release
@@ -14,7 +17,10 @@
 - track: handoff
 - refs: @github-skills.md#verify-release
 
-核对放行依据、当前提交与合并条件。
+核对待办中已放行的 PR，`N` 是它的编号。维护者同意后合并。
+
+- 合并并收尾：`python3 .github/agent-control/act.py lead merge N --body-file FILE`
+- 还需修改：`python3 .github/agent-control/act.py lead return N --body-file FILE`
 
 ## 处理阻塞
 - id: resolve-block
@@ -23,4 +29,6 @@
 - track: handoff
 - refs: @github-skills.md#resolve-block
 
-从 GitHub 确认阻塞原因和下一位处理人。
+处理待办中受阻的 Issue 或 PR，`N` 是它的编号。
+
+- 恢复工作：`python3 .github/agent-control/act.py lead unblock N --to STATUS --body-file FILE`
