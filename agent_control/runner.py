@@ -13,7 +13,7 @@ from pathlib import Path
 from .api import Event, json_text, timestamp
 from .engine import TERMINAL, decide, make_notice, notice_reason
 from .receiver import listen
-from .store import EventBacklogFull, Store, source_record
+from .store import Store, source_record
 
 
 def origin_store(store, notice):
@@ -58,11 +58,6 @@ def flush_notices(store, role, out, unavailable_steps=(), control=None):
     command = ["agent-control", str(control or Path("control.py").resolve())]
     state = ["--state", str(store.path)]
     for notice in store.notices(role):
-        if notice["kind"] == "backlog":
-            print(json_text({**notice, "check": [*command, "explain", *state]}), file=out, flush=True)
-            store.written(notice["id"])
-            count += 1
-            continue
         try:
             task = task_for(store, role, notice["task"])
         except (OSError, sqlite3.Error) as error:
@@ -156,6 +151,40 @@ class SourceWorkers:
                 print(f"source cleanup failed: {future.exception()}", file=sys.stderr, flush=True)
 
 
+class AlertDelivery:
+    def __init__(self, store, handler):
+        self.store = store
+        self.handler = handler
+        self.workers = SourceWorkers()
+        self.pending = None
+
+    def finish(self, now):
+        if self.pending is None:
+            return
+        ident, future = self.pending
+        if future.done():
+            error = future.exception()
+            if error is not None:
+                error = f"{type(error).__name__}: {error}"
+                print(f"alert {ident}: {error}", file=sys.stderr, flush=True)
+            self.store.alert_attempt(ident, now, error)
+            self.pending = None
+
+    def advance(self, now):
+        self.finish(now)
+        if self.pending is not None:
+            return
+        alert = self.store.next_alert(now)
+        if alert is None:
+            return
+        ident = alert["id"]
+        if self.handler is None:
+            print(f"agent-control alert: {json_text(alert)}", file=sys.stderr, flush=True)
+            self.store.alert_attempt(ident, now)
+        else:
+            self.pending = ident, self.workers.submit(self.handler, alert)
+
+
 def run(application, store, stop, *, once=False, timeout=None, interval=60, port=None, out=sys.stdout):
     with store.claim(), listen(port, application.controller, store):
         sources = {key: value for key, value in application.controller.sources.items() if value.collect is not None}
@@ -167,12 +196,17 @@ def run(application, store, stop, *, once=False, timeout=None, interval=60, port
 
 
 def run_loop(application, store, stop, sources, executor, once, timeout, interval, out):
-    role = application.controller.role
+    controller = application.controller
+    role = controller.role
     started = time.monotonic()
     next_poll = dict.fromkeys(sources, started)
     first_queries = set(sources)
     futures = {}
     next_check = started
+    last_check = started
+    last_alert_sample = None
+    interval = min(interval, controller.source_failure_after, controller.callback_failure_after)
+    delivery = AlertDelivery(store, controller.alert_handler)
     due = float("inf")
     previous_errors = {}
     source_errors = {}
@@ -182,6 +216,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
     recovering = set() if once else {ident for ident, task in initial_batch["tasks"].items()
                                       if task["state"] == "active"}
     initial = True
+    status = 0
     while not stop.is_set():
         changed = False
         now = timestamp()
@@ -196,8 +231,6 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
             try:
                 conflicts = store.collect(key, future.result(), now)
                 message = "; ".join(conflicts)
-            except EventBacklogFull as error:
-                message = str(error)
             except Exception as error:
                 message = f"{type(error).__name__}: {error}"
                 store.collect(key, None, now, message)
@@ -210,19 +243,12 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
             first_queries.discard(key)
         for key, source in sources.items():
             if key not in futures and tick >= next_poll[key]:
-                try:
-                    store.retry_deferred(key, now)
-                except EventBacklogFull as error:
-                    next_poll[key] = tick + min(source.every, 5)
-                    if source_errors.get(key) != str(error):
-                        print(f"{key}: {error}", file=sys.stderr, flush=True)
-                        source_errors[key] = str(error)
-                    continue
                 futures[key] = executor.submit(source.collect, store.cursor(key), now)
         event_seq, event_types = store.event_signal(event_seq)
         triggered = event_types and any(not step.on or event_types.intersection(step.on)
                                         for step in application.workflow.steps)
-        if tick >= next_check or now >= due or changed or triggered:
+        checking = tick >= next_check or now >= due or changed or triggered
+        if checking:
             batch = store.batch(application.controller, now)
             for key in first_queries:
                 batch["sources"][key]["available"] = False
@@ -234,23 +260,41 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
             previous_errors = report_errors(decision, previous_errors)
             next_recovering = recovering.copy()
             outstanding = list(recover_notices(role, decision, store, next_recovering))
-            if not store.commit(role, batch, decision, outstanding):
+            if not store.commit(role, batch, decision, outstanding, alert_input=(application, tick - last_check)):
                 next_check = tick
                 continue
+            last_check = tick
+            last_alert_sample = batch, decision
             recovering = next_recovering
             event_seq = batch["event_seq"]
             due = min(deadlines(application, decision.tasks), default=float("inf"))
             next_check = tick + interval
+        delivery.advance(now)
+        if checking:
             peer_errors = import_escalations(store, role, peer_errors)
             if flush_notices(store, role, out, unavailable_steps,
                              application.script or application.root / "control.py") and once:
-                return 0
+                break
         if once and timeout is not None and tick - started >= timeout:
             if not initial and (timeout != 0 or not futures):
-                return 3
+                status = 3
+                break
         initial = False
         stop.wait(0.15)
-    return 0
+    now = timestamp()
+    if last_alert_sample is not None:
+        store.finish_alert_time(application, *last_alert_sample, now, time.monotonic() - last_check)
+    delivery.finish(now)
+    # Preserve a result that reached the controller before shutdown without
+    # waiting for a collector that is still running or dispatching more work.
+    for key, future in futures.items():
+        if future.done() and not future.cancelled() and future.exception() is None:
+            try:
+                for conflict in store.collect(key, future.result(), now):
+                    print(f"{key}: {conflict}", file=sys.stderr, flush=True)
+            except (OSError, ValueError, TypeError, OverflowError, sqlite3.Error) as error:
+                print(f"{key}: cannot save final query result: {error}", file=sys.stderr, flush=True)
+    return status
 
 
 def probe(application, batch):

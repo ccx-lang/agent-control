@@ -8,11 +8,6 @@ from typing import Callable, Mapping, Optional
 
 NAME = re.compile(r"[\w.-]+")
 MISSING = object()
-BACKLOG_REASONS = {
-    "near_limit": "event backlog is near its limit",
-    "full": "event backlog is full; consume pending events before retrying",
-    "oversized_batch": "event batch is too large for an empty backlog; paginate the source result",
-}
 
 
 def json_text(value):
@@ -126,9 +121,17 @@ class Source:
 class Controller:
     """Application declarations. Callbacks are invoked by the controller runner."""
 
-    def __init__(self, role, workflow="workflow.md"):
+    def __init__(self, role, workflow="workflow.md", *, source_failure_after=600, callback_failure_after=600,
+                 backlog_events=1_000, backlog_bytes=4_000_000):
         self.role = name(role)
         self.workflow = workflow
+        self.source_failure_after = positive_seconds(source_failure_after)
+        self.callback_failure_after = positive_seconds(callback_failure_after)
+        if any(type(limit) is not int or limit < 1 for limit in (backlog_events, backlog_bytes)):
+            raise ValueError("backlog_events and backlog_bytes must be positive integers")
+        self.backlog_events = backlog_events
+        self.backlog_bytes = backlog_bytes
+        self.alert_handler = None
         self.sources = {}
         self.conditions = {}
         self.tracking = {}
@@ -149,6 +152,14 @@ class Controller:
 
     def track(self, function):
         return self._register(self.tracking, function)
+
+    def on_alert(self, function):
+        if self.alert_handler is not None:
+            raise ValueError("register only one on_alert handler")
+        if not callable(function):
+            raise ValueError("on_alert handler must be callable")
+        self.alert_handler = function
+        return function
 
     @staticmethod
     def _register(registry, function):

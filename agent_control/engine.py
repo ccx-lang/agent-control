@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 
-from .api import BACKLOG_REASONS, Candidate, Context, Event, MISSING, Outcome, json_text
+from .api import Candidate, Context, Event, MISSING, Outcome, json_text
 
 
 TERMINAL = {"done", "cancelled", "notified"}
@@ -49,7 +49,8 @@ class Decision:
     consumed: list
     reasons: dict
     retired: list = field(default_factory=list)
-    backlog_alerts: dict = field(default_factory=dict)
+    read_sources: dict = field(default_factory=dict)
+    callback_errors: dict = field(default_factory=dict)
 
 
 def notice_reason(kind, trigger_types=()):
@@ -94,7 +95,7 @@ def candidate_order(task):
     return order is None, order or 0, task["key"]
 
 
-def evaluate(step, controller, snapshots, events, tasks, now):
+def evaluate(step, controller, snapshots, events, tasks, now, read_sources):
     seen = {event.key for event in events}
     ctx = Context(now, StepSnapshots(step.needs, snapshots), tuple(deepcopy(events)))
     candidates = {}
@@ -108,6 +109,8 @@ def evaluate(step, controller, snapshots, events, tasks, now):
         json_text(candidate.data)
         event_keys(candidate.consumes, seen)
         candidates[candidate.key] = deepcopy(candidate)
+    event_keys(ctx._consumed, seen)
+    read_sources[step.id] = tuple(sorted({event.source for event in events}))
     outcomes = {}
     if step.track is not None:
         known = {task["key"] for task in tasks}
@@ -186,15 +189,6 @@ def decide(application, batch):
     event_types = {event.key: event.type for event in events}
     already = {tuple(marker) for marker in batch["consumed"]}
     decision = Decision(tasks, [], [], {})
-    for name, level in batch.get("backlog", {}).items():
-        previous, generation = batch.get("backlog_alerts", {}).get(name, (None, 0))
-        if level != previous:
-            decision.backlog_alerts[name] = (level, generation + 1)
-            if level:
-                decision.notices.append({
-                    "id": f"backlog:{name}:{generation + 1}", "kind": "backlog",
-                    "source": name, "level": level, "reason": BACKLOG_REASONS[level],
-                })
     evaluated = {}
     by_step = {step.id: [] for step in steps}
     for task in tasks.values():
@@ -214,12 +208,17 @@ def decide(application, batch):
         visible = [event for event in events
                    if event.source in step.needs and (step.id, *event.key) not in already]
         try:
-            candidates, outcomes, consumed = evaluate(step, controller, snapshots, visible, by_step[step.id], now)
+            candidates, outcomes, consumed = evaluate(
+                step, controller, snapshots, visible, by_step[step.id], now, decision.read_sources,
+            )
         except Exception as error:
             for task in records:
                 block(task, now)
-            decision.reasons[step.id] = f"callback failed: {type(error).__name__}: {error}"
+            message = f"{type(error).__name__}: {error}"
+            decision.callback_errors[step.id] = message
+            decision.reasons[step.id] = f"callback failed: {message}"
             continue
+        decision.callback_errors[step.id] = None
         evaluated[step.id] = candidates
         decision.consumed.extend((step.id, *key) for key in consumed)
         decision.reasons[step.id] = f"{len(candidates)} eligible candidate(s)"
@@ -284,8 +283,4 @@ def decide(application, batch):
         key for key in reliable
         if subscribers.get(key[0]) and subscribers[key[0]].issubset(handled.get(key, ()))
     ]
-    for step in steps:
-        for name in step.needs:
-            if level := batch.get("backlog", {}).get(name):
-                decision.reasons[step.id] += f"; {name}: {BACKLOG_REASONS[level]}"
     return decision

@@ -1,5 +1,4 @@
-from concurrent.futures import Future
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr
 from io import StringIO
 import json
 from pathlib import Path
@@ -14,7 +13,7 @@ from unittest.mock import Mock, patch
 from agent_control import Candidate, Controller, Event, SourceResult, command, timer
 from agent_control.cli import replay
 from agent_control.engine import decide
-from agent_control.runner import run, run_loop
+from agent_control.runner import SourceWorkers, run
 from agent_control.store import EventBacklogFull, Store
 from agent_control.workflow import Application, parse_workflow
 
@@ -113,131 +112,148 @@ class EventRetentionTest(unittest.TestCase):
         self.assertEqual(result.tasks, {})
         self.assertEqual(self.store.batch(self.controller, 2)["events"], [])
 
-    def test_full_replayable_source_keeps_polling_from_old_cursor_and_refreshes_snapshot(self):
-        event = Event("inbox", "next", "update")
-        observed = []
+    def test_run_recovers_work_when_collectors_and_dependencies_are_unavailable(self):
+        for scenario in ("callback", "slow_restart", "two_sources", "repeated_restarts"):
+            with self.subTest(scenario=scenario):
+                self.check_recovery(scenario)
 
-        def collect(cursor, now):
-            observed.append(cursor)
-            return SourceResult(snapshot=len(observed), events=(event,), cursor=1)
+    def check_recovery(self, scenario):
+        self.store = Store(self.root / scenario / "role.sqlite3")
+        self.controller = Controller("role")
+        clock = 0
+        held = True
+        slow = False
+        release = threading.Event()
+        self.addCleanup(release.set)
+        reads = {"feed": 0, "other": 0}
+        total = 18 if scenario == "repeated_restarts" else 6
+        out = StringIO()
 
-        self.controller.source("inbox", collect, every=1)
-        self.store.receive(Event("inbox", "pending", "update"))
+        def collect(source, cursor, now):
+            if source == "other":
+                if slow and not release.wait(timeout=3):
+                    raise TimeoutError("test did not release the source")
+                if held and scenario not in {"callback", "two_sources"}:
+                    raise OSError("other is offline")
+            reads[source] += 1
+            number = reads[source]
+            events = (Event(source, str(number), "item.ready"),) if number <= total else ()
+            return SourceResult(snapshot=number, events=events)
+
+        self.controller.source("feed", lambda cursor, now: collect("feed", cursor, now), every=0.5)
+        self.controller.source("other", lambda cursor, now: collect("other", cursor, now), every=0.5)
 
         @self.controller.condition
         def observe(ctx):
-            if ctx.snapshots["inbox"] >= 2:
-                for item in ctx.events:
-                    ctx.consume(item.key)
+            if held:
+                raise ValueError("condition is temporarily broken")
+            return [Candidate(f"{event.source}/{event.id}", consumes=(event.key,)) for event in ctx.events]
+
+        app = self.application("feed,other")
+
+        def watch(seconds):
+            nonlocal clock
+            target = clock + seconds
+            stop = Mock(wraps=threading.Event())
+
+            def advance(_):
+                nonlocal clock
+                clock += 0.25
+                if slow and not release.is_set() and clock >= target - seconds / 2:
+                    self.assertFalse(self.store.tasks(), "used an old snapshot before the first fresh query")
+                    release.set()
+                if clock >= target:
+                    stop.set()
+                threading.Event().wait(0.001)
+
+            stop.wait.side_effect = advance
+            self.assertEqual(run(app, self.store, stop, interval=0.5, out=out), 0)
+
+        with patch("agent_control.store.EVENT_BACKLOG_LIMIT", 2), \
+                patch("agent_control.runner.time", Mock(monotonic=lambda: clock)), \
+                patch("agent_control.runner.timestamp", lambda: clock), redirect_stderr(StringIO()):
+            watch(7)
+            if scenario == "repeated_restarts":
+                first = len(self.store.batch(self.controller, clock)["events"])
+                watch(4)
+                second = len(self.store.batch(self.controller, clock)["events"])
+                watch(4)
+                self.assertLess(first, second)
+                self.assertLess(second, len(self.store.batch(self.controller, clock)["events"]))
+            buffered = self.store.batch(self.controller, clock)["events"]
+            self.assertGreater(sum(event["source"] == "feed" for event in buffered), 2)
+            if scenario == "two_sources":
+                self.assertGreater(sum(event["source"] == "other" for event in buffered), 2)
+            self.assertFalse(self.store.tasks())
+            held = False
+            slow = scenario == "slow_restart"
+            watch(25)
+
+        self.assertEqual({task["key"] for task in self.store.tasks()},
+                         {f"{source}/{number}" for source in reads for number in range(1, total + 1)})
+        self.assertEqual(self.store.batch(self.controller, clock)["events"], [])
+        self.assertEqual(sum(json.loads(line)["kind"] == "new" for line in out.getvalue().splitlines()), 2 * total)
+
+    def test_polled_batches_ignore_push_capacity_and_commit_snapshot_cursor_and_events(self):
+        self.controller.source("feed", lambda cursor, now: SourceResult(), fresh_for=5)
+        self.store.receive(Event("feed", "pushed", "new"))
+        with patch("agent_control.store.EVENT_BACKLOG_LIMIT", 1):
+            events = tuple(Event("feed", str(number), "new") for number in range(4))
+            self.store.collect("feed", SourceResult(snapshot="verified", cursor=4, events=events), 1)
+            self.store.collect("feed", SourceResult(cursor=5, events=(Event("feed", "next", "new"),)), 2)
+            with self.assertRaises(EventBacklogFull):
+                self.store.receive(Event("feed", "rejected", "new"))
+            self.assertFalse(self.store.receive(events[0]))
+            self.assertTrue(self.store.receive(Event("other", "accepted", "new")))
+        batch = self.store.batch(self.controller, 4)
+        self.assertEqual(len(batch["events"]), 7)
+        self.assertEqual(batch["sources"]["feed"]["cursor"], 5)
+        self.assertTrue(batch["sources"]["feed"]["available"])
+        self.assertEqual(batch["sources"]["feed"]["snapshot"], "verified")
+        self.assertFalse(self.store.batch(self.controller, 7)["sources"]["feed"]["available"])
+
+    def test_poll_cannot_commit_events_and_cursor_when_its_snapshot_is_invalid(self):
+        self.controller.source("feed")
+        self.store.collect("feed", SourceResult(snapshot="previous", cursor=1), 0)
+        with self.assertRaises(TypeError):
+            self.store.collect("feed", SourceResult(snapshot={"invalid": {1}}, cursor=2,
+                                                   events=(Event("feed", "new", "item"),)), 1)
+        batch = self.store.batch(self.controller, 1)
+        self.assertEqual(batch["events"], [])
+        self.assertEqual(batch["sources"]["feed"]["snapshot"], "previous")
+        self.assertEqual(self.store.cursor("feed"), 1)
+
+    def test_a_query_that_already_returned_is_saved_when_the_listener_stops(self):
+        event = Event("feed", "last", "ready")
+        self.controller.source("feed", lambda cursor, now: SourceResult(
+            snapshot="last", cursor=1, events=(event,),
+        ))
+
+        @self.controller.condition
+        def observe(ctx):
             return []
 
-        app = self.application("inbox")
-        stop = Mock(wraps=threading.Event())
-        cursors = []
+        futures = []
+        submit = SourceWorkers.submit
 
-        def wait(_):
-            cursors.append(self.store.cursor("inbox"))
-            if len(cursors) == 6:
-                stop.set()
-
-        def submit(callback, *args):
-            future = Future()
-            future.set_result(callback(*args))
+        def capture(worker, collect, *args):
+            future = submit(worker, collect, *args)
+            futures.append(future)
             return future
 
-        stop.wait.side_effect = wait
-        clock = Mock(monotonic=Mock(side_effect=iter(range(7))))
-        with patch("agent_control.store.EVENT_BACKLOG_LIMIT", 1), \
-                patch("agent_control.runner.time", clock), redirect_stderr(StringIO()):
-            run_loop(app, self.store, stop, self.controller.sources, Mock(submit=submit), False, None, 1, StringIO())
-        self.assertEqual(cursors, [None, None, None, None, 1, 1])
-        self.assertGreaterEqual(len(observed), 3)
-        self.assertEqual(observed[:3], [None, None, 1])
-        self.assertEqual(self.store.batch(self.controller, 5)["sources"]["inbox"]["snapshot"], 3)
-        self.assertFalse(self.store.receive(event))
+        stop = Mock(wraps=threading.Event())
 
-    def test_full_source_does_not_block_push_or_poll_for_another_source(self):
-        with patch("agent_control.store.EVENT_BACKLOG_LIMIT", 1):
-            self.store.receive(Event("full", "one", "update"))
-            with self.assertRaises(EventBacklogFull):
-                self.store.receive(Event("full", "overflow", "update"))
-            self.store.receive(Event("independent-push", "one", "update"))
-            self.store.collect("independent-poll", SourceResult(snapshot=1, cursor=1,
-                               events=(Event("independent-poll", "one", "update"),)), 1)
-        self.assertEqual(self.store.cursor("independent-poll"), 1)
-        self.assertEqual(len(self.store.batch(self.controller, 1)["events"]), 3)
+        def stop_after_result(_):
+            futures[0].result(timeout=2)
+            stop.set()
 
-    def test_cursorless_overflow_blocks_stale_snapshots_and_retains_batch_across_restart(self):
-        self.controller.source("inbox", lambda cursor, now: SourceResult())
-        old = Event("inbox", "pending", "update")
-        new = Event("inbox", "deferred", "update")
-        with patch("agent_control.store.EVENT_BACKLOG_LIMIT", 1):
-            self.store.collect("inbox", SourceResult(snapshot=1, events=(old,)), 0)
-            with self.assertRaises(EventBacklogFull):
-                self.store.collect("inbox", SourceResult(snapshot=2, events=(new,)), 1)
-        self.assertFalse(self.store.batch(self.controller, 1)["sources"]["inbox"]["available"])
-        reopened = Store(self.store.path)
-        reopened.initialize()
-        reopened.retry_deferred("inbox", 2)
-        self.assertEqual([item["id"] for item in reopened.batch(self.controller, 2)["events"]],
-                         ["pending", "deferred"])
-
-    def test_replayable_overflow_retains_the_exact_unadmitted_batch_across_restart(self):
-        first = Event("inbox", "pending", "update")
-        second = Event("inbox", "deferred", "update")
-        with patch("agent_control.store.EVENT_BACKLOG_LIMIT", 1):
-            self.store.collect("inbox", SourceResult(events=(first,), cursor=1), 0)
-            with self.assertRaises(EventBacklogFull):
-                self.store.collect("inbox", SourceResult(events=(second,), cursor=2), 1)
-            self.assertEqual(self.store.cursor("inbox"), 1)
-        reopened = Store(self.store.path)
-        reopened.initialize()
-        reopened.retry_deferred("inbox", 2)
-        self.assertEqual(reopened.cursor("inbox"), 2)
-        self.assertEqual([item["id"] for item in reopened.batch(self.controller, 2)["events"]],
-                         ["pending", "deferred"])
-
-    def test_backlog_pressure_is_reported_in_a_notice_and_explain(self):
-        self.controller.source("inbox")
-
-        @self.controller.condition
-        def observe(ctx):
-            return []
-
-        app = self.application("inbox")
-        script = self.root / "control.py"
-        script.write_text("from agent_control import Controller\ncontroller = Controller('role')\n"
-                          "controller.source('inbox')\n@controller.condition\ndef observe(ctx): return []\n",
-                          encoding="utf-8")
-        out = StringIO()
-        with patch("agent_control.store.EVENT_BACKLOG_LIMIT", 5):
-            for count, expected in ((4, "near_limit"), (5, "full")):
-                self.store.receive(Event("inbox", str(count), "update"))
-                if count == 4:
-                    for ident in range(3):
-                        self.store.receive(Event("inbox", str(ident), "update"))
-                run(app, self.store, threading.Event(), once=True, timeout=0.01, out=out)
-                notice = json.loads(out.getvalue().splitlines()[-1])
-                self.assertEqual((notice["kind"], notice["source"], notice["level"]),
-                                 ("backlog", "inbox", expected))
-            status = run(app, self.store, threading.Event(), once=True, timeout=0, out=out)
-        self.assertEqual(status, 3)
-        self.assertEqual(len(out.getvalue().splitlines()), 2)
-        result = subprocess.check_output(
-            [sys.executable, "-B", "-m", "agent_control", str(script), "explain", "observe",
-             "--state", str(self.store.path)], text=True,
-        )
-        explained = json.loads(result)
-        self.assertIn("event backlog is full", explained["reasons"]["observe"])
-        self.assertEqual(explained["backlog"]["inbox"]["level"], "full")
-
-    def test_oversized_batch_tells_the_adapter_to_paginate(self):
-        with patch("agent_control.store.EVENT_BACKLOG_LIMIT", 1):
-            with self.assertRaisesRegex(EventBacklogFull, "batch.*too large.*paginate"):
-                self.store.collect("inbox", SourceResult(events=(Event("inbox", "1", "update"),
-                                    Event("inbox", "2", "update")), cursor=1), 0)
-        self.assertIsNone(self.store.cursor("inbox"))
-        self.assertEqual(self.store.batch(self.controller, 1)["events"], [])
+        stop.wait.side_effect = stop_after_result
+        with patch.object(SourceWorkers, "submit", capture):
+            self.assertEqual(run(self.application("feed"), self.store, stop, out=StringIO()), 0)
+        batch = self.store.batch(self.controller, 1)
+        self.assertEqual(batch["events"], [event.as_dict()])
+        self.assertEqual(batch["sources"]["feed"]["snapshot"], "last")
+        self.assertEqual(self.store.cursor("feed"), 1)
 
     def test_history_shares_identical_event_sets_and_counts_their_references_in_its_budget(self):
         self.controller.source("inbox")
@@ -261,3 +277,30 @@ class EventRetentionTest(unittest.TestCase):
         with patch("agent_control.store.HISTORY_BYTES", 60_000):
             self.check(app, 20)
         self.assertEqual(len(self.store.history()), 1)
+
+    def test_retiring_ten_thousand_events_uses_consumed_index_after_upgrade(self):
+        with self.store.connect() as database:
+            database.execute("DROP INDEX IF EXISTS consumed_events")
+        self.store.initialize()
+        with self.store.connect(readonly=True) as database:
+            plan = database.execute("EXPLAIN QUERY PLAN DELETE FROM consumed WHERE source=? AND id=?",
+                                    ("inbox", "1")).fetchall()
+        self.assertTrue(any("SEARCH" in detail and "consumed_events" in detail for _, _, _, detail in plan), plan)
+
+        self.controller.source("inbox")
+
+        @self.controller.condition
+        def observe(ctx):
+            ctx.consume(*(event.key for event in ctx.events))
+            return []
+
+        app = self.application("inbox")
+        events = tuple(Event("inbox", str(ident), "update") for ident in range(10_000))
+        self.store.collect("inbox", SourceResult(events=events), 0)
+        stop = Mock(wraps=threading.Event())
+        stop.wait.side_effect = lambda delay: stop.set()
+        self.assertEqual(run(app, self.store, stop, out=StringIO()), 0)
+        self.assertEqual(self.store.batch(self.controller, 1)["events"], [])
+        self.assertFalse(self.store.receive(events[0]))
+        with self.store.connect(readonly=True) as database:
+            self.assertEqual(database.execute("SELECT count(*) FROM consumed").fetchone()[0], 0)

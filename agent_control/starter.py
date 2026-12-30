@@ -2,10 +2,19 @@
 
 
 FILES = {
-    "control.py": """from agent_control import Candidate, Controller, Outcome
+    "control.py": """import json
+import sys
+
+from agent_control import Candidate, Controller, Outcome
 
 controller = Controller("reviewer")
 controller.source("documents")
+
+
+@controller.on_alert
+def report(alert):
+    # Send to your application's alert destination here.
+    print(json.dumps(alert, ensure_ascii=False), file=sys.stderr)
 
 
 @controller.condition
@@ -46,8 +55,7 @@ Start the controller from this project with your session's Monitor. In Codex use
 `codex-monitor --watch --name 'Document reviews' -- agent-control control.py`.
 
 When a JSON notification arrives, run the command in its `check` argument array.
-For a task, use the record's `data` field as project input. A `backlog` notification
-provides a source diagnostic through `explain`.
+Use the task's `data` field as project input.
 For an `@file#section` reference, apply the section already in context. If it is missing or
 known to have changed, use your file tools to read the specified section before continuing.
 """,

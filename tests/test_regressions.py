@@ -152,13 +152,10 @@ class RegressionTest(unittest.TestCase):
         overflow = Event("query", "three", "ready", {"data": "x" * 450})
         with patch("agent_control.store.EVENT_BACKLOG_BYTES", 800, create=True), \
                 patch("agent_control.store.EVENT_BACKLOG_LIMIT", 1, create=True):
-            self.store.collect("query", SourceResult(events=(pending,), cursor="first"), 0)
+            self.store.collect("query", SourceResult(events=(pending,), snapshot={"fresh": True}, cursor="first"), 0)
             self.assertFalse(self.store.receive(pending))
             with self.assertRaisesRegex(RuntimeError, "event backlog is full"):
                 self.store.receive(small)
-            with self.assertRaisesRegex(RuntimeError, "event backlog is full"):
-                self.store.collect("query", SourceResult(events=(small,),
-                                                         snapshot={"fresh": True}, cursor="second"), 1)
             batch = self.store.batch(self.controller, 1)
             self.assertEqual(batch["events"], [pending.as_dict()])
             self.assertEqual(batch["sources"]["query"]["snapshot"], {"fresh": True})

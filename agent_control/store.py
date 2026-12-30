@@ -8,31 +8,43 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import uuid
 
-from .api import BACKLOG_REASONS, Event, MISSING, json_text, timestamp
+from .api import Event, MISSING, json_text, timestamp
 
 
 HISTORY_LIMIT = 1000
 HISTORY_BYTES = 50 * 1024 * 1024
 EVENT_BACKLOG_LIMIT = 10_000
 EVENT_BACKLOG_BYTES = 32 * 1024 * 1024
+ALERT_RETRY_SECONDS = 60
 BUSY_TIMEOUT = 3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY, source TEXT NOT NULL, id TEXT NOT NULL,
-    body TEXT NOT NULL, received REAL NOT NULL, fingerprint TEXT, UNIQUE(source, id)
+    body TEXT NOT NULL, received REAL NOT NULL, fingerprint TEXT,
+    discard_seq INTEGER NOT NULL DEFAULT 0, UNIQUE(source, id)
 );
 CREATE INDEX IF NOT EXISTS live_events ON events(seq) WHERE body <> '';
 CREATE INDEX IF NOT EXISTS live_events_by_source ON events(source) WHERE body <> '';
 CREATE TABLE IF NOT EXISTS wakeups (source TEXT PRIMARY KEY, id TEXT NOT NULL, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS deferred_batches (source TEXT PRIMARY KEY, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS backlog_alerts (source TEXT PRIMARY KEY, level TEXT, generation INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS consumed (
     step TEXT NOT NULL, source TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(step, source, id)
 );
+CREATE INDEX IF NOT EXISTS consumed_events ON consumed(source, id);
 CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cancellations (task TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS event_reads (step TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS discards (seq INTEGER PRIMARY KEY, source TEXT NOT NULL, reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS alert_state (
+    problem TEXT NOT NULL, subject TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY(problem, subject)
+);
+CREATE TABLE IF NOT EXISTS alert_delivery (
+    seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, problem TEXT NOT NULL, subject TEXT NOT NULL,
+    body TEXT NOT NULL, retry_at REAL NOT NULL DEFAULT 0, error TEXT
+);
+CREATE INDEX IF NOT EXISTS alert_delivery_subject ON alert_delivery(problem, subject, seq);
 CREATE TABLE IF NOT EXISTS notices (
     seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, target TEXT NOT NULL,
     record TEXT NOT NULL, written INTEGER NOT NULL DEFAULT 0
@@ -91,10 +103,7 @@ class ConflictingEvent(ValueError):
 
 
 class EventBacklogFull(RuntimeError):
-    def __init__(self, level="full", events=()):
-        self.level = level
-        self.events = events
-        super().__init__(BACKLOG_REASONS[level])
+    pass
 
 
 class Store:
@@ -120,6 +129,42 @@ class Store:
             columns = {row[1] for row in database.execute("PRAGMA table_info(events)")}
             if "fingerprint" not in columns:
                 database.execute("ALTER TABLE events ADD COLUMN fingerprint TEXT")
+            if "discard_seq" not in columns:
+                database.execute("ALTER TABLE events ADD COLUMN discard_seq INTEGER NOT NULL DEFAULT 0")
+            self._migrate_backlog(database)
+
+    @classmethod
+    def _migrate_backlog(cls, database):
+        tables = {name for (name,) in database.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('deferred_batches','backlog_alerts')",
+        )}
+        if not tables:
+            return
+        conflicts = {}
+        if "deferred_batches" in tables:
+            for source, body in database.execute("SELECT source,body FROM deferred_batches"):
+                batch = json.loads(body)
+                if "cursor" in batch:
+                    continue
+                row = database.execute("SELECT record FROM sources WHERE name=?", (source,)).fetchone()
+                received = json.loads(row[0]).get("checked_at", timestamp()) if row else timestamp()
+                for item in batch["events"]:
+                    try:
+                        cls._insert_event(database, Event.parse(item), received)
+                    except ConflictingEvent as error:
+                        conflicts.setdefault(source, []).append(str(error))
+            database.execute("DROP TABLE deferred_batches")
+        database.execute("DROP TABLE IF EXISTS backlog_alerts")
+        database.execute("DELETE FROM notices WHERE id LIKE 'backlog:%'")
+        for source, raw in database.execute("SELECT name,record FROM sources").fetchall():
+            record = json.loads(raw)
+            if "backlog_status" in record or "backlog_error" in record or source in conflicts:
+                record.pop("backlog_status", None)
+                record.pop("backlog_error", None)
+                record["available"] = record.get("error") is None
+                if source in conflicts:
+                    record["conflicts"] = conflicts[source]
+                database.execute("UPDATE sources SET record=? WHERE name=?", (json_text(record), source))
 
     @contextmanager
     def claim(self):
@@ -162,42 +207,17 @@ class Store:
             return bool(inserted)
 
     @staticmethod
-    def _check_event_capacity(database, source):
-        count, size = database.execute(
+    def _event_usage(database, source):
+        return database.execute(
             "SELECT count(*), coalesce(sum(length(cast(body AS blob))),0) "
             "FROM events WHERE source=? AND body <> ''", (source,),
         ).fetchone()
-        if count > EVENT_BACKLOG_LIMIT or size > EVENT_BACKLOG_BYTES:
-            raise EventBacklogFull()
 
     @classmethod
-    def _admit_events(cls, database, source, events, now):
-        database.execute("SAVEPOINT collected_events")
-        pending = []
-        size = 0
-        conflicts = []
-        try:
-            for event in events:
-                try:
-                    inserted = cls._insert_event(database, event, now)
-                except ConflictingEvent as conflict:
-                    conflicts.append(str(conflict))
-                    continue
-                if inserted:
-                    pending.append(event.as_dict())
-                    size += inserted
-                    if len(pending) > EVENT_BACKLOG_LIMIT or size > EVENT_BACKLOG_BYTES:
-                        raise EventBacklogFull("oversized_batch")
-            if pending:
-                cls._check_event_capacity(database, source)
-        except EventBacklogFull as full:
-            if full.level == "full":
-                full.events = pending
-            database.execute("ROLLBACK TO collected_events")
-            raise
-        finally:
-            database.execute("RELEASE collected_events")
-        return conflicts
+    def _check_event_capacity(cls, database, source):
+        count, size = cls._event_usage(database, source)
+        if count > EVENT_BACKLOG_LIMIT or size > EVENT_BACKLOG_BYTES:
+            raise EventBacklogFull("event backlog is full; retry after pending events are released")
 
     @staticmethod
     def _save_wakeup(database, event):
@@ -210,22 +230,14 @@ class Store:
                          "SET id=excluded.id, body=excluded.body", (*event.key, json_text(event.as_dict())))
 
     def collect(self, source, result, now, error=None):
-        backlog = None
+        conflicts = []
         with self.connect() as database:
             database.execute("BEGIN IMMEDIATE")
             row = database.execute("SELECT record FROM sources WHERE name=?", (source,)).fetchone()
             previous = json.loads(row[0]) if row else {}
             record = source_record(previous, result, now, error)
             record.pop("conflicts", None)
-            record.pop("backlog_error", None)
-            record.pop("backlog_status", None)
-            conflicts = []
-            staged = database.execute("SELECT body FROM deferred_batches WHERE source=?", (source,)).fetchone()
-            cursorless = error is None and result.cursor is MISSING
-            if staged and error is None:
-                backlog = EventBacklogFull()
-                cursorless = "cursor" not in json.loads(staged[0])
-            elif error is None and result.events:
+            if error is None and result.events:
                 if any(not isinstance(event, Event) or event.source != source for event in result.events):
                     raise ValueError(f"{source}: returned an event from another source")
                 if result.coalesce:
@@ -233,69 +245,22 @@ class Store:
                         raise ValueError(f"{source}: a coalesced result requires exactly one event")
                     self._save_wakeup(database, Event.parse(result.events[0].as_dict()))
                 else:
-                    try:
-                        conflicts = self._admit_events(database, source, result.events, now)
-                    except EventBacklogFull as full:
-                        backlog = full
-                        if full.level == "full":
-                            buffered = {"events": full.events}
-                            if not cursorless:
-                                buffered["cursor"] = result.cursor
-                            database.execute("INSERT INTO deferred_batches VALUES (?,?)",
-                                             (source, json_text(buffered)))
+                    for event in result.events:
+                        try:
+                            self._insert_event(database, event, now)
+                        except ConflictingEvent as conflict:
+                            conflicts.append(str(conflict))
             if conflicts:
                 record["conflicts"] = conflicts
-            if backlog:
-                record["backlog_status"] = backlog.level
-                record.pop("cursor", None)
-                if "cursor" in previous:
-                    record["cursor"] = previous["cursor"]
-                if "snapshot" in record and (cursorless or result.snapshot is MISSING):
-                    record["available"] = False
-                if cursorless and backlog.level == "oversized_batch":
-                    record["available"] = False
-            elif staged:
-                record["backlog_status"] = "full"
             database.execute(
                 "INSERT INTO sources VALUES (?,?) ON CONFLICT(name) DO UPDATE SET record=excluded.record",
                 (source, json_text(record)),
             )
-        if backlog:
-            raise backlog
         return conflicts
-
-    def retry_deferred(self, source, now):
-        with self.connect(readonly=True) as database:
-            if database.execute("SELECT 1 FROM deferred_batches WHERE source=?", (source,)).fetchone() is None:
-                return
-        with self.connect() as database:
-            database.execute("BEGIN IMMEDIATE")
-            row = database.execute("SELECT body FROM deferred_batches WHERE source=?", (source,)).fetchone()
-            if row is None:
-                return
-            buffered = json.loads(row[0])
-            try:
-                conflicts = self._admit_events(database, source, [Event.parse(event) for event in buffered["events"]], now)
-            except EventBacklogFull:
-                # A cursor-backed collector can refresh its snapshot by
-                # rereading from the last committed cursor.
-                if "cursor" in buffered:
-                    return
-                raise
-            database.execute("DELETE FROM deferred_batches WHERE source=?", (source,))
-            raw, = database.execute("SELECT record FROM sources WHERE name=?", (source,)).fetchone()
-            record = json.loads(raw)
-            record.pop("backlog_status", None)
-            if "cursor" in buffered:
-                record["cursor"] = buffered["cursor"]
-            if conflicts:
-                record["conflicts"] = conflicts
-            database.execute("UPDATE sources SET record=? WHERE name=?", (json_text(record), source))
 
     def batch(self, controller, now):
         batch = {"now": now, "sources": {}, "events": [], "tasks": {}, "consumed": [],
-                 "event_seq": 0, "cancel_seq": 0, "wakeups": {}, "backlog": {}, "backlog_alerts": {}}
-        usage = {}
+                 "event_seq": 0, "cancel_seq": 0, "discard_seq": 0, "wakeups": {}}
         if self.path.is_file():
             with self.connect(readonly=True) as database:
                 database.execute("BEGIN")
@@ -305,38 +270,24 @@ class Store:
                     batch["events"].append(json.loads(body))
                 batch["tasks"] = {key: json.loads(row) for key, row in database.execute("SELECT * FROM tasks")}
                 batch["consumed"] = database.execute("SELECT step,source,id FROM consumed").fetchall()
-                batch["cancel_seq"] = self._cancel_seq(database, allow_legacy=True)
                 tables = {name for (name,) in database.execute(
-                    "SELECT name FROM sqlite_master WHERE name IN ('wakeups','backlog_alerts')",
+                    "SELECT name FROM sqlite_master WHERE name IN ('wakeups','cancellations','discards')",
                 )}
+                if "cancellations" in tables:
+                    batch["cancel_seq"] = self._cancel_seq(database)
+                if "discards" in tables:
+                    batch["discard_seq"] = self._discard_seq(database)
                 if "wakeups" in tables:
                     batch["wakeups"] = {name: json.loads(body) for name, body in database.execute(
                         "SELECT source,body FROM wakeups WHERE NOT EXISTS "
                         "(SELECT 1 FROM events WHERE events.source=wakeups.source AND events.id=wakeups.id) "
                         "ORDER BY source",
                     )}
-                if "backlog_alerts" in tables:
-                    batch["backlog_alerts"] = {name: (level, generation) for name, level, generation in
-                                               database.execute("SELECT * FROM backlog_alerts")}
-                usage = {name: (count, size) for name, count, size in database.execute(
-                    "SELECT source,count(*),sum(length(cast(body AS blob))) "
-                    "FROM events WHERE body <> '' GROUP BY source",
-                )}
         for key, source in controller.sources.items():
             record = batch["sources"].setdefault(key, {"available": source.collect is None})
             observed_at = record.get("observed_at", record.get("checked_at"))
             if source.fresh_for is not None and observed_at is not None and now - observed_at > source.fresh_for:
                 record["available"] = False
-            count, size = usage.get(key, (0, 0))
-            level = record.get("backlog_status")
-            if level and "snapshot" in record and observed_at is not None and now - observed_at > source.every:
-                record["available"] = False
-            if level is None:
-                if count >= EVENT_BACKLOG_LIMIT or size >= EVENT_BACKLOG_BYTES:
-                    level = "full"
-                elif count >= 0.8 * EVENT_BACKLOG_LIMIT or size >= 0.8 * EVENT_BACKLOG_BYTES:
-                    level = "near_limit"
-            batch["backlog"][key] = level
         return batch
 
     def event_signal(self, after):
@@ -361,41 +312,194 @@ class Store:
             (notice["id"], notice.get("target", role), json_text(notice)),
         )
 
-    def commit(self, role, batch, decision, recovery=()):
+    def commit(self, role, batch, decision, recovery=(), *, alert_input=None):
         with self.connect() as database:
             database.execute("BEGIN IMMEDIATE")
-            if self._cancel_seq(database) != batch.get("cancel_seq", 0):
+            if (self._cancel_seq(database) != batch.get("cancel_seq", 0)
+                    or self._discard_seq(database) != batch.get("discard_seq", 0)):
                 return False
             database.executemany(
                 "INSERT INTO tasks VALUES (?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
                 ((key, json_text(task)) for key, task in decision.tasks.items()
                  if task != batch["tasks"].get(key)),
             )
+            self._save_reads(database, decision.read_sources, batch["event_seq"])
             database.executemany("INSERT OR IGNORE INTO consumed VALUES (?,?,?)", decision.consumed)
             for notice in [*decision.notices, *recovery]:
                 self._save_notice(database, role, notice)
-            database.executemany("INSERT INTO backlog_alerts VALUES (?,?,?) ON CONFLICT(source) "
-                                 "DO UPDATE SET level=excluded.level,generation=excluded.generation",
-                                 ((name, *status) for name, status in decision.backlog_alerts.items()))
             trimmed = self._save_check(database, batch, decision)
             for source, ident in decision.retired:
                 row = database.execute("SELECT body FROM events WHERE source=? AND id=?", (source, ident)).fetchone()
                 if row and row[0]:
-                    database.execute("UPDATE events SET body='', fingerprint=? WHERE source=? AND id=?",
-                                     (event_fingerprint(json.loads(row[0])), source, ident))
-                    database.execute("DELETE FROM consumed WHERE source=? AND id=?", (source, ident))
+                    self._release_event(database, source, ident, row[0])
+            if alert_input is not None:
+                application, elapsed = alert_input
+                self._observe_alerts(database, application, batch, decision, elapsed)
             if trimmed:
                 database.execute("PRAGMA incremental_vacuum(65536)").fetchall()
         return True
 
     @staticmethod
-    def _cancel_seq(database, *, allow_legacy=False):
-        try:
-            return database.execute("SELECT coalesce(max(rowid),0) FROM cancellations").fetchone()[0]
-        except sqlite3.OperationalError as error:
-            if allow_legacy and str(error) == "no such table: cancellations":
-                return 0
-            raise
+    def _cancel_seq(database):
+        return database.execute("SELECT coalesce(max(rowid),0) FROM cancellations").fetchone()[0]
+
+    @staticmethod
+    def _discard_seq(database):
+        return database.execute("SELECT coalesce(max(seq),0) FROM discards").fetchone()[0]
+
+    @staticmethod
+    def _save_reads(database, read_sources, through):
+        for step, sources in read_sources.items():
+            if not sources:
+                continue
+            marks = ",".join("?" for _ in sources)
+            seq, = database.execute(
+                f"SELECT max(seq) FROM events WHERE seq<=? AND body<>'' AND source IN ({marks}) "
+                "AND NOT EXISTS (SELECT 1 FROM consumed WHERE step=? AND source=events.source AND id=events.id)",
+                (through, *sources, step),
+            ).fetchone()
+            if seq is not None:
+                database.execute("INSERT INTO event_reads VALUES (?,?) ON CONFLICT(step) DO UPDATE "
+                                 "SET seq=max(event_reads.seq,excluded.seq)", (step, seq))
+
+    @staticmethod
+    def _read_cutoffs(database, steps):
+        reads = dict(database.execute("SELECT step,seq FROM event_reads"))
+        cutoffs = {}
+        for step in steps:
+            seq = reads.get(step.id, 0)
+            for source in step.needs:
+                cutoffs[source] = min(seq, cutoffs.get(source, seq))
+        return cutoffs
+
+    @staticmethod
+    def _release_event(database, source, ident, body, discard_seq=0):
+        database.execute("UPDATE events SET body='', fingerprint=?, discard_seq=? WHERE source=? AND id=?",
+                         (event_fingerprint(json.loads(body)), discard_seq, source, ident))
+        database.execute("DELETE FROM consumed WHERE source=? AND id=?", (source, ident))
+
+    def discard(self, workflow, source, cutoff, reason, *, include_unseen=False):
+        if not reason.strip():
+            raise ValueError("a discard reason is required")
+        if not self.path.is_file():
+            return 0
+        self.initialize()
+        with self.connect() as database:
+            database.execute("BEGIN IMMEDIATE")
+            query = "SELECT seq,id,body FROM events WHERE source=? AND received<? AND body<>''"
+            args = [source, cutoff]
+            if not include_unseen:
+                query += " AND seq<=?"
+                args.append(self._read_cutoffs(database, workflow.steps).get(source, 0))
+            query += " AND seq>? ORDER BY seq LIMIT 128"
+            last = count = 0
+            while events := database.execute(query, (*args, last)).fetchall():
+                if not count:
+                    revision = database.execute("INSERT INTO discards (source,reason) VALUES (?,?)",
+                                                (source, reason)).lastrowid
+                for last, ident, body in events:
+                    self._release_event(database, source, ident, body, revision)
+                count += len(events)
+            return count
+
+    @classmethod
+    def _observe_alerts(cls, database, application, batch, decision, elapsed):
+        controller = application.controller
+        now = batch["now"]
+        states = {(problem, subject): json.loads(record) for problem, subject, record in
+                  database.execute("SELECT problem,subject,record FROM alert_state")}
+        cutoffs = cls._read_cutoffs(database, application.workflow.steps)
+        usage = {}
+        for source in controller.sources:
+            count, unseen, size = database.execute(
+                "SELECT count(*),coalesce(sum(seq>?),0),coalesce(sum(length(cast(body AS blob))),0) "
+                "FROM events WHERE source=? AND body<>''", (cutoffs.get(source, 0), source),
+            ).fetchone()
+            usage[source] = unseen, count - unseen, size
+
+        def update(problem, subject, failing, threshold, counts, error=None):
+            key = problem, subject
+            previous = states.get(key)
+            if not failing and previous is None:
+                return
+            since = previous["since"] if previous else now
+            unseen, unacknowledged, size = counts
+            payload = {
+                "status": "started" if failing else "resolved",
+                "problem": problem, "step" if problem == "callback_failing" else "source": subject,
+                "since": since, "unseen": unseen, "unacknowledged": unacknowledged,
+                "bytes": size, "error": error,
+            }
+            active = previous is not None and "id" in previous
+            duration = previous["elapsed"] + elapsed if previous else 0
+            if (failing and not active and duration >= threshold) or (not failing and active):
+                payload["id"] = uuid.uuid4().hex
+                database.execute(
+                    "INSERT INTO alert_delivery (id,problem,subject,body) VALUES (?,?,?,?)",
+                    (payload["id"], *key, json_text(payload)),
+                )
+            elif active:
+                payload["id"] = previous["id"]
+            if failing:
+                record = {**payload, "elapsed": duration}
+                database.execute("INSERT INTO alert_state VALUES (?,?,?) ON CONFLICT(problem,subject) "
+                                 "DO UPDATE SET record=excluded.record", (*key, json_text(record)))
+            else:
+                database.execute("DELETE FROM alert_state WHERE problem=? AND subject=?", key)
+
+        for source, declaration in controller.sources.items():
+            counts = usage[source]
+            if declaration.collect is not None:
+                error = batch["sources"][source].get("error")
+                update("source_failing", source, error is not None, controller.source_failure_after, counts, error)
+            previous = states.get(("backlog", source))
+            factor = 0.5 if previous and "id" in previous else 1
+            count = counts[0] + counts[1]
+            update("backlog", source,
+                   count >= factor * controller.backlog_events or counts[2] >= factor * controller.backlog_bytes,
+                   0, counts)
+        for step in application.workflow.steps:
+            if step.id in decision.callback_errors:
+                error = decision.callback_errors[step.id]
+                counts = tuple(sum(usage[source][index] for source in step.needs) for index in range(3))
+                update("callback_failing", step.id, error is not None, controller.callback_failure_after, counts, error)
+
+    def next_alert(self, now):
+        with self.connect(readonly=True) as database:
+            row = database.execute(
+                "SELECT body FROM alert_delivery AS pending WHERE retry_at<=? "
+                "AND NOT EXISTS (SELECT 1 FROM alert_delivery AS earlier WHERE earlier.problem=pending.problem "
+                "AND earlier.subject=pending.subject AND earlier.seq<pending.seq) ORDER BY seq LIMIT 1", (now,),
+            ).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def finish_alert_time(self, application, batch, decision, now, elapsed):
+        if elapsed > 0:
+            with self.connect() as database:
+                database.execute("BEGIN IMMEDIATE")
+                self._observe_alerts(database, application, {**batch, "now": now}, decision, elapsed)
+
+    def alert_attempt(self, ident, now, error=None):
+        with self.connect() as database:
+            if error is None:
+                database.execute("DELETE FROM alert_delivery WHERE id=?", (ident,))
+            else:
+                database.execute("UPDATE alert_delivery SET error=?, retry_at=? WHERE id=?",
+                                 (error, now + ALERT_RETRY_SECONDS, ident))
+
+    def alerts(self):
+        if not self.path.is_file():
+            return {}
+        with self.connect(readonly=True) as database:
+            database.execute("BEGIN")
+            if database.execute("SELECT 1 FROM sqlite_master WHERE name='alert_state'").fetchone() is None:
+                return {}
+            active = [json.loads(record) for (record,) in
+                      database.execute("SELECT record FROM alert_state ORDER BY problem,subject")]
+            pending = [{**json.loads(body), "retry_at": retry_at, "delivery_error": error}
+                       for body, retry_at, error in
+                       database.execute("SELECT body,retry_at,error FROM alert_delivery ORDER BY seq")]
+        return {"active": active, "pending": pending} if active or pending else {}
 
     def cancel(self, ident, reason):
         if not reason.strip():
@@ -542,22 +646,42 @@ class Store:
             database.execute("BEGIN")
             history = list(self._read_history(database, query))
             if history and not latest:
+                self._attach_discards(database, history)
                 self._mark_event_gaps(database, history)
         return history
+
+    @staticmethod
+    def _attach_discards(database, history):
+        first = history[0][0].get("discard_seq", 0)
+        last = history[-1][0].get("discard_seq", 0)
+        if first == last:
+            return
+        rows = iter(database.execute(
+            "SELECT discard_seq,source,id FROM events WHERE discard_seq>? AND discard_seq<=? ORDER BY discard_seq,seq",
+            (first, last),
+        ))
+        entry = next(rows, None)
+        for inputs, _ in history:
+            while entry is not None and entry[0] <= inputs.get("discard_seq", 0):
+                inputs.setdefault("discarded_events", []).append(entry[1:])
+                entry = next(rows, None)
 
     @staticmethod
     def _mark_event_gaps(database, history):
         available = {(event["source"], event["id"]) for inputs, _ in history for event in inputs["events"]}
         # The oldest retained check provides the starting state. Previously
         # retired events are outside the comparison unless that check refers to them.
-        ledger = database.execute("SELECT seq,source,id FROM events WHERE seq>? AND seq<=? ORDER BY seq",
+        discard = "discard_seq" if history[-1][0].get("discard_seq") else "0"
+        ledger = database.execute(f"SELECT seq,source,id,{discard} FROM events WHERE seq>? AND seq<=? ORDER BY seq",
                                   (history[0][0]["event_seq"], history[-1][0]["event_seq"]))
-        missing = ((seq, source) for seq, source, ident in ledger if (source, ident) not in available)
+        missing = ((seq, source, revision) for seq, source, ident, revision in ledger
+                   if (source, ident) not in available)
         entry = next(missing, None)
         for inputs, _ in history:
             sources = set(inputs.get("missing_event_sources", ()))
             while entry is not None and entry[0] <= inputs["event_seq"]:
-                sources.add(entry[1])
+                if not entry[2] or entry[2] > inputs.get("discard_seq", 0):
+                    sources.add(entry[1])
                 entry = next(missing, None)
             if sources:
                 inputs["missing_event_sources"] = sorted(sources)

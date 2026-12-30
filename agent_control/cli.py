@@ -4,12 +4,13 @@ import argparse
 from contextlib import contextmanager, redirect_stdout
 import json
 from pathlib import Path
+import re
 import signal
 import sqlite3
 import sys
 import threading
 
-from .api import BACKLOG_REASONS, json_text, positive_seconds, timestamp
+from .api import json_text, name, positive_seconds, timestamp
 from .engine import decide
 from .receiver import MAX_EVENT_BYTES, receive
 from .runner import probe, run, task_for
@@ -43,6 +44,10 @@ def replay(application, history):
     missing = set()
     unknown_gap = False
     for number, (inputs, recorded) in enumerate(history, 1):
+        for source, ident in inputs.get("discarded_events", ()):
+            key = source, ident
+            pending_events.pop(key, None)
+            seen_events.add(key)
         for event in inputs["events"]:
             key = event["source"], event["id"]
             if key not in seen_events:
@@ -95,28 +100,45 @@ def stop_on_signal():
             signal.signal(sig, handler)
 
 
+def duration(value):
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)([smhdw]?)", value)
+    if not match:
+        raise argparse.ArgumentTypeError("expected a positive duration such as 30m or 7d")
+    try:
+        return positive_seconds(float(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600,
+                                                    "d": 86400, "w": 604800}[match[2]])
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
 def parse(argv):
     parser = argparse.ArgumentParser(prog="agent-control", description=__doc__)
     parser.add_argument("control", help="project controller script (or init to generate a skeleton)")
     parser.add_argument("mode", nargs="?", default="watch",
-                        choices=("watch", "wait", "check", "pending", "task", "cancel", "explain", "replay", "emit"))
-    parser.add_argument("item", nargs="?", help="task identifier or step id")
+                        choices=("watch", "wait", "check", "pending", "task", "cancel", "discard", "explain", "replay", "emit"))
+    parser.add_argument("item", nargs="?", help="task identifier, step id or source")
     parser.add_argument("--state", type=Path, help="SQLite state path (default: per project and role)")
     parser.add_argument("--interval", type=float, default=60, help="maximum seconds between checks")
     parser.add_argument("--timeout", type=float, help="wait exits 3 when this many seconds elapse")
     parser.add_argument("--listen", type=int, metavar="PORT", help="receive local HTTP POST /events")
     parser.add_argument("--probe", action="store_true", help="check: query sources, including configured commands")
     parser.add_argument("--event-file", type=Path, help="emit: read event JSON from this file instead of stdin")
-    parser.add_argument("--reason", help="cancel: record why this task is being cancelled")
+    parser.add_argument("--reason", help="record why a task is cancelled or events are discarded")
+    parser.add_argument("--older-than", type=duration, help="discard: only events received before this age")
+    parser.add_argument("--include-unseen", action="store_true", help="discard: also remove events with unread work")
     args = parser.parse_args(argv)
-    if args.mode in {"task", "cancel"} and not args.item:
+    if args.mode in {"task", "cancel", "discard"} and not args.item:
         parser.error(f"{args.mode} requires an identifier")
-    if args.item is not None and args.mode not in {"task", "cancel", "explain"}:
-        parser.error("only task, cancel and explain take an item argument")
-    if args.mode == "cancel" and not (args.reason or "").strip():
-        parser.error("cancel requires a nonempty --reason")
-    if args.mode != "cancel" and args.reason is not None:
-        parser.error("--reason is used with cancel")
+    if args.item is not None and args.mode not in {"task", "cancel", "discard", "explain"}:
+        parser.error("only task, cancel, discard and explain take an item argument")
+    if args.mode in {"cancel", "discard"} and not (args.reason or "").strip():
+        parser.error(f"{args.mode} requires a nonempty --reason")
+    if args.mode not in {"cancel", "discard"} and args.reason is not None:
+        parser.error("--reason is used with cancel or discard")
+    if args.mode == "discard" and args.older_than is None:
+        parser.error("discard requires --older-than")
+    if args.mode != "discard" and (args.older_than is not None or args.include_unseen):
+        parser.error("--older-than and --include-unseen are used with discard")
     if args.mode != "check" and args.probe:
         parser.error("--probe is used with check")
     if args.mode not in {"watch", "wait"} and args.listen is not None:
@@ -172,10 +194,17 @@ def main(argv=None):
             emit_json(present_task(task_for(store, role, args.item), args.item))
         elif args.mode == "cancel":
             emit_json(present_task(store.cancel(args.item, args.reason), args.item))
+        elif args.mode == "discard":
+            source = name(args.item)
+            count = store.discard(application.workflow, source, timestamp() - args.older_than, args.reason,
+                                  include_unseen=args.include_unseen)
+            emit_json({"source": source, "discarded": count})
         elif args.mode == "pending":
             emit_json([present_task(task, task["id"]) for task in store.tasks()
                        if task["state"] not in {"done", "cancelled", "notified"}])
         elif args.mode == "check":
+            if application.controller.alert_handler is None:
+                print("agent-control: no on_alert handler registered; alerts go to stderr and explain", file=sys.stderr)
             if args.probe:
                 with redirect_stdout(sys.stderr):
                     result = probe(application, store.batch(application.controller, timestamp()))
@@ -184,20 +213,16 @@ def main(argv=None):
                 emit_json({"role": role, "steps": [step.id for step in application.workflow.steps]})
         elif args.mode == "explain":
             previous = store.history(latest=True)
-            if not previous:
-                emit_json({"checked_at": None, "reasons": {}})
-            else:
+            explanation = {"checked_at": None, "reasons": {}}
+            if previous:
                 inputs, result = previous[0]
                 reasons = result["reasons"]
-                sources = None
                 if args.item:
                     reasons = {args.item: reasons.get(args.item)}
-                    sources = next((step.needs for step in application.workflow.steps if step.id == args.item), ())
-                backlog = {name: {"level": level, "reason": BACKLOG_REASONS[level]}
-                           for name, level in inputs.get("backlog", {}).items()
-                           if level and (sources is None or name in sources)}
-                emit_json({"checked_at": inputs["now"], "reasons": reasons,
-                           **({"backlog": backlog} if backlog else {})})
+                explanation = {"checked_at": inputs["now"], "reasons": reasons}
+            if alerts := store.alerts():
+                explanation["alerts"] = alerts
+            emit_json(explanation)
         elif args.mode == "replay":
             with redirect_stdout(sys.stderr):
                 comparison = replay(application, store.history())
