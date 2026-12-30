@@ -1,0 +1,5 @@
+{
+  "github-ccx": {
+    "pr.review_requested": "@workflow.md#派审核"
+  }
+}

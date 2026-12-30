@@ -2,13 +2,14 @@
 
 import os
 
-from agent_control import Candidate, Controller, Event, Outcome, SourceResult
+from agent_control import Controller, Event, Outcome, SourceResult
 from legacy_events import gh_api, github_account, signed, status_labels
 
 
 SOURCE = "github-ccx"
+REVIEW_REQUESTED = "pr.review_requested"
 REPO = os.environ.get("CCX_REPO", "ccx-lang/ccx")
-controller = Controller("lead")
+controller = Controller("lead", event_table="events.json")
 
 
 def review_request(repo, number):
@@ -40,32 +41,22 @@ def collect(cursor, checked_at):
         head = pull["head"]["sha"]
         item = {"number": number, "head": head, "url": pull["html_url"],
                 "review_requested": "status:review" in status_labels(pull)}
-        pulls[str(number)] = item
+        row = pulls[str(number)] = {"data": item}
         if item["review_requested"] and (request := review_request(REPO, number)):
             key = f"{request['id']}:{head}"
             item.update(request=key, verdict=latest_verdict(REPO, account, number, head, request["created_at"]))
-            events.append(Event(SOURCE, key, "pr.review_requested", {"number": number, "head": head},
+            if item["verdict"] is None:
+                row.update(key=key, event=REVIEW_REQUESTED, message={"pull": f"#{number}"})
+            events.append(Event(SOURCE, key, REVIEW_REQUESTED, {"number": number, "head": head},
                                 request["created_at"]))
     return SourceResult(snapshot=pulls, events=tuple(events))
 
 
-controller.source(SOURCE, collect, every=60, fresh_for=180)
-
-
-@controller.condition
-def ready_for_review(ctx):
-    events = {event.id: event.key for event in ctx.events}
-    for item in ctx.snapshots[SOURCE].values():
-        key = item.get("request")
-        if key and item["verdict"] is None:
-            yield Candidate(key, item, consumes=(events[key],) if key in events else ())
-
-
-@controller.track
-def review_recorded(task, ctx):
-    item = ctx.snapshots[SOURCE].get(str(task["data"]["number"]))
-    if item is None or not item["review_requested"]:
+def review_recorded(task, snapshot):
+    row = snapshot.get(str(task["data"]["number"]))
+    if row is None or not row["data"]["review_requested"]:
         return Outcome("cancelled", "PR closed or review request withdrawn")
+    item = row["data"]
     if "request" not in item:
         return Outcome("unknown")
     if item["request"] != task["key"]:
@@ -73,3 +64,6 @@ def review_recorded(task, ctx):
     if item["verdict"] is not None:
         return Outcome("done", item["verdict"])
     return Outcome()
+
+
+controller.source(SOURCE, collect, every=60, fresh_for=180, status=review_recorded)

@@ -1,9 +1,7 @@
-from contextlib import redirect_stdout
 from io import StringIO
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -13,9 +11,9 @@ from unittest.mock import patch
 from agent_control import Candidate, Controller, Event, Outcome, SourceResult, command
 from agent_control.engine import decide
 from agent_control.receiver import receive
-from agent_control.runner import flush_notices
+from agent_control.runner import flush_notices, public_notice
 from agent_control.store import ConflictingEvent, Store
-from agent_control.workflow import Application, parse_workflow
+from agent_control.workflow import Application, load_application, parse_workflow
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -273,8 +271,12 @@ class RuntimeTest(unittest.TestCase):
 class CCXTest(unittest.TestCase):
     def test_reuses_legacy_reader_and_follows_current_review(self):
         example = ROOT / "examples" / "ccx"
-        with patch.object(sys, "path", [str(example), *sys.path]), redirect_stdout(StringIO()):
-            ns = runpy.run_path(str(example / "control.py"))
+        cwd = Path.cwd()
+        try:
+            with patch.object(sys, "path", sys.path.copy()):
+                app = load_application(example / "control.py")
+        finally:
+            os.chdir(cwd)
         request_time = "2026-12-28T17:00:00Z"
         responses = {
             "user": [{"login": "ccx"}],
@@ -290,17 +292,43 @@ class CCXTest(unittest.TestCase):
                  "user": {"login": "ccx"}, "body": "角色：审核\n结论：通过"},
             ],
         }
-        collect = ns["collect"]
+        collect = app.controller.sources["github-ccx"].collect
 
         def fake(path):
             return responses[path if path == "user" else path.split("/", 3)[3]]
 
-        with patch.dict(collect.__globals__, {"gh_api": fake}):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(collect.__globals__, {"gh_api": fake}):
+            store = Store(Path(directory) / "state.sqlite3")
+            store.initialize()
+
+            def check(observation, now):
+                store.collect("github-ccx", observation, now)
+                batch = store.batch(app.controller, now)
+                decision = decide(app, batch)
+                self.assertTrue(store.commit(app.controller.role, batch, decision))
+                return decision
+
             first = collect(None, 0)
             self.assertEqual(first.events[0].id, "4:current")
-            self.assertIsNone(first.snapshot["42"]["verdict"])
+            started = check(first, 0)
+            notice, = started.notices
+            task = started.tasks[notice["task"]]
+            self.assertEqual(public_notice(notice, task, task["step_ref"], app.controller.role),
+                             {"task": notice["task"], "step": "@workflow.md#派审核",
+                              "event": "pr.review_requested", "message": {"pull": "#42"}})
+            self.assertIsNone(task["data"]["verdict"])
             responses["pulls/42/reviews?per_page=100"][0]["commit_id"] = "current"
-            self.assertEqual(collect(None, 1).snapshot["42"]["verdict"], "结论：通过")
+            reviewed = check(collect(None, 1), 1).tasks[notice["task"]]
+            self.assertEqual((reviewed["state"], reviewed["detail"]), ("done", "结论：通过"))
+
+            pull = responses["pulls?state=open&per_page=100"][0]
+            pull["head"]["sha"] = "next"
+            followup = check(collect(None, 2), 2)
+            next_notice, = followup.notices
+            self.assertEqual(followup.tasks[next_notice["task"]]["key"], "4:next")
+            pull["labels"] = []
+            withdrawn = check(collect(None, 3), 3)
+            self.assertEqual(withdrawn.tasks[next_notice["task"]]["state"], "cancelled")
 
 
 if __name__ == "__main__":
