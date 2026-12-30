@@ -60,23 +60,11 @@ python3 $app implementer git push origin feat/topic
 
 没有运行 `webhook.py` 的机器每 60 秒查询 GitHub，无需准备 Webhook Secret。启停接收器时，正在运行的角色监听可以继续工作。每个 App 有一个 Webhook 地址。角色分布在不同机器时，各机器选本机角色的 App，配置自己的 Secret 和隧道地址。所有角色在同一台机器时，只配置一个 App。
 
-1. 准备一串随机字符串作为 Webhook Secret。在运行 Webhook 接收器的机器执行下列命令，按提示输入同一串 Secret。输入不回显，文件以 `600` 权限创建，路径位于私钥目录。
+1. 在运行 Webhook 接收器的机器执行下列命令。命令把 32 个随机字节编码成十六进制字符串，直接保存为私钥目录里的 `webhook.secret`，文件权限为 `600`。如果文件已存在，命令报错并保留原文件。若文件为空，删除该空文件后重新执行。[OpenSSL 随机数命令](https://docs.openssl.org/3.5/man1/openssl-rand/)
 
    ```sh
-   python3 -B - <<'PY'
-   from getpass import getpass
-   import os
-   from pathlib import Path
-
-   directory = Path(os.environ.get("AGENT_CONTROL_KEYS", "~/.config/ccx-agent")).expanduser()
-   directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-   secret = getpass("GitHub Webhook Secret: ").strip()
-   if not secret:
-       raise SystemExit("Webhook Secret cannot be empty")
-   fd = os.open(directory / "webhook.secret", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-   with os.fdopen(fd, "w", encoding="utf-8") as file:
-       file.write(secret)
-   PY
+   key_dir="${AGENT_CONTROL_KEYS:-$HOME/.config/ccx-agent}"
+   (umask 077; set -C; mkdir -p "$key_dir" && openssl rand -hex 32 > "$key_dir/webhook.secret")
    ```
 
 2. 在两个终端分别启动接收器与 HTTPS 隧道。把 `YOUR-DOMAIN` 换成实际隧道域名。复用其他仓库时，接收器和角色监听设置相同的 `AGENT_CONTROL_REPO=OWNER/REPO`。
@@ -89,6 +77,6 @@ python3 $app implementer git push origin feat/topic
    ngrok http 8080 --url https://YOUR-DOMAIN
    ```
 
-3. 在为本机选定的 App 上启用 Webhook。把 **Webhook URL** 设为 `https://YOUR-DOMAIN/webhook`，**Content type** 设为 `application/json`，填写同一串 **Secret**。主管或实现者 App 订阅 **Issues**、**Pull request**、**Pull request review**。审核者 App 订阅 **Pull request** 和 **Pull request review** 即可。保存后在 **Recent deliveries** 检查 `ping` 是否返回 `204`。 [创建 Webhook](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks) · [验证投递签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+3. 在为本机选定的 App 上启用 Webhook。把 **Webhook URL** 设为 `https://YOUR-DOMAIN/webhook`，**Content type** 设为 `application/json`。在本机编辑器打开刚生成的 `webhook.secret`，复制十六进制字符串本身并粘贴到 App 的 **Secret** 字段。主管或实现者 App 订阅 **Issues**、**Pull request**、**Pull request review**。审核者 App 订阅 **Pull request** 和 **Pull request review** 即可。保存后在 **Recent deliveries** 检查 `ping` 是否返回 `204`。 [创建 Webhook](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks) · [验证投递签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
 接收器绑定 `127.0.0.1:8080`，限制请求体为 1 MiB、读取时间为 5 秒。有效投递通过本地信号唤醒同一用户、同一仓库的角色监听。GitHub 不会自动重投失败的投递，监听仍按 60 秒查询兜底。 [运行进程与唤醒流程](github-collaboration.md#webhook-与定时查询) · [失败投递处理](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
