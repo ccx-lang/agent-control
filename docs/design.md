@@ -286,7 +286,7 @@ work: 1
 | `agent-control CONTROL pending` | 读取已记录的未完成任务 |
 | `agent-control CONTROL task ID` | 读取任务状态。未结束的任务同时返回行动目标、文档引用和数据，包括已阻塞或暂缓的任务 |
 | `agent-control CONTROL cancel ID --reason 原因` | 手动关闭未结束的遗留任务，持久保存取消原因 |
-| `agent-control CONTROL discard SOURCE --older-than 7d --reason 原因` | 清理指定源的已读旧事件并记录原因。加 `--include-unseen` 才包含未读事件 |
+| `agent-control CONTROL discard SOURCE --older-than 7d --reason 原因` | 清理指定源的已读旧事件并记录原因。加 `--include-unseen` 才包含未读事件。源既未注册也没有事件记录时报错并列出已注册的源 |
 | `agent-control CONTROL replay` | 用记录的检查输入和时间比较流程规则修改前后的结果 |
 
 状态默认保存在 Git 公共目录的 `agent-control/角色名.sqlite3`，各工作树共用。不在 Git 仓库中时，保存在用户状态目录中以项目路径区分的位置。`--state` 可以指定数据库文件。同一状态库只允许一个监听，包括 `wait`。
