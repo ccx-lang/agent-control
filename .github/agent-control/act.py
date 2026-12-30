@@ -180,7 +180,7 @@ def review(args):
     if args.action == "request-changes" and args.comments:
         body["comments"] = json.loads(Path(args.comments).read_text(encoding="utf-8"))
     api(args.role, "POST", f"repos/{REPO}/pulls/{args.number}/reviews", body)
-    return args.number, raw["status"]
+    return args.number, f"{event}; the lead continues"
 
 
 def send_back(args):
@@ -240,6 +240,13 @@ def merge(args):
     return args.number, "merged"
 
 
+def add_comment(args):
+    raw = item(args, None)
+    require(args.role != "reviewer" or raw["kind"] == "pull", "the reviewer comments on pull requests only")
+    comment(args, read_text(args.body_file))
+    return args.number, raw["status"]
+
+
 def block(args):
     raw = item(args, None)
     require(raw["status"] not in {None, "status:blocked"}, f"#{args.number} has {raw['status'] or 'no status label'}")
@@ -266,10 +273,12 @@ ACTIONS = {
     "ready": (("lead",), ready, "make an existing Issue ready to claim", ()),
     "claim": (("implementer",), claim, "claim a ready Issue, or confirm an earlier claim", ()),
     "open": (("implementer",), open_pull, "push the current branch and open a pull request for an Issue",
-             (TITLE, BODY, ("--base", {"default": "main"}))),
+             (("--base", {"required": True, "metavar": "BRANCH", "help": "the branch that the Issue names"}), TITLE, BODY)),
     "submit": (("implementer",), submit, "push the revision of a returned pull request and ask for review", (BODY,)),
     "approve": (("reviewer",), review, "approve the reviewed commit", (HEAD, BODY)),
     "request-changes": (("reviewer",), review, "ask for changes to the reviewed commit", (HEAD, BODY, COMMENTS)),
+    "comment": (("lead", "implementer", "reviewer"), add_comment,
+                "comment on an open item without changing its status", (BODY,)),
     "return": (("lead",), send_back, "return a pull request to the implementer", (BODY,)),
     "release": (("lead",), release, "release an approved pull request for merging", ()),
     "merge": (("lead",), merge, "merge a released pull request and clean up", (BODY,)),
@@ -280,7 +289,7 @@ ACTIONS = {
 
 
 def parse(arguments):
-    listing = "\n".join(f"  {'/'.join(roles):17} {name:16} {text}" for name, (roles, _, text, _) in ACTIONS.items())
+    listing = "\n".join(f"  {'all' if len(roles) == 3 else '/'.join(roles):17} {name:16} {text}" for name, (roles, _, text, _) in ACTIONS.items())
     parser = argparse.ArgumentParser(prog="act.py", epilog=f"actions:\n{listing}",
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("role", choices=("lead", "implementer", "reviewer"))
@@ -305,8 +314,10 @@ def main(arguments=None):
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
         return 1
+    # GitHub redirects between both forms when a comment, block or unblock was on the other kind.
+    on_issue = args.action in {"create", "ready", "claim", "comment", "block", "unblock"}
     print(json.dumps({"action": args.action, "number": number, "status": status,
-                      "url": f"https://github.com/{REPO}/issues/{number}"}))
+                      "url": f"https://github.com/{REPO}/{'issues' if on_issue else 'pull'}/{number}"}))
     return 0
 
 

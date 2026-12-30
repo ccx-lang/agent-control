@@ -9,8 +9,8 @@
 
 1. 领取，或确认是自己已领取的：`python3 .github/agent-control/act.py implementer claim N`
 2. 在功能分支上实现、测试并提交。
-3. 推送并开 PR：`python3 .github/agent-control/act.py implementer open N --title 标题 --body-file FILE`
-4. 做不下去时：`python3 .github/agent-control/act.py implementer block N --body-file FILE`
+3. 推送并开 PR：`python3 .github/agent-control/act.py implementer open N --base 目标分支 --title 标题 --body-file FILE`
+4. 需要主管决定才能继续时，写明问题和建议：`python3 .github/agent-control/act.py implementer block N --body-file FILE`
 
 ## 修改 PR
 - id: revise-pr

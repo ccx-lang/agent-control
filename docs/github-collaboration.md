@@ -53,7 +53,7 @@ codex-monitor --watch --name "GitHub 协作 $role" -- \
   agent-control "$control" --state "$state"
 ```
 
-Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后台监控时，反复运行 `agent-control "$control" wait --timeout 120 --state "$state"`，退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限。通知里的 `@github-skills.md#章节` 指 `.github/agent-control/` 下的文件。
+Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后台监控时，反复运行 `agent-control "$control" wait --timeout 120 --state "$state"`，退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限，每条命令只运行一次 `wait`。通知里的 `@github-skills.md#章节` 指 `.github/agent-control/` 下的文件。
 
 监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 

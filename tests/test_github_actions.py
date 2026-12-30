@@ -157,7 +157,7 @@ class GitHubActionTest(unittest.TestCase):
 
     def opened(self):
         self.act("implementer", "claim", 1, body=False)
-        self.act("implementer", "open", 1, "--title", "feat: Topic")
+        self.act("implementer", "open", 1, "--base", "main", "--title", "feat: Topic")
 
     def approved(self):
         self.opened()
@@ -207,8 +207,8 @@ class GitHubActionTest(unittest.TestCase):
         for change, message in (({"branch": "main"}, "switch to a feature branch"), ({"branch": ""}, "detached"),
                                 ({"status": " M file"}, "commit the changes first")):
             with self.subTest(change=change), patch.dict(self.checkout, change):
-                self.act("implementer", "open", 1, "--title", "feat: Topic", refused=message)
-        self.act("implementer", "open", 1, "--title", "feat: Topic")
+                self.act("implementer", "open", 1, "--base", "main", "--title", "feat: Topic", refused=message)
+        self.act("implementer", "open", 1, "--base", "main", "--title", "feat: Topic")
         self.act("lead", "return", 2)
         with patch.dict(self.checkout, {"branch": "other"}):
             self.act("implementer", "submit", 2, refused="switch to feat/topic")
@@ -273,6 +273,12 @@ class GitHubActionTest(unittest.TestCase):
         self.act("lead", "unblock", 1, "--to", "review", refused="--to must be in-progress or ready")
         self.act("lead", "unblock", 1, "--to", "ready")
         self.assertEqual(self.hub.status(1), ["status:ready"])
+
+    def test_comment_keeps_the_status(self):
+        self.act("implementer", "comment", 1)
+        self.assertEqual(self.hub.comments[1][-1]["body"], "说明")
+        self.assertEqual(self.hub.status(1), ["status:ready"])
+        self.act("reviewer", "comment", 1, refused="on pull requests only")
 
     def test_empty_text_is_refused(self):
         self.text.write_text(" \n", encoding="utf-8")
