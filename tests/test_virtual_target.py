@@ -1,5 +1,6 @@
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -8,6 +9,9 @@ from unittest.mock import patch
 from wsgiref.util import setup_testing_defaults
 
 from agent_control import Event
+from agent_control.engine import decide
+from agent_control.store import Store
+from agent_control.workflow import load_application
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "scenarios"
@@ -82,6 +86,51 @@ class VirtualTargetTest(unittest.TestCase):
         self.action("personal", "payment-01", "approve", {"approval": "approved"}, actor="owner")
         receipt = self.action("personal", "payment-01", "pay")["record"]["actions"]["pay"]["receipt"]
         self.assertEqual(receipt, "demo-receipt-payment-01")
+
+    def test_negative_responses_do_not_grant_permission_to_finish(self):
+        self.call("/support/seed", method="POST")
+        self.action("support", "ticket-100", "route-ticket", {"queue": "access"})
+        self.action("support", "ticket-100", "send-reply", {"reply": "请重试。"})
+        self.action("support", "ticket-100", "confirm-resolution", {"confirmation": "not_satisfied"}, actor="customer")
+        self.action("support", "ticket-100", "close-ticket", {"summary": "拟结案"}, expected=409)
+        self.call("/personal/seed", method="POST")
+        self.action("personal", "shopping-01", "prepare-cart", {"item": "纸", "quoted_total": 19})
+        self.action("personal", "shopping-01", "approve", {"approval": "refused"}, actor="owner")
+        self.action("personal", "shopping-01", "place-order", expected=409)
+        self.action("personal", "payment-01", "prepare-payment", {"payee": "虚拟供水服务", "amount": 18})
+        self.action("personal", "payment-01", "approve", {"approval": "refused"}, actor="owner")
+        self.action("personal", "payment-01", "pay", expected=409)
+
+    def test_scheduled_work_waits_for_its_start_and_completes(self):
+        self.target.seed("personal", records=[("scheduled", "work", "定时工作", {"start_at": 10})])
+        cwd = Path.cwd()
+        try:
+            with patch.dict(os.environ, {"AGENT_CONTROL_DEMO_DB": str(self.target.path)}), \
+                    patch.object(sys, "path", sys.path.copy()):
+                os.environ.pop("AGENT_CONTROL_DEMO_URL", None)
+                app = load_application(EXAMPLES / "personal.py")
+        finally:
+            os.chdir(cwd)
+        state = Store(self.target.path.with_name("controller.sqlite3"))
+        state.initialize()
+        source = app.controller.sources["personal"]
+
+        def check(now):
+            state.collect("personal", source.collect(state.cursor("personal"), now), now)
+            batch = state.batch(app.controller, now)
+            result = decide(app, batch)
+            self.assertTrue(state.commit(app.controller.role, batch, result))
+            return result
+
+        self.assertEqual(check(9).notices, [])
+        started = check(10)
+        notice, = started.notices
+        task = started.tasks[notice["task"]]
+        self.assertEqual(task["event"], "personal.record-plan")
+        self.assertEqual(task["message"], {"record": "scheduled"})
+        self.assertEqual(check(11).notices, [])
+        self.target.act("personal", "scheduled", "record-plan", {"next_action": "形成方案"})
+        self.assertEqual(check(12).tasks[notice["task"]]["state"], "done")
 
 
 if __name__ == "__main__":

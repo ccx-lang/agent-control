@@ -61,12 +61,13 @@ class VirtualTarget:
         db.execute("INSERT INTO events (scenario,body) VALUES (?,?)", (scenario, encode(event)))
         return event
 
-    def seed(self, scenario):
+    def seed(self, scenario, *, records=None):
+        defaults = FIXTURES[scenario]
         self.initialize()
         created = []
         with self.connect(writable=True) as db:
             db.execute("BEGIN IMMEDIATE")
-            for ident, kind, title, facts in FIXTURES[scenario]:
+            for ident, kind, title, facts in defaults if records is None else records:
                 item = {"id": ident, "kind": kind, "title": title, "facts": facts, "revision": 0, "actions": {}}
                 inserted = db.execute("INSERT OR IGNORE INTO items VALUES (?,?,?)",
                                       (scenario, ident, encode(item))).rowcount

@@ -1,7 +1,5 @@
 ## 邮件
 - 编号: email
-- 条件: request_draft_reply
-- 完成: track_draft_reply
 - 依赖: personal
 - 技能: @personal-skills.md#email
 
@@ -9,8 +7,6 @@
 
 ## 日程
 - 编号: calendar
-- 条件: request_reserve_slot
-- 完成: track_reserve_slot
 - 依赖: personal
 - 技能: @personal-skills.md#calendar
 
@@ -18,8 +14,6 @@
 
 ## 购物
 - 编号: shopping
-- 条件: request_prepare_cart
-- 完成: track_prepare_cart
 - 依赖: personal
 - 技能: @personal-skills.md#shopping
 
@@ -27,8 +21,6 @@
 
 ## 确认后下单
 - 编号: order
-- 条件: request_place_order
-- 完成: track_place_order
 - 依赖: personal
 - 技能: @personal-skills.md#order
 
@@ -36,8 +28,6 @@
 
 ## 工作
 - 编号: work
-- 条件: request_record_plan
-- 完成: track_record_plan
 - 依赖: personal
 - 技能: @personal-skills.md#work
 
@@ -45,8 +35,6 @@
 
 ## 生活
 - 编号: life
-- 条件: request_set_reminder
-- 完成: track_set_reminder
 - 依赖: personal
 - 技能: @personal-skills.md#life
 
@@ -54,8 +42,6 @@
 
 ## 账单
 - 编号: bill
-- 条件: request_verify_bill
-- 完成: track_verify_bill
 - 依赖: personal
 - 技能: @personal-skills.md#bill
 
@@ -63,8 +49,6 @@
 
 ## 保险
 - 编号: insurance
-- 条件: request_record_checklist
-- 完成: track_record_checklist
 - 依赖: personal
 - 技能: @personal-skills.md#insurance
 
@@ -72,8 +56,6 @@
 
 ## 缴费准备
 - 编号: prepare-payment
-- 条件: request_prepare_payment
-- 完成: track_prepare_payment
 - 依赖: personal
 - 技能: @personal-skills.md#prepare-payment
 
@@ -81,8 +63,6 @@
 
 ## 确认后缴费
 - 编号: pay
-- 条件: request_pay
-- 完成: track_pay
 - 依赖: personal
 - 技能: @personal-skills.md#pay
 

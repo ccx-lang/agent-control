@@ -1,0 +1,14 @@
+{
+  "personal": {
+    "personal.draft-reply": "@personal.workflow.md#邮件",
+    "personal.reserve-slot": "@personal.workflow.md#日程",
+    "personal.prepare-cart": "@personal.workflow.md#购物",
+    "personal.place-order": "@personal.workflow.md#确认后下单",
+    "personal.record-plan": "@personal.workflow.md#工作",
+    "personal.set-reminder": "@personal.workflow.md#生活",
+    "personal.verify-bill": "@personal.workflow.md#账单",
+    "personal.record-checklist": "@personal.workflow.md#保险",
+    "personal.prepare-payment": "@personal.workflow.md#缴费准备",
+    "personal.pay": "@personal.workflow.md#确认后缴费"
+  }
+}

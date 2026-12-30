@@ -36,8 +36,9 @@ ACTIONS = {
             "route-ticket": Action(("queue",)),
             "send-reply": Action(("reply",), ("route-ticket",)),
             "confirm-resolution": Action(("confirmation",), ("send-reply",), actor="customer",
-                                         choices=(("confirmation", ("confirmed",)),)),
-            "close-ticket": Action(("summary",), ("confirm-resolution",)),
+                                         choices=(("confirmation", ("confirmed", "not_satisfied")),)),
+            "close-ticket": Action(("summary",), ("confirm-resolution",),
+                                   gates=(("confirm-resolution", "confirmation", "confirmed"),)),
         },
     },
     "personal": {
@@ -46,8 +47,9 @@ ACTIONS = {
         "shopping": {
             "prepare-cart": Action(("item", "quoted_total")),
             "approve": Action(("approval",), ("prepare-cart",), actor="owner",
-                              choices=(("approval", ("approved",)),)),
-            "place-order": Action((), ("approve",), result_id=("order_id", "demo-order")),
+                              choices=(("approval", ("approved", "refused")),)),
+            "place-order": Action((), ("approve",), gates=(("approve", "approval", "approved"),),
+                                  result_id=("order_id", "demo-order")),
         },
         "work": {"record-plan": Action(("next_action",))},
         "life": {"set-reminder": Action(("reminder_time",))},
@@ -58,8 +60,9 @@ ACTIONS = {
         "payment": {
             "prepare-payment": Action(("payee", "amount"), facts=(("payee", "payee"), ("amount", "amount"))),
             "approve": Action(("approval",), ("prepare-payment",), actor="owner",
-                              choices=(("approval", ("approved",)),)),
-            "pay": Action((), ("approve",), result_id=("receipt", "demo-receipt")),
+                              choices=(("approval", ("approved", "refused")),)),
+            "pay": Action((), ("approve",), gates=(("approve", "approval", "approved"),),
+                          result_id=("receipt", "demo-receipt")),
         },
     },
 }
