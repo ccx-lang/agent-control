@@ -3,7 +3,10 @@
     "enabled": true,
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
-    "autoAllowBashIfSandboxed": false
+    "autoAllowBashIfSandboxed": false,
+    "filesystem": {
+      "allowWrite": ["~/.local/state/agent-control"]
+    }
   },
   "permissions": {
     "allow": [

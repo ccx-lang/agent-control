@@ -25,16 +25,52 @@ class SessionPermissionsTest(unittest.TestCase):
 
     def test_documented_workflow_commands_match_the_bash_rules(self):
         skill = (ROOT / ".github/agent-control/github-skills.md").read_text(encoding="utf-8")
-        actions = re.findall(r"`([^`]*\.github/agent-control/act\.py [^`\n]+)`", skill)
-        self.assertTrue(actions)
-        for command in actions:
-            for role in ROLES if " ROLE " in command else (None,):
-                with self.subTest(command=command, role=role):
+        self.assertEqual(self.unmatched_skill_commands(skill), [])
+
+    def unmatched_skill_commands(self, skill):
+        # Inline examples have a program and arguments. A bare command name in prose is a reference.
+        blocks = re.findall(r"^ *```(?:sh|bash|zsh|shell)?[ \t]*\n(.*?)^ *``` *$|`([a-z./][^`\s]*[ \t]+[^`\n]+)`",
+                            skill, re.M | re.S)
+        self.assertTrue(blocks)
+        unmatched = []
+        for fenced, standalone in blocks:
+            for command in re.split(r"\n|[;&|]+", fenced or standalone):
+                command = command.strip()
+                if not command or command.startswith("#"):
+                    continue
+                for role in ROLES if " ROLE " in command else (None,):
                     selected = command.replace(" ROLE ", f" {role} ") if role else command
-                    self.assertTrue(self.is_allowed(selected), selected)
-        for lines in re.findall(r"`(git (?:fetch|worktree) [^`\n]+)`", skill):
-            for command in lines.split(" && "):
-                self.assertTrue(self.is_allowed(command), command)
+                    if not self.is_allowed(selected):
+                        unmatched.append(selected)
+        return unmatched
+
+    def test_new_program_in_skill_is_checked(self):
+        skill = (ROOT / ".github/agent-control/github-skills.md").read_text(encoding="utf-8")
+        addition = "\n```sh\ngit fetch origin main && gh repo view\n```\n\n`printf status`\n\n查看 `gh issue view 45`。\n"
+        self.assertEqual(self.unmatched_skill_commands(skill + addition),
+                         ["gh repo view", "printf status", "gh issue view 45"])
+
+    def test_codex_prompts_for_canonical_and_reviewed_git_spellings(self):
+        rules = (ROOT / ".codex/rules/agent-control.rules").read_text(encoding="utf-8")
+        prefixes = [ast.literal_eval(keyword.value) for statement in ast.parse(rules).body
+                    for keyword in statement.value.keywords if keyword.arg == "pattern"]
+        for command in ("git push origin main", "git -C . push origin main", "git --no-pager push",
+                        "gh repo view", "/opt/homebrew/bin/gh repo view", "/usr/local/bin/gh repo view"):
+            with self.subTest(command=command):
+                words = command.split()
+                self.assertTrue(any(len(words) >= len(prefix) and all(
+                    word in option if isinstance(option, list) else word == option
+                    for word, option in zip(words, prefix)
+                ) for prefix in prefixes))
+
+    def test_listener_uses_the_default_user_state_scope_in_both_profiles(self):
+        state_dir = "~/.local/state/agent-control"
+        self.assertEqual(self.settings["sandbox"]["filesystem"]["allowWrite"], [state_dir])
+        codex = (ROOT / ".codex/config.toml").read_text(encoding="utf-8")
+        self.assertIn(f'"{state_dir}" = "write"', codex)
+        doc = (ROOT / "docs/github-collaboration.md").read_text(encoding="utf-8")
+        self.assertIn('"$HOME/.local/state/agent-control/OWNER/REPO/implementer.sqlite3"', doc)
+        self.assertRegex(doc, r"codex-monitor --watch[^\n]+-- \\\n\s+agent-control ")
 
     def test_listener_examples_match_all_roles(self):
         doc = (ROOT / "docs/github-collaboration.md").read_text(encoding="utf-8")

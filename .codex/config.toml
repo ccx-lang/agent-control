@@ -3,9 +3,22 @@ default_permissions = "agent-control-github"
 [features]
 network_proxy = true
 
+[shell_environment_policy]
+exclude = [
+    "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+    "GH_CONFIG_DIR", "SSH_AUTH_SOCK", "GIT_ASKPASS",
+]
+
 [permissions.agent-control-github]
 description = "Local GitHub collaboration inside the project sandbox."
 extends = ":workspace"
+
+[permissions.agent-control-github.filesystem]
+"~/.local/state/agent-control" = "write"
+"~/.config/gh" = "deny"
+"~/.git-credentials" = "deny"
+"~/.config/git/credentials" = "deny"
+"~/.netrc" = "deny"
 
 [permissions.agent-control-github.filesystem.":workspace_roots"]
 ".git" = "write"

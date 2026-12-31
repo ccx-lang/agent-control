@@ -56,18 +56,17 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 运行监听
 
-监听在已打开的会话中启动，见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。按[本地部署](deployment.md#在-codex-会话接收通知)安装框架和通知工具，按[会话权限](agent-session-permissions.md)检查并信任本项目配置。以下以实现者为例，其他角色把命令中的 `implementer` 换成 `lead` 或 `reviewer`。
+监听在已打开的会话中启动，见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。按[本地部署](deployment.md#在-codex-会话接收通知)安装框架和通知工具，按[会话权限](agent-session-permissions.md)检查并信任本项目配置。以下以实现者为例，其他角色把命令中的 `implementer` 换成 `lead` 或 `reviewer`。把 `OWNER/REPO` 换成 `origin` 对应的小写仓库名。已有监听沿用原来的 `--state` 路径。
 
 ```sh
-agent-control .github/agent-control/implementer.py check --probe --state .agent-control-state/implementer.sqlite3
-agent-control .github/agent-control/implementer.py watch --state .agent-control-state/implementer.sqlite3
+agent-control .github/agent-control/implementer.py check --probe --state "$HOME/.local/state/agent-control/OWNER/REPO/implementer.sqlite3"
+codex-monitor --watch --name 'GitHub 协作 implementer' -- \
+  agent-control .github/agent-control/implementer.py watch --state "$HOME/.local/state/agent-control/OWNER/REPO/implementer.sqlite3"
 ```
 
-Claude Code 用 Monitor 运行最后一行。Codex 可从终端用 `codex-monitor --thread THREAD --watch --name 'GitHub 协作 implementer' --` 启动同一命令，`THREAD` 是会话标识。使用前台等待时，把 `watch` 换成 `wait --timeout 120`，退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限，每条命令只运行一次 `wait`。
+Codex 在当前会话运行 `codex-monitor`，它通过 `CODEX_THREAD_ID` 找到当前会话。Claude Code 用 Monitor 运行 `agent-control … watch` 那一行。使用前台等待时，只运行 `agent-control` 命令，把 `watch` 换成 `wait --timeout 120`。退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限，每条命令只运行一次 `wait`。
 
-监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。收到通知后，从 `step` 定位 `.github/agent-control/` 中的流程步骤，再使用该步骤 `refs` 里的 Skill。用 `agent-control .github/agent-control/implementer.py task ID --state .agent-control-state/implementer.sqlite3` 核对任务，`ID` 取通知的 `task`，`message` 的 `issue` 或 `pull` 是 GitHub 事项号。换机器后，新的状态库会从 GitHub 当前状态重建待办。
-
-上面项目内路径适用于新监听，复制协作配置时一并加入忽略规则。已有监听升级后继续使用原来的 `--state` 路径，并在会话中单独核对该目录的写权限。GitHub 仓库名以小写参与任务键和信号路径。
+监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。收到通知后，从 `step` 定位 `.github/agent-control/` 中的流程步骤，再使用该步骤 `refs` 里的 Skill。用 `agent-control .github/agent-control/implementer.py task ID --state "$HOME/.local/state/agent-control/OWNER/REPO/implementer.sqlite3"` 核对任务，`ID` 取通知的 `task`，`message` 的 `issue` 或 `pull` 是 GitHub 事项号。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
 ## Webhook 与定时查询
 

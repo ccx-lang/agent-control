@@ -118,6 +118,8 @@ python3 $app implementer git push origin feat/topic
 
 每次运行都换取一个只限目标仓库、一小时有效的安装令牌，通过环境变量交给命令，不打印也不保存。`gh` 不需要登录。换取令牌失败时命令不会运行，也不会改用个人账号。`git` 的 SSH 远端地址会自动改走 HTTPS。提交的作者仍取自 Git 配置，只有推送者是 App。
 
+直接运行 `gh` 或 `git push` 会使用当前环境配置的凭据。若个人账号已登录，GitHub 操作会以个人身份执行。角色会话应通过 `act.py` 改动 GitHub。命令确认规则与凭据隔离见[会话权限](agent-session-permissions.md#codex)。
+
 | 现象 | 处理 |
 | --- | --- |
 | `Git origin` 地址错误或 `AGENT_CONTROL_REPO disagrees` | 核对当前检出的 `origin`。SSH 主机别名换成 `github.com` 的标准地址，去掉冲突的旧环境设置。地址格式见[选择目标仓库](github-collaboration.md#选择目标仓库) |
