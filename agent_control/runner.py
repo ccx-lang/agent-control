@@ -58,6 +58,8 @@ def public_notice(notice, task, step_ref, role, *, notice_message=None):
         public["kind"] = notice["kind"]
     if event := task.get("event"):
         public["event"] = event
+    if prompts := notice.get("prompts", task.get("prompts")):
+        public["prompts"] = prompts
     message = task.get("message")
     if notice_message is not None:
         try:

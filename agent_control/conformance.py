@@ -42,11 +42,12 @@ class FixtureFailure(ValueError):
 
 def fields(value, shape, path):
     required = set(FIELDS[shape])
+    optional = {"prompts"} if shape == "notices" else set()
     if not isinstance(value, dict):
         raise FixtureFailure(path, "填写 JSON 对象", sorted(required), value)
     for key in sorted(required - value.keys()):
         raise FixtureFailure(f"{path}.{key}", "补齐必填字段")
-    for key in sorted(value.keys() - required):
+    for key in sorted(value.keys() - required - optional):
         raise FixtureFailure(f"{path}.{key}", "删除未知字段或修正字段名")
 
 
@@ -76,7 +77,8 @@ def task_view(task):
 def notice_view(notice, task, controller):
     public = public_notice(notice, task, task["step_ref"], controller.role, notice_message=controller.notice_message)
     return {"step": public["step"], "key": task["key"], "kind": public.get("kind", "new"),
-            "event": public.get("event"), "message": public.get("message"), "origin": public.get("origin")}
+            "event": public.get("event"), "message": public.get("message"), "origin": public.get("origin"),
+            **({"prompts": public["prompts"]} if "prompts" in public else {})}
 
 
 def event_for(raw, controller, path):

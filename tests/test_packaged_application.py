@@ -80,6 +80,8 @@ class PackagedApplicationTest(unittest.TestCase):
         self.assertEqual(set(config.glob("*.py")), set())
         self.assertEqual(json.loads((config / "apps.json").read_text())["lead"], {"slug": "", "client_id": ""})
         self.assertEqual(self.checked(self.cli, "apps", "run", "github", "test").count('"compliant": true'), 3)
+        (config / "idle.json").write_text(json.dumps({"repositories": ["owners/project", "owners/peer"]}))
+        self.assertEqual(self.checked(self.cli, "apps", "run", "github", "test").count('"compliant": true'), 3)
         result = self.run_command(self.cli, "apps", "install", "missing")
         self.assertIn("unknown application", result.stderr)
         self.assertEqual(result.returncode, 2)
