@@ -2,6 +2,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,33 @@ class IntegrationTest(unittest.TestCase):
             self.control("wait", "--timeout", "0", status=2, error="controller is already running")
         self.assertTrue(lock.is_file())
         self.assertEqual(self.control("status"), [stopped])
+
+    def test_watch_announcement_identifies_the_process_holding_the_state_lock(self):
+        with Store(self.state).claim():
+            self.assertEqual(self.control("watch", "--announce-ready", status=2,
+                                          error="controller is already running"), [])
+        command = [sys.executable, "-B", "-m", "agent_control", str(self.project / "control.py"),
+                   "watch", "--announce-ready", "--state", str(self.state)]
+        listener = subprocess.Popen(command, cwd=self.project.parent, text=True,
+                                    env={**os.environ, "PYTHONPATH": str(ROOT)},
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            readable, _, _ = select.select([listener.stdout], [], [], 5)
+            self.assertTrue(readable, "watch did not announce that it started")
+            line = listener.stdout.readline()
+            self.assertTrue(line, "watch exited before announcing that it started")
+            self.assertEqual(json.loads(line), {"kind": "listener_ready", "pid": listener.pid})
+            self.assertEqual(self.control("status"), [
+                {"state": str(self.state.resolve()), "running": True, "pid": listener.pid},
+            ])
+            self.assertEqual(self.control("pending"), [[]])
+        finally:
+            listener.terminate()
+            listener.communicate(timeout=5)
+
+    def test_listener_announcement_flag_is_only_for_watch(self):
+        self.assertEqual(self.control("wait", "--timeout", "0", "--announce-ready", status=2,
+                                      error="--announce-ready is used with watch"), [])
 
     def test_check_accepts_long_and_empty_workflow_bodies_without_warning(self):
         workflow = self.project / "workflow.md"

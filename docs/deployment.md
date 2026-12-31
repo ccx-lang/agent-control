@@ -46,17 +46,19 @@ export PATH="$HOME/.local/bin:$PATH"
 codex-monitor --help
 ```
 
-在应用目录打开 Codex 会话，让它读 `rule.md` 并运行监听。示例用独立的状态路径，推送 HTTP 事件的应用可在末尾加 `--listen 8765`。
+在应用目录打开 Codex 会话，让它读 `rule.md`。会话运行监控时，单独请求批准下面这条命令在沙箱外执行。`codex-monitor` 调用的 `codex queue` 需要访问本机 Codex 会话数据库。在工作区沙箱中即使控制器可以打开项目状态库，投递也可能因无法打开 Codex 数据库而失败。[Codex 沙盒与审批](https://learn.chatgpt.com/docs/sandboxing)
 
 ```sh
-codex-monitor --watch --name '项目待办' -- agent-control control.py --state ./review.sqlite3
+codex-monitor --watch --name '项目待办' -- agent-control control.py watch --state ./review.sqlite3 --announce-ready
 ```
 
-从另一个终端启动监控时，用 `--thread` 指定目标 Codex 会话。会话连接到显式指定的 App Server 时，把同一个地址传给 `codex-monitor --remote`，放在启动控制器命令的 `--` 之前。会话忙时，消息排队等当前回合结束。
+如果会话无法申请这条命令在沙箱外执行，由操作人员从应用目录的普通终端运行同一条命令，在 `--` 之前加 `--thread` 和目标会话的 ID。会话连接到显式指定的 App Server 时，同时加 `--remote` 和同一个地址。推送 HTTP 事件的应用可在控制器命令末尾加 `--listen 8765`。
+
+`watch --announce-ready` 在取得状态锁、并完成本地入口的启动后，写出一行 `{"kind":"listener_ready","pid":12345}`，其中 `pid` 为控制器进程。启动监控后记下监控 PID 和日志路径，让当前回合结束以便接收通知。收到本次监控的 `listener_ready` 行，并确认其 PID 与同一状态文件的 `status` 一致后，会话才报告可以接收待办。若暂时只看到 `running: true`，继续核对投递。
 
 处理监控工具的 `stdout` 通知时，从其中的 JSON 行取出 `step` 和 `task`。先读取对应的流程步骤和 Skill，再核对该任务。监控工具的 `exit` 和 `stopped` 消息用于排查进程状态。
 
-先用启动时打印的 `kill -TERM PID` 停止监控，确认监控进程退出后再关闭 Codex App Server。App Server 已关闭且监控仍在重试投递停止消息时，对同一个监控 PID 再发一次 `SIGTERM`，然后确认它已退出。工具在系统临时目录建独立的 `codex-monitor-*` 目录，启动时打印命令日志和转送日志路径。安装、转送及后台会话设置见 [codex-monitor 使用说明](https://github.com/ccx-lang/codex-monitor/blob/main/README.zh-CN.md)及 [Codex CLI 命令参考](https://learn.chatgpt.com/docs/cli/reference#codex-queue)。
+关闭 Codex 终端窗口后，后台监控和控制器可能继续运行。先用启动时打印的 `kill -TERM PID` 停止监控，确认它已退出，再关闭 Codex 会话或 App Server。App Server 已关闭且监控仍在重试投递停止消息时，对同一个监控 PID 再发一次 `SIGTERM`，然后确认它已退出。工具在系统临时目录建独立的 `codex-monitor-*` 目录，启动时打印命令日志和转送日志路径。安装、转送及后台会话设置见 [codex-monitor 使用说明](https://github.com/ccx-lang/codex-monitor/blob/main/README.zh-CN.md)及 [Codex CLI 命令参考](https://learn.chatgpt.com/docs/cli/reference#codex-queue)。
 
 Claude Code 可让 Monitor 直接运行 `agent-control control.py --state ./review.sqlite3`。没有监控工具时，可由会话直接运行一次 `agent-control control.py wait --timeout 30 --state ./review.sqlite3`。它会等下一条通知或超时返回 3。
 
@@ -90,6 +92,8 @@ agent-control control.py status --state ./review.sqlite3
 
 输出包含状态库的绝对路径 `state`、布尔值 `running` 和持锁进程的 `pid`，未知 PID 显示为 `null`。命令只读已有锁。即使锁文件仍然存在，只要锁已释放，`running` 就是 `false`。启动时遇到 `controller is already running`，沿用现有监听。
 
+接管时先核对现有监控属于哪个会话。找不到原监控 PID 时，用 `ps -ww -p PID -o ppid=,command=` 查看 `status` 返回的控制器 PID 的父进程，再用 `ps -ww -p PPID -o pid=,command=` 核对该父进程是否为对应的 `codex-monitor`。控制器已经退出但监控仍在重试时，可用 `ps -ww -Ao pid=,command=` 找到启动参数里对应的仓库、角色及日志路径。确认接管后，只停止核对过的监控，用原状态库重启。
+
 核对交接时先用 `pending` 读取原待办。需要会话接到恢复提示时，用原状态文件启动 `watch`。它向会话发送 `kind: recovery`，沿用原待办的 `task` ID。单次 `wait` 等待新通知，查找已经交付的待办用 `pending` 或 `task ID`。
 
 会话已经知道哪些工作还在进行时，可以给 `watch` 加 `--no-recovery`。未交付的通知仍会发送。
@@ -98,7 +102,7 @@ agent-control control.py status --state ./review.sqlite3
 | --- | --- |
 | 启动报错 | `agent-control control.py check` 检查流程和事件映射。源有状态时再用 `check --probe` 看读取错误 |
 | 已发事件但没有待办 | 让监听完成一次检查，再用 `agent-control control.py explain --state ./review.sqlite3` 看当前步骤的原因，将 `explain` 换成 `pending` 查看未完成任务 |
-| 监控日志有 JSON，Codex 会话没有收到 | 核对会话和监控的诊断日志，确认 Codex CLI 支持队列及目标会话可用 |
+| 控制器在运行，Codex 会话没收到启动通知 | 查看监控工具打印的转送日志。若 `codex queue` 报 `unable to open database file`，停止该监控，再请求在沙箱外运行同一条启动命令，或从普通终端以 `--thread` 启动。若投递到了别的会话，核对会话 ID |
 | 待办仍在进行 | 用 `agent-control control.py task ID --state ./review.sqlite3` 读取业务键，再核对完成事件或查询结果 |
 
 ## 更新与卸载

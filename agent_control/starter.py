@@ -99,10 +99,14 @@ Send a `document.reviewed` event with the original `data.key`.
 
 From this project directory, run `agent-control control.py status --state ./review.sqlite3` first. Reuse a running listener. Use the existing state path if this project already has one.
 
-- Codex: install [codex-monitor](https://github.com/ccx-lang/codex-monitor#install), then run `codex-monitor --watch --name 'Document reviews' -- agent-control control.py watch --state ./review.sqlite3`.
+- Codex: install [codex-monitor](https://github.com/ccx-lang/codex-monitor#install). Request approval to run this specific monitor command outside the workspace sandbox, so its `codex queue` can access the local Codex session database. Run `codex-monitor --watch --name 'Document reviews' -- agent-control control.py watch --state ./review.sqlite3 --announce-ready`. If approval is unavailable, have the operator run the same command from this project's directory in a regular terminal with `--thread` and the target session ID before the separator.
 - Claude Code: use Monitor to run `agent-control control.py watch --state ./review.sqlite3`.
 
 If Codex uses an explicit App Server address, give that address to `codex-monitor --remote` before `--`.
+
+Record the monitor PID and log paths. End the turn to receive the monitor's `listener_ready` notification. Report readiness after the notification reaches this session and its PID matches `status`. If delivery fails, check the monitor log. For `unable to open database file` from `codex queue`, stop the monitor and restart it with approval outside the sandbox or from a regular terminal.
+
+The monitor can remain active after closing the Codex terminal. Stop it using the printed PID before closing the session. If its PID was lost, use `status` to identify the controller and check that its parent is the matching monitor before stopping it. Confirm the monitor exited before taking over the same state file.
 
 To resume open tasks, restart `watch` with the same state path and use the recovery notices to look up their original task IDs. If the session already knows its pending work, check `pending` and add `--no-recovery` to `watch`.
 
