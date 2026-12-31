@@ -86,6 +86,35 @@ def pull(args, *statuses):
     return {**raw, "head": detail["head"]["sha"], "branch": detail["head"]["ref"]}
 
 
+def discussion_fields(raw, *fields):
+    entry = {field: raw[field] for field in fields if field in raw}
+    if author := (raw.get("user") or {}).get("login"):
+        entry["author"] = author
+    if "html_url" in raw:
+        entry["url"] = raw["html_url"]
+    return entry
+
+
+def inspect(args):
+    raw = item(args, None, allow_closed=True)
+    summary = discussion_fields(raw, "number", "kind", "state", "status", "title", "body")
+    comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
+    result = {
+        "item": summary,
+        "comments": [discussion_fields(entry, "body", "created_at") for entry in comments],
+    }
+    if raw["kind"] == "pull":
+        path = f"repos/{REPO}/pulls/{args.number}"
+        detail = api(args.role, "GET", path)
+        summary["head"] = detail["head"]["sha"]
+        reviews = api(args.role, "GET", f"{path}/reviews?per_page=100")
+        inline_comments = api(args.role, "GET", f"{path}/comments?per_page=100")
+        result["reviews"] = [discussion_fields(entry, "body", "state", "commit_id", "submitted_at") for entry in reviews]
+        result["inline_comments"] = [discussion_fields(entry, "body", "path", "line", "original_line", "created_at")
+                                     for entry in inline_comments]
+    return result
+
+
 def set_status(args, raw, status):
     # One request replaces the label, so that no listener sees two status labels or none.
     labels = [label["name"] for label in raw["labels"] if not label["name"].startswith("status:")]
@@ -339,6 +368,7 @@ TITLE = ("--title", {"required": True})
 HEAD = ("--head", {"required": True, "metavar": "SHA", "help": "the full commit that was reviewed"})
 COMMENTS = ("--comments", {"metavar": "FILE", "help": "JSON list of {path, line, body} inline comments"})
 ACTIONS = {
+    "inspect": (("lead", "implementer", "reviewer"), inspect, "read an Issue or pull request and its discussion", ()),
     "state-path": (("lead", "implementer", "reviewer"), state_path, "show the role's usual state file", ()),
     "create": (("lead",), create, "open an Issue that is ready to claim", (TITLE, BODY)),
     "ready": (("lead",), ready, "make an existing Issue ready to claim", ()),
@@ -392,6 +422,9 @@ def main(arguments=None):
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
         return 1
+    if args.action == "inspect":
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
     if args.action == "state-path":
         print(result)
         return 0

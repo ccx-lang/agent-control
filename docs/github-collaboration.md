@@ -78,7 +78,7 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 复用到其他仓库
 
-首次部署需要框架源码和目标仓库两份检出。按[安装](../README.md#安装)安装框架，再按[本地部署](deployment.md#在-codex-会话接收通知)准备通知工具。如果会话对 GitHub 或包索引的访问被沙箱拒绝，由操作人先在终端准备，或逐次批准明确的克隆和安装命令。角色会话以后从目标检出启动。
+首次部署需要框架源码和目标仓库两份检出。按[安装](../README.md#安装)安装框架，再按[本地部署](deployment.md#在-codex-会话接收通知)准备通知工具。会话联网受限时，见[会话权限](agent-session-permissions.md#codex)。角色会话以后从目标检出启动。
 
 1. 在目标检出确认 `origin` 的读取与推送地址。将 `framework_checkout` 改成完整框架检出的路径，从选定的框架提交复制配置。在已有同名文件的仓库先核对并合并改动。Skill 按目标仓库的 `AGENTS.md` 工作，并引用 `docs/application-testing.md`。目标仓库缺少测试指南时，复制该文件并核对相对链接，或把 Skill 中的链接改到所用框架版本的公开文档。三份角色文件引用同目录的 `listener.md`，随协作配置一起复制。[协作配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-collaboration.md) · [App 配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-app-setup.md)
 
@@ -88,6 +88,8 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
    framework_checkout=../agent-control
    git -C "$framework_checkout" archive HEAD .github/labels.json .github/agent-control | tar -xf -
    ```
+
+   协作目录也包含可选的客户端放行示例。使用者按[会话权限](agent-session-permissions.md)决定是否启用。
 
 2. 将三个 App 安装到目标仓库，换用其他 App 时修改 `apps.json` 的角色项。配置复制完成后，才能在目标检出用[检查配置](github-app-setup.md#检查配置)确认安装和私钥有效。用[角色离线测试](application-testing.md#跑通起始项目)核对每个角色的用例。
 3. 用主管 App 创建标签。以下命令从当前检出的 `origin` 读取并显示目标，使用主管 App 的安装令牌创建标签。该 App 需要 Issues 写权限。

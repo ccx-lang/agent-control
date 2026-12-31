@@ -188,6 +188,60 @@ class GitHubActionTest(unittest.TestCase):
         self.opened()
         self.act("reviewer", "approve", 2, "--head", self.hub.head)
 
+    def test_inspect_reads_discussion_and_review_with_the_requested_app(self):
+        self.opened()
+        inline_comment = {"path": "README.md", "line": 3, "body": "Explain the result."}
+        self.hub.comments[1].append({"body": "Issue discussion"})
+        self.hub.review("reviewer", "APPROVED", self.hub.head)
+        original = self.hub.api
+        writes = self.hub.writes.copy()
+
+        def read(role, method, path, body=None):
+            self.assertEqual((role, method, body), ("reviewer", "GET", None))
+            if path == f"{BASE}/pulls/2/comments?per_page=100":
+                return [inline_comment]
+            return original(role, method, path, body)
+
+        with patch.object(self.module, "api", side_effect=read):
+            issue = self.act("reviewer", "inspect", 1, body=False)
+            pull = self.act("reviewer", "inspect", 2, body=False)
+        self.assertEqual(issue["item"]["kind"], "issue")
+        self.assertEqual(issue["comments"][-1]["body"], "Issue discussion")
+        self.assertEqual(pull["item"]["kind"], "pull")
+        self.assertEqual(pull["reviews"][0]["commit_id"], self.hub.head)
+        self.assertEqual(pull["inline_comments"], [inline_comment])
+        self.assertEqual(self.hub.writes, writes)
+
+    def test_inspect_projects_discussion_fields_and_prints_unicode(self):
+        self.opened()
+        self.hub.items[2].update(title="待复核", body="说明", html_url="https://example.test/pull/2", node_id="internal")
+        discussion = {"body": "请再核对", "user": {"login": bot("reviewer"), "id": 42},
+                      "html_url": "https://example.test/note", "url": "https://api.example.test/note"}
+        self.hub.comments[2].append(discussion)
+        self.hub.reviews.append({**discussion, "state": "CHANGES_REQUESTED", "commit_id": self.hub.head})
+        inline = {**discussion, "path": "README.md", "line": None, "original_line": 4, "diff_hunk": "unneeded"}
+        original = self.hub.api
+
+        def read(role, method, path, body=None):
+            if path == f"{BASE}/pulls/2/comments?per_page=100":
+                return [inline]
+            return original(role, method, path, body)
+
+        with patch.object(self.module, "api", side_effect=read), redirect_stdout(StringIO()) as out:
+            self.assertEqual(self.module.main(["reviewer", "inspect", "2"]), 0)
+        self.assertIn("待复核", out.getvalue())
+        self.assertIn("请再核对", out.getvalue())
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["item"], {
+            "kind": "pull", "number": 2, "state": "open", "status": "status:review",
+            "title": "待复核", "body": "说明", "url": "https://example.test/pull/2",
+            "author": bot("implementer"), "head": self.hub.head,
+        })
+        note = {"body": "请再核对", "author": bot("reviewer"), "url": "https://example.test/note"}
+        self.assertEqual(result["comments"], [note])
+        self.assertEqual(result["reviews"], [{**note, "state": "CHANGES_REQUESTED", "commit_id": self.hub.head}])
+        self.assertEqual(result["inline_comments"], [{**note, "path": "README.md", "line": None, "original_line": 4}])
+
     def test_whole_cycle_uses_each_role_and_cleans_up(self):
         self.opened()
         self.assertEqual(self.hub.items[2]["body"], "Closes #1\n\n说明")

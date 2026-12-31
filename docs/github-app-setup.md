@@ -106,11 +106,11 @@ done
 
 主管和审核者分别使用 `lead.md` 和 `reviewer.md`。角色文件给出本角色的监听入口，并链接共用的启动、检查和重启步骤。
 
-会话的登录账号与 GitHub 角色无关。角色通过 [act.py](../.github/agent-control/act.py) 改动 GitHub，它总是使用该角色的 App，不会使用本机登录的个人账号。直接运行的 `gh` 和 `git push` 仍是个人账号，角色不用它们改动 GitHub，程序不会阻止。
+会话的登录账号与 GitHub 角色无关。角色通过 [act.py](../.github/agent-control/act.py) 读取和操作事项，使用当前角色的 App。会话中的沙箱和命令授权见[会话权限](agent-session-permissions.md)。
 
 ## 直接使用 App 身份
 
-`act.py` 没有的操作，用 `github_app.py` 以某个角色运行 `gh` 或 `git`：
+`act.py` 之外的操作，由操作人在终端用 `github_app.py` 以相应角色运行 `gh` 或 `git`。
 
 ```sh
 app=.github/agent-control/github_app.py
@@ -119,6 +119,8 @@ python3 $app implementer git push origin feat/topic
 ```
 
 每次运行都换取一个只限目标仓库、一小时有效的安装令牌，通过环境变量交给命令，不打印也不保存。`gh` 不需要登录。换取令牌失败时命令不会运行，也不会改用个人账号。`git` 的 SSH 远端地址会自动改走 HTTPS。提交的作者仍取自 Git 配置，只有推送者是 App。
+
+直接运行 `gh` 或 `git push` 会使用当前环境配置的凭据。若个人账号已登录，GitHub 操作会以个人身份执行。角色会话应通过 `act.py` 改动 GitHub。使用角色前核对[会话权限](agent-session-permissions.md)。
 
 | 现象 | 处理 |
 | --- | --- |

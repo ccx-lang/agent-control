@@ -1,0 +1,27 @@
+# Copy to .codex/rules/agent-control.local.rules and set these two values.
+repository = "OWNER/REPO"
+role = "implementer"
+
+actions = {
+    "lead": ["state-path", "inspect", "comment", "create", "ready", "block", "unblock",
+             "cancel", "return", "release", "merge"],
+    "implementer": ["state-path", "inspect", "comment", "claim", "open", "submit", "block", "stop"],
+    "reviewer": ["state-path", "inspect", "comment", "approve", "request-changes"],
+}
+controller = ".github/agent-control/" + role + ".py"
+
+prefix_rule(
+    pattern = ["python3", ".github/agent-control/act.py", role, actions[role]],
+    decision = "allow",
+)
+
+prefix_rule(
+    pattern = ["agent-control", controller, ["status", "check", "watch", "wait", "pending", "task"]],
+    decision = "allow",
+)
+
+prefix_rule(
+    pattern = ["codex-monitor", "--watch", "--name", "GitHub 协作 " + repository + " " + role,
+               "--", "agent-control", controller, "watch", "--state"],
+    decision = "allow",
+)

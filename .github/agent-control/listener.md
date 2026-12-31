@@ -17,6 +17,6 @@
 
 启动后再次用 `status` 确认 `running: true`，随后等待通知。遇到 `controller is already running` 时沿用已启动的监听。配置排错用 `agent-control .github/agent-control/ROLE.py check`，需要实际查询时再加 `--probe`。
 
-如果状态库已存在并且监听已停止，先用 `agent-control .github/agent-control/ROLE.py pending --state "STATE"` 核对未完待办。接续或计划重启时沿用这个状态库，在启动命令的 `agent-control` 后面加 `--no-recovery`，避免给原活动任务重复发启动提示，待发通知仍会发送。从中断后希望再次获得提示时，使用默认启动命令。`recovery` 对应原任务 ID。停用或交接时，原会话收到退出通知后保持停止，由接续会话启动。
+如果状态库已存在并且监听已停止，先用 `agent-control .github/agent-control/ROLE.py pending --state "STATE"` 核对未完待办。接续或计划重启时沿用这个状态库，在原启动命令末尾加 `--no-recovery`，让控制器运行 `agent-control .github/agent-control/ROLE.py watch --state "STATE" --no-recovery`，避免给原活动任务重复发启动提示，待发通知仍会发送。从中断后希望再次获得提示时，使用默认启动命令。`recovery` 对应原任务 ID。停用或交接时，原会话收到退出通知后保持停止，由接续会话启动。
 
 没有后台监控时，运行 `agent-control .github/agent-control/ROLE.py wait --timeout 120 --state "STATE"`。每条命令只运行一次 `wait`，时限不要短于 30 秒或超过会话前台命令的时限。退出状态 3 表示时限内没有通知。已有监听时，用 `pending` 查看待办，`wait` 会与监听争用同一个状态锁。
