@@ -152,6 +152,30 @@ def suggest(value, choices):
     return f"; did you mean {', '.join(matches)}?" if matches else ""
 
 
+def read_prompt_refs(root, filename):
+    if not isinstance(filename, str) or Path(filename).name != filename or not REFERENCE.fullmatch(f"@{filename}#Prompt"):
+        raise ValueError("prompt_file must name a Markdown file alongside the workflow")
+    path = root / filename
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise ValueError(f"{path}: cannot read prompts; restore the prompt file: {error}") from error
+    sections, _ = workflow_sections(lines)
+    if not sections:
+        raise ValueError(f"{path}: add a level-two heading with text for each prompt")
+    references = {}
+    for line, title, body in sections:
+        reference = f"@{filename}#{title}"
+        if not title or not REFERENCE.fullmatch(reference):
+            raise ValueError(f"{path}:{line}: use a nonempty prompt title without '#'")
+        if not any(text.strip() for text in body):
+            raise ValueError(f"{path}:{line}: empty prompt {title!r}; add its instructions")
+        if reference in references:
+            raise ValueError(f"{path}:{line}: duplicate prompt heading {title!r}; use a distinct title")
+        references[reference] = None
+    return tuple(references)
+
+
 class ObjectPairs(list):
     """Distinguish a JSON object with its original keys from a JSON array."""
 
@@ -231,6 +255,8 @@ def read_event_table(table_path, workflow_path, sections, controller):
 
 
 def parse_workflow(path, controller):
+    if controller.prompt_file is not None:
+        controller.prompt_refs = read_prompt_refs(path.parent, controller.prompt_file)
     sections, preamble = workflow_sections(path.read_text(encoding="utf-8").splitlines())
     groups = {}
     for number, line in preamble:

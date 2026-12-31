@@ -751,6 +751,94 @@
           }
         }
       ]
+    },
+    {
+      "name": "跨仓库空闲轮换及晚到活动",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:blocked"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:review"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[],"notices":[]}
+        },
+        {
+          "at": 20,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:blocked"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:review"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[],"notices":[]}
+        },
+        {
+          "at": 21,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:blocked"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[],"notices":[]}
+        },
+        {
+          "at": 29,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:blocked"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[{"id":20,"updated_at":"2026-01-01T00:00:01Z"}]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[],"notices":[]}
+        },
+        {
+          "at": 38,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:blocked"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[{"id":20,"updated_at":"2026-01-01T00:00:01Z"}]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[],"notices":[]}
+        },
+        {
+          "at": 39,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:blocked"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[{"id":20,"updated_at":"2026-01-01T00:00:01Z"}]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[{"version":1,"source":"github-idle","id":"3:1","type":"lead.idle","data":{"repo":"example/fixture","period":3,"reference":"@idle-prompts.md#当前方向把控得对吗？"}}],"tasks":[{"source":null,"step":"lead-idle","key":"3:1","state":"notified","blocked":false,"reason":"","message":null}],"notices":[{"step":"@lead.md#空闲时","key":"3:1","kind":"new","event":"lead.idle","message":{"repo":"example/fixture"},"origin":null,"prompts":"@idle-prompts.md#当前方向把控得对吗？"}]}
+        },
+        {
+          "at": 40,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:blocked"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[{"id":20,"updated_at":"2026-01-01T00:00:01Z"}]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[{"source":null,"step":"lead-idle","key":"3:1","state":"notified","blocked":false,"reason":"","message":null}],"notices":[]}
+        },
+        {
+          "at": 49,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[{"labels":[{"name":"status:blocked"}]}],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[{"id":20,"updated_at":"2026-01-01T00:00:01Z"}]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[{"version":1,"source":"github-idle","id":"3:2","type":"lead.idle","data":{"repo":"example/fixture","period":3,"reference":"@idle-prompts.md#已提出的 Issue 哪些不再需要，哪些应该先做？"}}],"tasks":[{"source":null,"step":"lead-idle","key":"3:1","state":"notified","blocked":false,"reason":"","message":null},{"source":null,"step":"lead-idle","key":"3:2","state":"notified","blocked":false,"reason":"","message":null}],"notices":[{"step":"@lead.md#空闲时","key":"3:2","kind":"new","event":"lead.idle","message":{"repo":"example/fixture"},"origin":null,"prompts":"@idle-prompts.md#已提出的 Issue 哪些不再需要，哪些应该先做？"}]}
+        }
+      ]
+    },
+    {
+      "name": "跨仓库持续查询失败只提醒一次",
+      "moments": [
+        {
+          "at": 0,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"error":"fixture repository unavailable"}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[],"notices":[]}
+        },
+        {
+          "at": 599,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"error":"fixture repository unavailable"}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[],"notices":[]}
+        },
+        {
+          "at": 600,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"error":"fixture repository unavailable"}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[{"version":1,"source":"github-idle","id":"unavailable:1","type":"lead.idle_unavailable","data":{"repo":"example/fixture","period":1,"repositories":["example/peer"]}}],"tasks":[{"source":null,"step":"lead-idle","key":"unavailable:1","state":"notified","blocked":false,"reason":"","message":null}],"notices":[{"step":"@lead.md#空闲时","key":"unavailable:1","kind":"new","event":"lead.idle_unavailable","message":{"repo":"example/fixture","unavailable":1},"origin":null}]}
+        },
+        {
+          "at": 660,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"error":"fixture repository unavailable"}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[{"source":null,"step":"lead-idle","key":"unavailable:1","state":"notified","blocked":false,"reason":"","message":null}],"notices":[]}
+        },
+        {
+          "at": 661,
+          "queries": {"github-idle":{"input":{"interval_seconds":10,"repositories":{"example/fixture":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[]},"example/peer":{"issues?state=open&per_page=100":[],"issues?state=all&sort=updated&direction=desc&per_page=1":[]}}},"error":null}},
+          "push": [],
+          "expect": {"observations":[],"events":[],"tasks":[{"source":null,"step":"lead-idle","key":"unavailable:1","state":"notified","blocked":false,"reason":"","message":null}],"notices":[]}
+        }
+      ]
     }
   ]
 }

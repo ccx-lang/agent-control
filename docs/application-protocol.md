@@ -36,6 +36,12 @@
 
 同一来源和任务键持续映射到同一步时，框架续用待办。
 
+## 条件回调选择提示词
+
+用 `Controller(..., prompt_file="prompts.md")` 声明工作流同目录的提示词文件。每条提示词使用一个唯一的二级标题，标题下写正文。`check` 会检查文件、重复标题和空章节。应用条件用 `controller.prompt_refs` 取得按文件顺序排列的引用，选中后通过 `Candidate(..., prompts=引用)` 返回。
+
+通知用独立的可选 `prompts` 字段传递一个 `@文件#章节` 引用，Agent 按引用读取正文。应用须从自己声明的引用中选择，任务数据和外部事件只提供业务输入。若条件派发需要标明事件，可以填写 `Candidate(..., event=事件类型)`，该类型须声明在步骤的触发项中，同时消费至少一条对应事件。
+
 ## 状态函数与离线输入
 
 用 `controller.source("tickets", collect, status=task_status, fixture=fixture)` 注册查询来源。`task_status(task, snapshot)` 接收该来源的待办记录与最近一次成功的查询快照，只根据输入返回 `Outcome`。待办的 `key` 为业务键，`route_item` 为事项标识，`event` 为关联事件，后两个字段在旧记录中可能缺失。`Outcome.detail` 是供核对的一句说明，`progress` 可携带可序列化的进展证据。来源状态函数的输入没有事件队列。
@@ -65,7 +71,7 @@
 | `expect` | `observations`, `events`, `tasks`, `notices` | 有事件名的查询事项、查询产生的规范化事件、全部任务、当轮通知四个数组 |
 | `observations` | `source`, `item`, `key`, `event`, `message` | 来源、事项标识、任务键、事件名及消息。按来源和事项标识排序 |
 | `tasks` | `source`, `step`, `key`, `state`, `blocked`, `reason`, `message` | 来源、步骤编号、任务键、状态、是否阻塞、说明、消息。按来源、步骤编号、键排序，回调任务的来源填 `null` |
-| `notices` | `step`, `key`, `kind`, `event`, `message`, `origin` | 按写出顺序填写步骤引用、任务键、通知种类及可选值。即使首次通知未写 `kind`，预期中仍填 `new` |
+| `notices` | `step`, `key`, `kind`, `event`, `message`, `origin` | 按写出顺序填写步骤引用、任务键、通知种类及可选值。首次通知的 `kind` 填 `new`，有提示词时另填 `prompts` 引用 |
 
 查询来源收到的 `push` 可以只用于唤醒。该来源需要在事件表中声明的是查询快照的派发事件。
 

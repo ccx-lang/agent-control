@@ -68,6 +68,7 @@ def make_notice(task, kind, target=None, *, allowed_types=()):
         "kind": kind, "task": task["id"], "step": task["title"],
         "generation": generation, "reason": notice_reason(kind, types), "reminder_count": count,
         "instruction": task["instruction"], "references": task["references"],
+        **({"prompts": task["prompts"]} if "prompts" in task else {}),
         **({"trigger_types": types} if types else {}),
         **({"target": target} if target is not None else {}),
     }
@@ -79,6 +80,8 @@ def new_task(role, step, candidate, now):
         "step": step.id, "title": step.title, "step_ref": step.reference, "instruction": step.instruction,
         "references": list(step.refs), "data": candidate.data, "order": candidate.order, "state": "waiting",
         **({"message": candidate.message} if candidate.message is not None else {}),
+        **({"prompts": candidate.prompts} if candidate.prompts is not None else {}),
+        **({"event": candidate.event} if candidate.event is not None else {}),
         "blocked": False, "activated": False, "from_event": bool(candidate.consumes),
         "clock": now, "reminders": 0,
         "generation": 0, "reported": False,
@@ -123,7 +126,7 @@ def validated_outcome(outcome, visible):
 
 
 def evaluate(step, controller, snapshots, events, tasks, now, read_sources):
-    seen = {event.key for event in events}
+    seen = {event.key: event.type for event in events}
     ctx = Context(now, StepSnapshots(step.needs, snapshots), tuple(deepcopy(events)))
     candidates = {}
     for candidate in controller.conditions[step.condition](ctx):
@@ -135,8 +138,13 @@ def evaluate(step, controller, snapshots, events, tasks, now, read_sources):
             raise ValueError("Candidate.order must be an integer or None")
         if candidate.message is not None:
             candidate = replace(candidate, message=validated_message(candidate.message))
+        if candidate.prompts is not None and candidate.prompts not in controller.prompt_refs:
+            raise ValueError("Candidate.prompts is not in the declared prompt file; use a reference from controller.prompt_refs")
         json_text(candidate.data)
         event_keys(candidate.consumes, seen)
+        if candidate.event is not None and (candidate.event not in step.on
+                or not any(seen[key] == candidate.event for key in candidate.consumes)):
+            raise ValueError("Candidate.event must match a consumed event declared in the step's triggers")
         candidates[candidate.key] = deepcopy(candidate)
     event_keys(ctx._consumed, seen)
     read_sources[step.id] = tuple(sorted({event.source for event in events}))
@@ -398,6 +406,10 @@ def decide(application, batch):
                     tasks[ident].pop("message", None)
                 else:
                     tasks[ident]["message"] = candidate.message
+                if candidate.prompts is None:
+                    tasks[ident].pop("prompts", None)
+                else:
+                    tasks[ident]["prompts"] = candidate.prompts
             decision.consumed.extend((step.id, *key) for key in candidate.consumes)
     active = {group: 0 for group in application.workflow.groups}
     for step in steps:

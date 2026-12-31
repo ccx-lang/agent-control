@@ -31,3 +31,20 @@ Codex 把 `env AGENT_CONTROL_KEYS="KEY_DIR"` 放在 `codex-monitor` 前。Claude
 如果状态库已存在并且监听已停止，先用 `agent-control apps run github role ROLE pending --state "STATE"` 核对未完待办。接续或计划重启时沿用这个状态库，在原启动命令末尾加 `--no-recovery`，让控制器运行 `agent-control apps run github role ROLE watch --state "STATE" --no-recovery`，避免给原活动任务重复发启动提示，待发通知仍会发送。从中断后希望再次获得提示时，使用默认启动命令。`recovery` 对应原任务 ID。停用或交接时，原会话收到退出通知后保持停止，由接续会话启动。
 
 没有后台监控时，运行 `agent-control apps run github role ROLE wait --timeout 120 --state "STATE"`。每条命令只运行一次 `wait`，时限不要短于 30 秒或超过会话前台命令的时限。退出状态 3 表示时限内没有通知。已有监听时，用 `pending` 查看待办，`wait` 会与监听争用同一个状态锁。
+
+## 主管空闲提醒
+
+单仓库默认启用，间隔为 1,800 秒。主管监听检查开放的 Issue 和 PR。存在待领取、实现中、待审、待修改或待合并的事项时，仍有工作在推进。只剩受阻或未派发的事项时可以开始空闲计时。观察到新的 Issue 或 PR 活动时重新计时。
+
+每满一个间隔发一条提示，同一空闲期内轮完一遍就暂停。通知的 `step` 指向主管流程，`prompts` 指向 `idle-prompts.md` 中本次的二级标题。用二级标题和正文增删提示，重启监听加载改动。用 `idle.json` 的 `interval_seconds` 修改间隔，设为 `0` 可关闭。升级和重启继续使用原主管状态库，保留计时和已经发过的提示。
+
+一个主管管理多个仓库时，在负责发送提醒的仓库填写完整范围，列表包含该仓库。其余仓库的 `idle.json` 只需设定 `"interval_seconds": 0`。各仓库仍分别运行各自的业务监听。
+
+```json
+{
+  "interval_seconds": 1800,
+  "repositories": ["my-org/main", "my-org/another"]
+}
+```
+
+负责提醒的主管 App 须能读取范围内每个仓库的 Issue 和 PR。该监听每轮检查所有仓库，任何一个有工作都会暂停整个范围的空闲提醒。查询失败时暂停，持续 600 秒后给主管发一次 `lead.idle_unavailable`。用对应的 `task ID` 查看失败的仓库，具体诊断在负责提醒的监听的标准错误。范围恢复可查询后重新开始计时。

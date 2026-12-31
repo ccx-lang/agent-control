@@ -70,7 +70,10 @@ class GitHubFixture:
         self.closed_pulls = closed_pulls
         self.calls = []
 
-    def __call__(self, path):
+    def __call__(self, path, *, repository=None, paginate=True):
+        if repository is not None:
+            assert repository == self.repo
+            assert paginate == (not path.endswith("per_page=1"))
         self.calls.append(path)
         base = f"repos/{self.repo}/"
         if path == base + "issues?state=open&per_page=100":
@@ -220,12 +223,17 @@ class GitHubConfigurationTest(unittest.TestCase):
                                     {"repo": DEFAULT_REPO, "kind": "issue", "number": 42, "comment": comment},
                                     "2026-12-29T18:00:00Z")
                 store.collect("github-comments", SourceResult(events=(event,)), 0)
+                if role == "lead":
+                    prompt = app.controller.prompt_refs[0]
+                    event = GitHubEvent("github-idle", "1:1", "lead.idle",
+                                        {"repo": DEFAULT_REPO, "period": 1, "reference": prompt})
+                    store.collect("github-idle", SourceResult(snapshot={"period": 1}, events=(event,)), 0)
                 batch = store.batch(app.controller, 0)
                 decision = decide(app, batch)
                 self.assertFalse(any(decision.callback_errors.values()), decision.callback_errors)
                 self.assertTrue(store.commit(role, batch, decision))
                 output = StringIO()
-                flush_notices(store, role, output)
+                flush_notices(store, role, output, notice_message=app.controller.notice_message)
                 lines = output.getvalue().splitlines()
                 notices = [json.loads(line) for line in lines]
                 self.assertCountEqual([notice["step"] for notice in notices],
@@ -233,7 +241,9 @@ class GitHubConfigurationTest(unittest.TestCase):
                 for line, notice in zip(lines, notices):
                     with self.subTest(step=notice["step"]):
                         task = decision.tasks[notice["task"]]
-                        message = {"repo": DEFAULT_REPO, task["data"]["kind"]: f"#{task['data']['number']}"}
+                        message = {"repo": DEFAULT_REPO}
+                        if "kind" in task["data"]:
+                            message[task["data"]["kind"]] = f"#{task['data']['number']}"
                         if task["step"] == "read-comment":
                             self.assertLessEqual(len(line), 350)
                             self.assertEqual(set(notice), {"task", "message", "step"})
@@ -242,6 +252,9 @@ class GitHubConfigurationTest(unittest.TestCase):
                             self.assertLessEqual(len(line), 240)
                             self.assertEqual(set(notice), {"task", "message", "step"})
                             message["stall"] = {"status": "status:ready", "since": "1970-01-01T00:00:00Z", "limit_seconds": 600}
+                        elif task["step"] == "lead-idle":
+                            self.assertEqual(set(notice), {"event", "task", "message", "step", "prompts"})
+                            self.assertEqual(notice["prompts"], app.controller.prompt_refs[0])
                         else:
                             self.assertLessEqual(len(line), 200)
                             self.assertEqual(set(notice), {"event", "task", "message", "step"})

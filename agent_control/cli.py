@@ -32,7 +32,7 @@ def present_task(task, ident):
         return {key: task[key] for key in ("id", "state", "blocked", "detail") if key in task}
     return {key: task[key] for key in
             ("id", "key", "state", "step", "title", "step_ref", "message", "event", "blocked", "detail", "instruction",
-             "references", "data")
+             "references", "prompts", "data")
             if key in task}
 
 

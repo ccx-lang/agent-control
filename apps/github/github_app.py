@@ -205,19 +205,31 @@ def request(method, path, jwt, body=None):
                            f"private key and installation on {REPO}") from error
 
 
-def installation_token(role):
-    """Return a token of the role's App for REPO, renewed before it expires."""
+def installation_token(role, *, repository=None, read_only=False):
+    """Return a repository-scoped App token, renewed before expiry."""
+    repository = REPO if repository is None else repository
+    cache_key = role, repository, read_only
     now = time.time()
-    token, expires = tokens.get(role, (None, 0))
+    token, expires = tokens.get(cache_key, (None, 0))
     if expires - now < RENEW_BEFORE:
         jwt = app_jwt(role, now)
-        installation = request("GET", f"repos/{REPO}/installation", jwt)["id"]
-        issued = request("POST", f"app/installations/{installation}/access_tokens", jwt,
-                         {"repositories": [REPO.split("/", 1)[1]]})
+        installation = request("GET", f"repos/{repository}/installation", jwt)["id"]
+        scope = {"repositories": [repository.split("/", 1)[1]]}
+        if read_only:
+            scope["permissions"] = {"issues": "read"}
+        issued = request("POST", f"app/installations/{installation}/access_tokens", jwt, scope)
         token = issued["token"]
         expires = datetime.fromisoformat(issued["expires_at"].replace("Z", "+00:00")).timestamp()
-        tokens[role] = token, expires
+        tokens[cache_key] = token, expires
     return token
+
+
+def activity_environment(repository):
+    if not re.fullmatch(REPOSITORY, repository):
+        raise ValueError("activity repository must use OWNER/REPO")
+    return {**git_environment(),
+            "GH_TOKEN": installation_token("lead", repository=repository, read_only=True),
+            "GH_HOST": "github.com", "GH_REPO": repository, "GH_PROMPT_DISABLED": "1"}
 
 
 def environment(role):
