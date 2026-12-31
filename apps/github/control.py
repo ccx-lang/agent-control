@@ -13,12 +13,13 @@ import sys
 import time
 
 from agent_control import Candidate, Controller, Outcome, SourceResult
+from agent_control.workflow import parse_workflow
 if __package__:
-    from .comment_events import COMMENT_SOURCE, comment_candidates, observe_comments
+    from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
     from .github_app import APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, awaiting_stop, closed_issues, environment, login, tool
     from .webhook import read_signal, signal_path
 else:
-    from comment_events import COMMENT_SOURCE, comment_candidates, observe_comments
+    from comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
     from github_app import APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, awaiting_stop, closed_issues, environment, login
     from webhook import read_signal, signal_path
 
@@ -34,12 +35,14 @@ WORK_OWNERS = {
 }
 STALL_LIMITS = {}
 QUERY_INTERVAL = 60
+STALL_OBSERVATION_WINDOW = 90
 SIGNAL_CHECK_INTERVAL = 0.25
 SIGNAL_DEBOUNCE = 0.5
 last_query_started = None
 last_signal = None
 last_comment_query_started = None
 last_comment_signal = None
+STALL_POLL = {"observed_at": None}
 
 
 def github(path):
@@ -218,11 +221,17 @@ def task_status(task, snapshot):
     return Outcome()
 
 
-def stall_clocks(snapshot, pulls, cursor, now, implementer):
-    previous = (cursor or {}).get("stall_clocks", {})
+def stall_clocks(snapshot, pulls, cursor, now, prior_poll, implementer):
+    cursor = cursor or {}
+    previous_at = cursor.get("observed_at")
+    interval = now - previous_at if previous_at is not None and previous_at == prior_poll else 0
+    if not 0 <= interval <= STALL_OBSERVATION_WINDOW:
+        interval = 0
+    previous = cursor.get("stall_clocks", {})
     clocks = {}
+    pull_statuses = set(WORK_OWNERS) | {"status:blocked"}
     linked = {str(number) for raw in pulls if author(raw) == implementer
-              and snapshot[str(raw["number"])]["data"].get("work_revision")
+              and snapshot[str(raw["number"])]["data"]["status"] in pull_statuses
               for number in closed_issues(raw.get("body"))}
     for number, observation in snapshot.items():
         item = observation["data"]
@@ -232,15 +241,21 @@ def stall_clocks(snapshot, pulls, cursor, now, implementer):
             continue
         if revision is None or item.get("review") or (item["status"] == "status:in-progress" and number in linked):
             continue
-        marker = [item["key"], item["status"], revision]
+        label, comment = revision
+        phase = [item["key"], item["status"], label]
         old = previous.get(number)
-        since = old["since"] if old and old["marker"] == marker else now
-        clocks[number] = {"marker": marker, "since": since}
+        since, elapsed = now, 0
+        if old and old.get("phase") == phase and old["comment"] == comment:
+            since, elapsed = old["since"], old["elapsed"]
+            if old["observed_at"] == previous_at:
+                elapsed += interval
+        clocks[number] = {"phase": phase, "comment": comment, "since": since,
+                          "elapsed": elapsed, "observed_at": now}
         limit = STALL_LIMITS[item["status"]]
-        if now - since >= limit:
-            item["stall_clock"] = {"key": json.dumps([marker, since], separators=(",", ":")),
-                                  "since": since, "limit_seconds": limit}
-    return {"stall_clocks": clocks}
+        if elapsed >= limit:
+            item["stall_clock"] = {"key": json.dumps(phase, separators=(",", ":")),
+                                   "since": iso(since), "limit_seconds": limit}
+    return {"observed_at": now, "stall_clocks": clocks}
 
 
 def stalled_candidates(ctx):
@@ -252,7 +267,7 @@ def stalled_candidates(ctx):
             yield Candidate(clock["key"], data, message=item_message(data))
 
 
-def observe(query, repository, account, cursor=None, now=0):
+def observe(query, repository, account, cursor, clock, prior_poll):
     issues = query("issues?state=open&per_page=100")
     pulls = query("pulls?state=open&per_page=100")
     items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
@@ -262,7 +277,8 @@ def observe(query, repository, account, cursor=None, now=0):
         snapshot.update((str(item["number"]), observation(item))
                         for item in withdrawn_items(query, repository, account("implementer")))
     if STALL_LIMITS:
-        return SourceResult(snapshot=snapshot, cursor=stall_clocks(snapshot, pulls, cursor, now, account("implementer")))
+        clocks = stall_clocks(snapshot, pulls, cursor, clock(), prior_poll, account("implementer"))
+        return SourceResult(snapshot=snapshot, cursor=clocks)
     return SourceResult(snapshot=snapshot)
 
 
@@ -273,7 +289,8 @@ def fixture(responses, cursor, now):
             raise OSError(response["error"])
         return response
 
-    return observe(query, "fixture:repository", lambda role: f"fixture-{role}[bot]", cursor, now)
+    previous = (cursor or {}).get("observed_at")
+    return observe(query, "fixture:repository", lambda role: f"fixture-{role}[bot]", cursor, lambda: now, previous)
 
 
 def query_for_repository(path):
@@ -295,8 +312,13 @@ def wait_for_poll(started, previous_signal):
 
 def collect(cursor, now):
     global last_query_started, last_signal
+    prior_poll = STALL_POLL["observed_at"]
+    STALL_POLL["observed_at"] = None
     last_query_started, last_signal = wait_for_poll(last_query_started, last_signal)
-    return observe(query_for_repository, REPO, login, cursor, now)
+    outcome = observe(query_for_repository, REPO, login, cursor, time.time, prior_poll)
+    if STALL_LIMITS:
+        STALL_POLL["observed_at"] = outcome.cursor["observed_at"]
+    return outcome
 
 
 def collect_comments(cursor, now):
@@ -335,6 +357,7 @@ def controller_for(role, labels):
     ROLE = role
     SIGNAL_FILE = signal_path(REPO)
     last_query_started = last_signal = last_comment_query_started = last_comment_signal = None
+    STALL_POLL["observed_at"] = None
     LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(labels.read_text(encoding="utf-8"))}
     directory = labels.parent if __package__ else Path(__file__).absolute().parent
     stall_file = directory / "stalls.json"
@@ -345,8 +368,13 @@ def controller_for(role, labels):
     controller.source(SOURCE, collect, every=0.1, fresh_for=180, status=task_status, fixture=fixture)
     controller.source(COMMENT_SOURCE, collect_comments, every=0.1, fixture=fixture_comments, accept_push=False)
     controller.condition(comment_candidates)
-    if STALL_LIMITS:
+    if role == "lead":
         controller.condition(stalled_candidates)
+        workflow = directory / controller.workflow
+        if not STALL_LIMITS and workflow.is_file():
+            steps = parse_workflow(workflow, controller).steps
+            if any(step.condition == stalled_candidates.__name__ for step in steps):
+                raise ValueError(f"{stall_file}: missing stall limits; restore stalls.json from the GitHub application configuration")
     return controller
 
 
