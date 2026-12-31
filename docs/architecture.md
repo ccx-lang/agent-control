@@ -256,7 +256,7 @@ collect(上次已提交的读取位置, 本次检查时间)
 
 ## 通知与会话协议
 
-每条通知是 stdout 中的一行 JSON，包含 `task` 和 `step`。首次派发省略 `kind`，其余通知为 `resumed`、`reminder`、`escalation` 或 `recovery`。映射步骤携带当前 `event`，`step` 取表中的引用。回调步骤按文件名和二级标题生成 `step`。应用提供 `message` 时原样携带该对象，上报另带来源角色 `origin`。以下示例展开显示首次通知。
+每条通知是 stdout 中的一行 JSON，包含 `task` 和 `step`。首次派发省略 `kind`，其余通知为 `resumed`、`reminder`、`escalation` 或 `recovery`。映射步骤携带当前 `event`，`step` 取表中的引用。回调步骤按文件名和二级标题生成 `step`。通知默认使用已保存的 `message`，应用也可以在写出时从任务数据生成。上报另带来源角色 `origin`。以下示例展开显示首次通知。[消息生成接口](application-protocol.md#事件表与输入)
 
 ```json
 {

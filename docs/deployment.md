@@ -16,7 +16,7 @@ agent-control control.py check --probe --state ./review.sqlite3
 
 接受推送的起始应用见 [README](../README.md#在一个新项目里试用)，自定义查询源见[应用层测试指南](application-testing.md#替换外部输入)。
 
-GitHub 协作的沙箱配置和普通应用的扩展办法见[会话权限](agent-session-permissions.md)。第一次下载框架时，项目配置还未出现，先在终端克隆，或在已有会话中单独批准这条下载命令。
+首次克隆、安装或查询遇到网络权限错误时，按所用客户端查看[会话权限](agent-session-permissions.md)。
 
 ## 在 Codex 会话接收通知
 
@@ -58,7 +58,19 @@ curl -fsS -H 'Content-Type: application/json' --data-binary \
 
 ## 重启与排错
 
-停止后用同一命令和同一 `--state` 路径重启。状态库保留已读取事件、待办和查询进度。默认状态位置取决于 Git 检出和角色，跨目录、跨机器部署时先确认要继续使用哪个状态库。[默认路径和恢复约定](architecture.md#存储与进程边界)
+继续处理应用待办时，用同一命令和同一 `--state` 路径重启。状态库保留已读取事件、待办和查询进度。默认状态位置取决于 Git 检出和角色，跨目录、跨机器部署时先确认要继续使用哪个状态库。[默认路径和恢复约定](architecture.md#存储与进程边界)
+
+### 检查监听状态
+
+用监听实际使用的状态文件执行以下命令。GitHub 角色的状态路径见[角色监听指南](../.github/agent-control/listener.md#确认状态)。
+
+```sh
+agent-control control.py status --state ./review.sqlite3
+```
+
+输出包含状态库的绝对路径 `state`、布尔值 `running` 和持锁进程的 `pid`，未知 PID 显示为 `null`。命令只读已有锁。即使锁文件仍然存在，只要锁已释放，`running` 就是 `false`。启动时遇到 `controller is already running`，沿用现有监听。
+
+核对交接时先用 `pending` 读取原待办。计划重启可给 `watch` 加 `--no-recovery`，避免补发已知活动任务的恢复提示。未交付的通知仍会发送。默认重启则会生成 `recovery`，对应的 `task` ID 与原待办相同。
 
 | 看到的情况 | 检查命令或位置 |
 | --- | --- |

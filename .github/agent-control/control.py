@@ -31,7 +31,6 @@ print(f"GitHub repository: {REPO} ({ROLE})", file=sys.stderr, flush=True)
 LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(
     (Path(__file__).resolve().parent.parent / "labels.json").read_text(encoding="utf-8")
 )}
-controller = Controller(ROLE, workflow=f"{ROLE}.md", event_table="events.json")
 
 
 def github(path):
@@ -126,25 +125,33 @@ def withdrawn_items(query, repository, implementer):
             yield item
 
 
+def item_message(item):
+    return {"repo": item["repo"], item["kind"]: f"#{item['number']}"}
+
+
+def item_event(item):
+    if "key" not in item:
+        return None
+    if item.get("withdrawn"):
+        return "item.withdrawn"
+    if item.get("review"):
+        return "pull.reviewed"
+    return f"{item['kind']}.{item['status'].removeprefix('status:')}"
+
+
 def observation(item):
-    kind = item["kind"]
-    row = {"data": item, "message": {kind: f"#{item['number']}"}}
-    if "key" in item:
-        row["key"] = item["key"]
-        if item.get("withdrawn"):
-            row["event"] = "item.withdrawn"
-        elif review := item.get("review"):
-            row["event"] = "pull.reviewed"
-            row["key"] = f"{item['key']}:{review['id']}"
-        else:
-            row["event"] = f"{kind}.{item['status'].removeprefix('status:')}"
+    row = {"data": item, "message": item_message(item)}
+    if event := item_event(item):
+        row.update(event=event, key=item["key"])
+        if event == "pull.reviewed":
+            row["key"] = f"{item['key']}:{item['review']['id']}"
     return row
 
 
 def task_status(task, snapshot):
     previous = task["data"]
     observed = snapshot.get(str(previous["number"]))
-    event = task.get("event") or observation(previous).get("event")
+    event = task.get("event") or item_event(previous)
     if observed is None:
         if event == "item.withdrawn":
             return Outcome("done", "GitHub withdrawal no longer needs acknowledgment")
@@ -212,5 +219,6 @@ def collect(cursor, now):
     return observe(lambda path: github(f"repos/{REPO}/{path}"), REPO, login)
 
 
+controller = Controller(ROLE, workflow=f"{ROLE}.md", event_table="events.json", notice_message=item_message)
 # The worker waits for the next query so the runner can accept a completed snapshot immediately.
 controller.source(SOURCE, collect, every=0.1, fresh_for=180, status=task_status, fixture=fixture)

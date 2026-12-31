@@ -10,7 +10,7 @@ import time
 import uuid
 
 from .api import Event, json_text, timestamp
-from .engine import TERMINAL, decide, make_notice
+from .engine import TERMINAL, decide, make_notice, validated_message
 from .receiver import listen
 from .store import Store, source_record
 
@@ -52,20 +52,26 @@ def import_escalations(store, role, previous_errors=None):
     return errors
 
 
-def public_notice(notice, task, step_ref, role):
+def public_notice(notice, task, step_ref, role, *, notice_message=None):
     public = {"task": notice["task"], "step": step_ref}
     if notice["kind"] != "new":
         public["kind"] = notice["kind"]
     if event := task.get("event"):
         public["event"] = event
-    if "message" in task:
-        public["message"] = task["message"]
+    message = task.get("message")
+    if notice_message is not None:
+        try:
+            message = validated_message(notice_message(deepcopy(task["data"])), "notice_message")
+        except Exception as error:
+            raise ValueError(f"notice_message failed for task {notice['task']}: {error}") from error
+    if message is not None:
+        public["message"] = message
     if notice["kind"] == "escalation":
         public["origin"] = role
     return public
 
 
-def flush_notices(store, role, out, unavailable_steps=(), *, workflow=None):
+def flush_notices(store, role, out, unavailable_steps=(), *, workflow=None, notice_message=None):
     count = 0
     step_refs = {step.id: step.reference for step in workflow.steps} if workflow else {}
     for notice in store.notices(role):
@@ -95,7 +101,12 @@ def flush_notices(store, role, out, unavailable_steps=(), *, workflow=None):
             print(f"cannot resolve workflow step for task {notice['task']}; keeping notice pending; "
                   f"check the workflow and restart the {origin} listener", file=sys.stderr)
             continue
-        print(json_text(public_notice(notice, task, step_ref, origin)), file=out, flush=True)
+        try:
+            public = public_notice(notice, task, step_ref, origin, notice_message=notice_message)
+        except ValueError as error:
+            print(f"{error}; keeping notice pending", file=sys.stderr)
+            continue
+        print(json_text(public), file=out, flush=True)
         store.written(notice["id"])
         count += 1
     return count
@@ -200,17 +211,17 @@ class AlertDelivery:
             self.pending = ident, self.workers.submit(self.handler, alert)
 
 
-def run(application, store, stop, *, once=False, timeout=None, interval=60, port=None, out=sys.stdout):
+def run(application, store, stop, *, once=False, timeout=None, interval=60, port=None, out=sys.stdout, recover=True):
     with store.claim(), listen(port, application.controller, store):
         sources = {key: value for key, value in application.controller.sources.items() if value.collect is not None}
         executor = SourceWorkers()
         try:
-            return run_loop(application, store, stop, sources, executor, once, timeout, interval, out)
+            return run_loop(application, store, stop, sources, executor, once, timeout, interval, out, recover=recover)
         finally:
             executor.stop(sources)
 
 
-def run_loop(application, store, stop, sources, executor, once, timeout, interval, out):
+def run_loop(application, store, stop, sources, executor, once, timeout, interval, out, *, recover=True):
     controller = application.controller
     role = controller.role
     started = time.monotonic()
@@ -228,8 +239,8 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
     peer_errors = {}
     initial_batch = store.batch(application.controller, timestamp())
     event_seq = initial_batch["event_seq"]
-    recovering = set() if once else {ident for ident, task in initial_batch["tasks"].items()
-                                      if task["state"] == "active"}
+    recovering = ({ident for ident, task in initial_batch["tasks"].items() if task["state"] == "active"}
+                  if recover and not once else set())
     initial = True
     status = 0
     while not stop.is_set():
@@ -287,7 +298,8 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
         delivery.advance(now)
         if checking:
             peer_errors = import_escalations(store, role, peer_errors)
-            if flush_notices(store, role, out, unavailable_steps, workflow=application.workflow) and once:
+            if flush_notices(store, role, out, unavailable_steps, workflow=application.workflow,
+                             notice_message=controller.notice_message) and once:
                 break
         if once and timeout is not None and tick - started >= timeout:
             if not initial and (timeout != 0 or not futures):

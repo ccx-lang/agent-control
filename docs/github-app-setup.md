@@ -45,7 +45,7 @@
 
 公开仓库允许任何人读取，缺少只读权限时也可能正常工作，换成私有仓库才会返回 403 或 404，所以请按表设置。
 
-审核者没有 Contents 写权限，所以不能推送或合并。GitHub 只把有写权限者的批准计入分支规则要求的批准数，因此现在由主管核对审核结论，不要直接为 `main` 启用必需批准。
+审核者以 Pull requests 写权限提交审核，Contents 只读权限使它的批准无法计入 GitHub 要求的必需批准数。主管用 `act.py` 核对审核结论。需要让 GitHub 拦截不经 PR 的默认分支推送时，按[保护默认分支](github-collaboration.md#保护默认分支)配置。 [GitHub 必需审核说明](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews)
 
 安装后的 **Configure** 页面用另一种写法列出权限。下面是必需的部分，加了可选权限时会多出几项：
 
@@ -102,7 +102,9 @@ done
 
 照平时的方式打开 Claude Code 或 Codex 会话，再让它担任一个角色，例如：
 
-> 你是本仓库的实现者。按 `docs/github-collaboration.md` 工作，并启动监听。
+> 你是本仓库的实现者。请读 `.github/agent-control/implementer.md`。
+
+主管和审核者分别使用 `lead.md` 和 `reviewer.md`。角色文件给出本角色的监听入口，并链接共用的启动、检查和重启步骤。
 
 会话的登录账号与 GitHub 角色无关。角色通过 [act.py](../.github/agent-control/act.py) 读取和操作事项，使用当前角色的 App。会话中的沙箱和命令授权见[会话权限](agent-session-permissions.md)。
 
@@ -118,7 +120,7 @@ python3 $app implementer git push origin feat/topic
 
 每次运行都换取一个只限目标仓库、一小时有效的安装令牌，通过环境变量交给命令，不打印也不保存。`gh` 不需要登录。换取令牌失败时命令不会运行，也不会改用个人账号。`git` 的 SSH 远端地址会自动改走 HTTPS。提交的作者仍取自 Git 配置，只有推送者是 App。
 
-直接运行 `gh` 或 `git push` 会使用当前环境配置的凭据。若个人账号已登录，GitHub 操作会以个人身份执行。角色会话应通过 `act.py` 改动 GitHub。命令确认规则与凭据隔离见[会话权限](agent-session-permissions.md#codex)。
+直接运行 `gh` 或 `git push` 会使用当前环境配置的凭据。若个人账号已登录，GitHub 操作会以个人身份执行。角色会话应通过 `act.py` 改动 GitHub。使用角色前核对[会话权限](agent-session-permissions.md)。
 
 | 现象 | 处理 |
 | --- | --- |

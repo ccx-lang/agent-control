@@ -44,6 +44,18 @@ class IntegrationTest(unittest.TestCase):
     def control(self, *args, **kwargs):
         return self.exec(str(self.project / "control.py"), *args, "--state", str(self.state), **kwargs)
 
+    def test_status_distinguishes_a_live_lock_from_a_leftover_file(self):
+        stopped = {"state": str(self.state.resolve()), "running": False, "pid": None}
+        lock = self.state.with_suffix(".lock")
+        self.assertEqual(self.control("status"), [stopped])
+        self.assertFalse(self.state.exists())
+        self.assertFalse(lock.exists())
+        with Store(self.state).claim():
+            self.assertEqual(self.control("status"), [{**stopped, "running": True, "pid": os.getpid()}])
+            self.control("wait", "--timeout", "0", status=2, error="controller is already running")
+        self.assertTrue(lock.is_file())
+        self.assertEqual(self.control("status"), [stopped])
+
     def test_check_accepts_long_and_empty_workflow_bodies_without_warning(self):
         workflow = self.project / "workflow.md"
         workflow.write_text("## Review document\n- id: review-document\n"
