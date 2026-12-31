@@ -72,18 +72,20 @@
 
 ## 保存私钥
 
-私钥放在仓库外的 `~/.config/ccx-agent/`，其他目录用 `AGENT_CONTROL_KEYS` 指定。每个 App 只留一个，文件名以 App 的 slug 开头，后面紧跟一个点，例如 `myorg-agent-lead.private-key.pem`。
+私钥放在仓库外的 `~/.config/github-app-priv-key/`，其他目录用 `AGENT_CONTROL_KEYS` 指定。每个 App 只留一个，文件名以 App 的 slug 开头，后面紧跟一个点，例如 `myorg-agent-lead.private-key.pem`。
 
 ```sh
-mkdir -p ~/.config/ccx-agent
-mv ~/Downloads/myorg-agent-lead.*.pem ~/.config/ccx-agent/
-chmod 700 ~/.config/ccx-agent
-chmod 600 ~/.config/ccx-agent/*.pem
+mkdir -p ~/.config/github-app-priv-key
+mv ~/Downloads/myorg-agent-lead.*.pem ~/.config/github-app-priv-key/
+chmod 700 ~/.config/github-app-priv-key
+chmod 600 ~/.config/github-app-priv-key/*.pem
 ```
 
 私钥等同于 App 的密码，不要提交、发送或贴进会话。丢失或泄露时，在 **Credentials → Key pairs** 生成新的，再删除旧的，本机的旧文件也要删除。
 
 各角色在不同机器上运行时，每台机器只放该角色的私钥。放在同一账号下的会话都能读到全部私钥，这时角色分工靠约定，不是安全隔离。
+
+原部署的私钥和 Webhook 密钥留在原目录即可。启动会话前设置 `AGENT_CONTROL_KEYS` 指向它。[旧配置迁移](github-collaboration.md#从旧协作目录迁移)
 
 ## 检查配置
 
@@ -91,36 +93,25 @@ chmod 600 ~/.config/ccx-agent/*.pem
 
 ```sh
 for role in lead implementer reviewer; do
-  python3 .github/agent-control/github_app.py "$role" \
-    gh api installation/repositories --jq '.repositories[].full_name'
+  agent-control apps run github role "$role" check --probe
 done
 ```
 
-每个角色各输出一行与 Git `origin` 对应的 `OWNER/REPO`，表示私钥、Client ID 和安装都正确。出错时按[排错表](#直接使用-app-身份)处理。这个检查不涉及各项权限，缺少权限时，相应操作会返回 403。
+核对角色使用的仓库名、查询错误和预览通知。这个命令使用角色 App 读取 GitHub，不会派发待办。
 
 ## 在会话中使用角色
 
 照平时的方式打开 Claude Code 或 Codex 会话，再让它担任一个角色，例如：
 
-> 你是本仓库的实现者。请读 `.github/agent-control/implementer.md`。
+> 你是本仓库的实现者。请读 `.agent-control/github/implementer.md`。
 
 主管和审核者分别使用 `lead.md` 和 `reviewer.md`。角色文件给出本角色的监听入口，并链接共用的启动、检查和重启步骤。
 
-会话的登录账号与 GitHub 角色无关。角色通过 [act.py](../.github/agent-control/act.py) 读取和操作事项，使用当前角色的 App。会话中的沙箱和命令授权见[会话权限](agent-session-permissions.md)。
+会话的登录账号与 GitHub 角色无关。角色通过 `agent-control apps run github act` 读取和操作事项，使用当前角色的 App。会话中的沙箱和命令授权见[会话权限](agent-session-permissions.md)。
 
 ## 直接使用 App 身份
 
-`act.py` 之外的操作，由操作人在终端用 `github_app.py` 以相应角色运行 `gh` 或 `git`。
-
-```sh
-app=.github/agent-control/github_app.py
-python3 $app lead gh api graphql -f query='{viewer{login}}'   # 应显示配置中的主管 App 登录名
-python3 $app implementer git push origin feat/topic
-```
-
-每次运行都换取一个只限目标仓库、一小时有效的安装令牌，通过环境变量交给命令，不打印也不保存。`gh` 不需要登录。换取令牌失败时命令不会运行，也不会改用个人账号。`git` 的 SSH 远端地址会自动改走 HTTPS。提交的作者仍取自 Git 配置，只有推送者是 App。
-
-直接运行 `gh` 或 `git push` 会使用当前环境配置的凭据。若个人账号已登录，GitHub 操作会以个人身份执行。角色会话应通过 `act.py` 改动 GitHub。使用角色前核对[会话权限](agent-session-permissions.md)。
+安装版的角色命令使用对应 App 的安装令牌。`gh` 无须个人登录。直接运行 `gh` 或 `git push` 时，GitHub 使用本机配置的凭据。使用角色前核对[会话权限](agent-session-permissions.md)。
 
 | 现象 | 处理 |
 | --- | --- |
@@ -132,19 +123,19 @@ python3 $app implementer git push origin feat/topic
 
 ## 可选的 Webhook 唤醒
 
-没有运行 `webhook.py` 的机器每 60 秒查询 GitHub，无需准备 Webhook Secret。启停接收器时，正在运行的角色监听可以继续工作。每个 App 有一个 Webhook 地址。角色分布在不同机器时，各机器选本机角色的 App，配置自己的 Secret 和隧道地址。所有角色在同一台机器时，只配置一个 App。
+没有运行 Webhook 接收器的机器每 60 秒查询 GitHub，无需准备 Webhook Secret。启停接收器时，正在运行的角色监听可以继续工作。每个 App 有一个 Webhook 地址。角色分布在不同机器时，各机器选本机角色的 App，配置自己的 Secret 和隧道地址。所有角色在同一台机器时，只配置一个 App。
 
 1. 在运行 Webhook 接收器的机器执行下列命令。命令把 32 个随机字节编码成十六进制字符串，直接保存为私钥目录里的 `webhook.secret`，文件权限为 `600`。如果文件已存在，命令报错并保留原文件。若文件为空，删除该空文件后重新执行。[OpenSSL 随机数命令](https://docs.openssl.org/3.5/man1/openssl-rand/)
 
    ```sh
-   key_dir="${AGENT_CONTROL_KEYS:-$HOME/.config/ccx-agent}"
+   key_dir="${AGENT_CONTROL_KEYS:-$HOME/.config/github-app-priv-key}"
    (umask 077; set -C; mkdir -p "$key_dir" && openssl rand -hex 32 > "$key_dir/webhook.secret")
    ```
 
 2. 在两个终端分别启动接收器与 HTTPS 隧道。把 `YOUR-DOMAIN` 换成实际隧道域名。从同一项目的检出启动接收器和角色监听。
 
    ```sh
-   python3 -B .github/agent-control/webhook.py
+   agent-control apps run github webhook
    ```
 
    ```sh

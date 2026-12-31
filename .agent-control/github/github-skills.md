@@ -1,0 +1,1 @@
+../../apps/github/config/github-skills.md

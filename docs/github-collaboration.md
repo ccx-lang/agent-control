@@ -58,9 +58,9 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 运行监听
 
-按[角色监听指南](../.github/agent-control/listener.md)启动、检查或重启。这份说明随协作配置一起复制。启动句见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。
+按安装后的 `.agent-control/github/listener.md` 启动、检查或重启。[监听指南](../apps/github/config/listener.md)启动句见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。
 
-监听只读 GitHub。每条通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.github/agent-control/` 中的流程步骤和 Skill。用 `agent-control .github/agent-control/ROLE.py task ID --state STATE` 核对任务，`ID` 取通知的 `task`，`STATE` 取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
+监听只读 GitHub。每条通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.agent-control/github/` 中的流程步骤和 Skill。用 `agent-control apps run github role ROLE task ID --state STATE` 核对任务，`ID` 取通知的 `task`，`STATE` 取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
 等待交接时，可用 `pending` 或 `explain` 核对待办。控制器已经写出通知而会话未收到时，核对命令日志与转送日志。GitHub 标签反映事项进度；本机监听状态以 `status` 为准。[重启与排错](deployment.md#重启与排错)
 
@@ -78,43 +78,20 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 复用到其他仓库
 
-首次部署需要框架源码和目标仓库两份检出。按[安装](../README.md#安装)安装框架，再按[本地部署](deployment.md#在-codex-会话接收通知)准备通知工具。会话联网受限时，见[会话权限](agent-session-permissions.md#codex)。角色会话以后从目标检出启动。
-
-1. 在目标检出确认 `origin` 的读取与推送地址。将 `framework_checkout` 改成完整框架检出的路径，从选定的框架提交复制配置。在已有同名文件的仓库先核对并合并改动。Skill 按目标仓库的 `AGENTS.md` 工作，并引用 `docs/application-testing.md`。目标仓库缺少测试指南时，复制该文件并核对相对链接，或把 Skill 中的链接改到所用框架版本的公开文档。三份角色文件引用同目录的 `listener.md`，随协作配置一起复制。[协作配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-collaboration.md) · [App 配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-app-setup.md)
-
-   ```sh
-   git remote get-url origin
-   git remote get-url --push origin
-   framework_checkout=../agent-control
-   git -C "$framework_checkout" archive HEAD .github/labels.json .github/agent-control | tar -xf -
-   ```
-
-   协作目录也包含可选的客户端放行示例。使用者按[会话权限](agent-session-permissions.md)决定是否启用。
-
-2. 将三个 App 安装到目标仓库，换用其他 App 时修改 `apps.json` 的角色项。配置复制完成后，才能在目标检出用[检查配置](github-app-setup.md#检查配置)确认安装和私钥有效。用[角色离线测试](application-testing.md#跑通起始项目)核对每个角色的用例。
-3. 用主管 App 创建标签。以下命令从当前检出的 `origin` 读取并显示目标，使用主管 App 的安装令牌创建标签。该 App 需要 Issues 写权限。
+在目标 Git 检出确认 `origin`。按[安装](../README.md#安装)准备框架，然后安装与当前版本配套的 GitHub 配置。
 
 ```sh
-python3 -B - <<'PY'
-import json
-from pathlib import Path
-import subprocess
-import sys
-
-sys.path.insert(0, str(Path(".github/agent-control").resolve()))
-from github_app import REPO, environment, verify_checkout
-
-verify_checkout(Path.cwd())
-print(f"GitHub repository: {REPO} (lead)", file=sys.stderr, flush=True)
-app_environment = environment("lead")
-for label in json.loads(Path(".github/labels.json").read_text(encoding="utf-8")):
-    subprocess.run(["gh", "label", "create", label["name"], "--repo", REPO, "--force",
-                    "--color", label["color"], "--description", label["description"]],
-                   env=app_environment, timeout=30, check=True)
-PY
+agent-control apps install github
+agent-control apps run github test
 ```
 
-4. 按目标仓库的贡献流程将配置发布到默认分支。已经有审核流程的仓库按现有流程送审。需要首次引入协作配置时，由维护者记录初始化提交。三个角色更新到同一份已发布配置后，各自从目标检出[运行监听](#运行监听)。
+安装后按 `.agent-control/github/README.md` 配置三个角色自己的 App、标签和监听。项目可以提交 `.agent-control/github/` 内的配置和安装记录，私钥保存在仓库之外。需修改程序时，复制完整的应用代码和配置到自己的应用，按[应用协议](application-protocol.md)维护。
+
+### 从旧协作目录迁移
+
+原来复制过 `.github/agent-control/` 的仓库仍可沿用原命令。需要切换时，先停止原监听并记录命令中的 `--state`，安装新应用，再把旧目录中自己改过的流程、Skill、事件表、App 身份和标签合并到 `.agent-control/github/`。保留步骤标题和编号，旧待办引用沿用同名的角色文件。随后用新指南的命令带上原 `--state` 和 `--no-recovery` 接续监听。
+
+旧私钥和 `webhook.secret` 可以留在原来的目录。由部署者在启动会话的终端设置 `AGENT_CONTROL_KEYS` 指向原目录。新安装默认从 `~/.config/github-app-priv-key/` 读取。确认原状态库和新监听后，再按需要整理旧目录。当前仓库保留旧流程入口作为迁移兼容路径，并使用同一份应用代码。
 
 ### 保护默认分支
 

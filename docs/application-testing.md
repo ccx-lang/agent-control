@@ -12,16 +12,9 @@ python3 -B -m agent_control "$project/control.py" test
 
 `test` 默认读取控制器所在目录里的 `conformance.json`。显式传入用例时，相对路径从当前工作目录解析。应用自己的启动脚本若先切换到应用目录，应按它切换后的目录传参。测试独立于监听。
 
-在装好框架并复制协作配置的目标仓库根目录运行以下命令。每个角色用自己的 `ROLE.conformance.json`，裸 `test` 会查找不存在的 `.github/agent-control/conformance.json`。角色用例使用合成输入和身份，部署时可以直接复用。
+从装好 GitHub 应用的目标检出运行 `agent-control apps run github test`。它会核对三角色用例。角色数据使用合成输入和身份，离线验收无需 GitHub 凭据。
 
-```sh
-(
-  set -e
-  for role in lead implementer reviewer; do
-    agent-control ".github/agent-control/$role.py" test ".github/agent-control/$role.conformance.json"
-  done
-)
-```
+旧协作目录也可以独立运行各角色控制器的 `test`，传入对应的 `ROLE.conformance.json`。相对路径从运行命令的工作目录解析。
 
 ## 添加一个事件
 

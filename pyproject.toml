@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-control"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Programmable Agent Control Model: event-driven control for existing agent sessions"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -16,5 +16,12 @@ Repository = "https://github.com/ccx-lang/agent-control"
 [project.scripts]
 agent-control = "agent_control.cli:main"
 
-[tool.setuptools]
-packages = ["agent_control"]
+[tool.setuptools.packages.find]
+include = ["agent_control", "apps", "apps.*"]
+namespaces = false
+
+[tool.setuptools.dynamic]
+version = {attr = "agent_control.__version__"}
+
+[tool.setuptools.package-data]
+"*" = ["app.json", "config/*"]

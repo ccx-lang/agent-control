@@ -26,17 +26,25 @@ Loop 让工作持续推进，Workflow 规定步骤，Skill 提供做法。事件
 
 ## 安装
 
-需要 macOS 或 Linux，以及 Python 3.9 或以上。用独立的虚拟环境安装命令入口。
+需要 macOS 或 Linux，并安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)。安装后的命令由 uv 放入用户可执行目录。首次使用时可用 `uv tool update-shell` 将这个目录加入终端的 `PATH`，无需激活虚拟环境。
 
 ```sh
-git clone https://github.com/ccx-lang/agent-control.git
-cd agent-control
-python3 -m venv "$HOME/.local/share/agent-control/venv"
-. "$HOME/.local/share/agent-control/venv/bin/activate"
-python -m pip install .
+uv tool install git+https://github.com/ccx-lang/agent-control
+agent-control --version
 ```
 
-新开终端或 Agent 会话时，重新激活该环境，或用其中的 `bin/agent-control`。在源码目录可以直接运行 `python3 -m agent_control`。[监听、更新与卸载](docs/deployment.md)
+更新用 `uv tool upgrade agent-control`。源码检出仍可运行 `python3 -m agent_control`。[更新与卸载](docs/deployment.md#更新与卸载)
+
+## 安装现成应用
+
+从目标项目目录执行以下命令，安装包会列出应用名称、版本和框架最低版本，并写出对应的项目配置和同版本指南。
+
+```sh
+agent-control apps list
+agent-control apps install github
+```
+
+`apps/` 用于分发带完整指南和测试资料的应用。`examples/` 用于学习，`init` 用于创建自己的应用。[应用安装与更新](docs/deployment.md#应用安装与更新)
 
 ## 在一个新项目里试用
 

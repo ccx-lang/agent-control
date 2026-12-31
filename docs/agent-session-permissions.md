@@ -10,33 +10,18 @@
 
 自行放行命令前检查程序、参数和它能调用的脚本。在沙箱内开放域名后，能访问该域名的程序也可能使用本机已有凭据。直接运行 `gh` 或 `git push` 使用本机配置的凭据，如果已登录个人 GitHub 账号，就会以个人身份操作。日常角色操作通过 `act.py` 使用对应 App。启用受管网络代理的环境如果把 GitHub 解析到 `198.18.0.0/15` 等保留地址，请求可能报 `local/private network addresses are blocked` 或 CONNECT 403，即使域名已获准。由部署者按本机 DNS 和组织网络策略处理。[角色凭据](github-app-setup.md#直接使用-app-身份)
 
-### 可选的命令放行
+## 可选的角色规则
 
-部署者可将 [Codex 规则示例](../.github/agent-control/codex.example.rules)复制到 `.codex/rules/agent-control.local.rules`，修改副本里的 `repository` 和 `role`，并从受信任的目标检出重开会话。一个副本选择一个角色。示例匹配该角色的 `act.py`、控制器及明确的监控启动命令。通用 App 包装器 `github_app.py`、`gh` 和 `git push` 仍走正常审批。停用时移出该规则文件并重开会话。[Codex 命令规则](https://learn.chatgpt.com/docs/agent-configuration/rules)
+从安装后的 `.agent-control/github/README.md` 查看本版本的示例。Codex 和 Claude Code 可以按单个角色配置。先用 `uv tool dir` 核对工具环境，再替换规则中的解释器绝对路径和角色。用 `-I` 启动安装包的角色入口，工具环境和 Git、GitHub CLI、OpenSSL 的可执行文件需要位于会话不可写的目录中。[Python 隔离模式](https://docs.python.org/3/using/cmdline.html#cmdoption-I) · [Codex 命令规则](https://learn.chatgpt.com/docs/agent-configuration/rules)
 
-这里放行的是命令。匹配的请求在沙箱外执行，免逐条询问，并能使用宿主机网络。直接配置网络权限则是扩大沙箱内可访问的网络范围。公开 Issue 中的文字可能诱导会话改写可写的 `act.py`，再以已放行的命令运行它。仅在可信检出选用此示例。需要人工判断时，沿用常规审批。
-
-复制前可核对下列两条，分别应匹配 `allow` 和返回空的 `matchedRules`。改了角色后，检查相应角色的命令。
-
-```sh
-codex execpolicy check --rules .github/agent-control/codex.example.rules -- python3 .github/agent-control/act.py implementer inspect 1
-codex execpolicy check --rules .github/agent-control/codex.example.rules -- git push origin main
-```
+Codex 的 `allow` 可让匹配命令在沙箱外执行，使用宿主机网络与权限。安装版示例只免询问状态路径和状态查询。读取 GitHub、发布正文和行内意见、改动 GitHub 或启动联网监听都按会话审批策略处理。正文与行内意见的文件参数会把内容发给 GitHub，即使程序不能被会话改动，检出内的敏感文件或标准输入也可能泄露。建议项目默认使用审批。检查规则时，使用 `codex execpolicy check` 核对所选角色及其他角色的命令。
 
 ## Claude Code
 
-[Claude Code 设置示例](../.github/agent-control/claude-settings.example.json)由部署者选用。启用前检查角色脚本、安装适用的沙箱依赖，并确认沙箱内 GitHub HTTPS 可用。Linux 需要 `bubblewrap` 和 `socat`。macOS 的旧版 `gh` 可能报 `x509: OSStatus -26276`。此前用 `gh` 2.108.0 和指向可信 CA 证书包的 `SSL_CERT_FILE` 验证成功。[TLS 排错](https://code.claude.com/docs/en/sandbox-troubleshooting#gh-gcloud-or-terraform-fails-tls-verification-on-macos)
+需要启用示例时，核对安装后的规则并在本机合并所需条目。用 `/permissions` 和 `/sandbox` 查询生效设置。若要停用，将本机添加的条目移除并重开会话。[设置作用域](https://code.claude.com/docs/en/settings#settings-files-and-who-they-affect)
 
-可先在目标检出用 `claude --settings .github/agent-control/claude-settings.example.json` 试用一次。要在本机持续使用，将示例复制到 `.claude/settings.local.json`，已有该文件时合并所需条目，并把本地设置排除在提交之外。用 `/permissions` 和 `/sandbox` 核对生效设置。停用时重开会话并省略 `--settings`，或从本地设置移除本次添加的条目。[设置作用域](https://code.claude.com/docs/en/settings#settings-files-and-who-they-affect) · [Bash 沙箱](https://code.claude.com/docs/en/sandbox-reference)
+启用 Bash 沙箱前，确认沙箱内的 GitHub HTTPS 可用。Linux 需要 `bubblewrap` 和 `socat`。macOS 上的旧版 `gh` 可能报 `x509: OSStatus -26276`。此前用 `gh` 2.108.0 配合指向可信 CA 证书包的 `SSL_CERT_FILE` 验证成功。[TLS 排错](https://code.claude.com/docs/en/sandbox-troubleshooting#gh-gcloud-or-terraform-fails-tls-verification-on-macos)
 
-| 允许项 | 用途 |
-| --- | --- |
-| 各角色的 `state-path`、`status`、`check`、`watch`、`wait`、`pending`、`task` | 查找原状态库、确认监听、排错和查看待办。Monitor 执行同一条 `watch` 命令 |
-| 各角色的 `act.py` 工作流命令 | 用相应 App 读取事项、发表评论及执行该角色的流程操作。按 Skill 中的程序名和参数顺序运行 |
-| `git pull --ff-only`、`git fetch origin …`、`git switch …`、`git add …`、`git commit …`、`git worktree add --detach …`、`git worktree remove …` | 同步检出、提交改动、创建和清理审核工作树 |
-| `github.com`、`api.github.com`、`pypi.org`、`files.pythonhosted.org` | GitHub HTTPS 读写和依赖下载，使用 `WebFetch(domain:…)` 配置 |
-| `~/.local/state/agent-control` | 在检出目录之外写入角色状态。同一系统账号的角色共用此目录的写权限 |
+角色应用的 GitHub 命令用独立的 Git 配置推送。用户另外放行的 Git 命令仍可能调用检出中已有的钩子，某些 `git fetch` 参数也会启动外部程序。结束本地待办的 `cancel` 保留会话审批。旧协作目录的自选授权可以逐项移除，按[迁移说明](github-collaboration.md#从旧协作目录迁移)替换为新入口。
 
-清单包含三个角色的入口。让每个运行账号只持有该角色所需的 App 私钥。可编辑的脚本仍能在沙箱允许的范围内使用凭据和网络。放行的 Git 命令可执行已有钩子，`git fetch` 的参数也可能启动其他程序。启用前一并检查。通用的 `github_app.py ROLE COMMAND` 由部署者从终端使用。`agent-control … cancel` 会结束本地待办，留给当前会话的审批策略。它和主管撤回 GitHub 事项的 `act.py` 动作各有用途。
-
-普通 `init` 应用可用工作区内的状态文件、本地 `emit` 和 `wait` 完成试用，无须复制 GitHub 角色配置。应用需要联网或访问目录外的状态文件时，部署者按所用客户端配置。
+普通 `init` 应用可用工作区内的状态文件、本地 `emit` 和 `wait` 完成试用。外部服务的网络与目录权限由部署者配置。

@@ -1,0 +1,1 @@
+../../apps/github/config/lead.md

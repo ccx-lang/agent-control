@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import threading
 
+from . import __version__, applications
 from .api import json_text, name, positive_seconds, timestamp
 from .conformance import run_suite
 from .engine import decide, notice_reason
@@ -171,9 +172,14 @@ def read_event(path):
     return json.loads(payload)
 
 
-def main(argv=None):
+def main(argv=None, *, application_loader=load_application):
     args = list(sys.argv[1:] if argv is None else argv)
     try:
+        if args == ["--version"]:
+            print(f"agent-control {__version__}")
+            return 0
+        if args and args[0] == "apps":
+            return applications.main(args[1:])
         if args and args[0] == "init":
             parser = argparse.ArgumentParser(prog="agent-control init")
             parser.add_argument("directory", type=Path)
@@ -186,7 +192,7 @@ def main(argv=None):
         event_file = args.event_file.resolve() if args.event_file is not None else None
         suite_path = Path(args.item).resolve() if args.mode == "test" and args.item is not None else None
         with redirect_stdout(sys.stderr):
-            application = load_application(args.control, read_workflow=args.mode not in {"cancel", "status"})
+            application = application_loader(args.control, read_workflow=args.mode not in {"cancel", "status"})
         if args.mode == "test":
             output = sys.stdout
             with redirect_stdout(sys.stderr):
@@ -213,7 +219,8 @@ def main(argv=None):
         elif args.mode == "task":
             task = present_task(task_for(store, role, args.item), args.item)
             if "data" in task:
-                task["check"] = ["agent-control", str(application.script), "task", args.item, "--state", str(store.path)]
+                command = application.command or ("agent-control", str(application.script))
+                task["check"] = [*command, "task", args.item, "--state", str(store.path)]
                 if notice := store.latest_task_notice(args.item):
                     notice["reason"] = notice_reason(notice["kind"], notice.get("trigger_types", ()))
                     task["notice"] = notice
