@@ -366,6 +366,7 @@ def parse(arguments):
         action = actions.add_parser(name, description=text)
         if name != "create":
             action.add_argument("number", type=int, help="Issue or pull request")
+        action.add_argument("--repo", metavar="OWNER/REPO", help="verify the checkout against the repository in the notice")
         for flag, settings in options:
             action.add_argument(flag, **settings)
     args = parser.parse_args(arguments)
@@ -379,6 +380,8 @@ def main(arguments=None):
     args = parse(arguments)
     try:
         verify_checkout(Path.cwd())
+        if args.repo is not None and args.repo.casefold() != REPO:
+            raise Refused(f"--repo names {args.repo}, but this checkout is {REPO}; run from the checkout named in the notice")
         print(f"GitHub repository: {REPO} ({args.role})", file=sys.stderr, flush=True)
         number, status = ACTIONS[args.action][1](args)
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:

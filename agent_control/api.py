@@ -133,7 +133,7 @@ class Controller:
     """Application declarations. Callbacks are invoked by the controller runner."""
 
     def __init__(self, role, workflow="workflow.md", *, event_table=None, source_failure_after=600, callback_failure_after=600,
-                 backlog_events=1_000, backlog_bytes=4_000_000):
+                 backlog_events=1_000, backlog_bytes=4_000_000, notice_message=None):
         self.role = name(role)
         self.workflow = workflow
         self.event_table = event_table
@@ -143,6 +143,9 @@ class Controller:
             raise ValueError("backlog_events and backlog_bytes must be positive integers")
         self.backlog_events = backlog_events
         self.backlog_bytes = backlog_bytes
+        if notice_message is not None and not callable(notice_message):
+            raise ValueError("notice_message must be callable")
+        self.notice_message = notice_message
         self.alert_handler = None
         self.sources = {}
         self.conditions = {}

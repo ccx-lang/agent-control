@@ -1,3 +1,4 @@
+from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 import json
@@ -9,13 +10,14 @@ from shutil import copytree
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Timer
 import unittest
 from unittest.mock import patch
 
 from agent_control import SourceResult
-from agent_control.cli import replay
+from agent_control.cli import main, replay
 from agent_control.engine import decide, make_notice, task_id
-from agent_control.runner import flush_notices
+from agent_control.runner import flush_notices, run
 from agent_control.store import Store
 from agent_control.workflow import Application, parse_workflow
 from test_github_actions import FakeGitHub, REPO as DEFAULT_REPO, bot
@@ -187,20 +189,20 @@ class GitHubConfigurationTest(unittest.TestCase):
         }
         for role, rows in scenarios.items():
             with self.subTest(role=role):
-                app, _ = self.load(role=role)
+                app, collect = self.load(role=role)
                 store = Store(self.store.path.with_name(role + ".sqlite3"))
                 store.initialize()
                 snapshot = {}
                 for number, (kind, event) in enumerate(rows, 1):
                     key = str(number)
                     status = event.split(".", 1)[1]
-                    data = {"key": key, "kind": kind, "number": number, "title": OUTSIDE_TITLE,
+                    data = {"key": key, "kind": kind, "number": number, "title": OUTSIDE_TITLE, "repo": DEFAULT_REPO,
                             "status": f"status:{status}"}
                     if event == "pull.reviewed":
                         data.update(status="status:review", review={"id": 1})
                     if event == "item.withdrawn":
                         data.update(status="status:in-progress", withdrawn=True)
-                    snapshot[key] = {"key": key, "event": event, "message": {kind: f"#{number}"}, "data": data}
+                    snapshot[key] = collect.__globals__["observation"](data)
                 store.collect("github", SourceResult(snapshot=snapshot), 0)
                 batch = store.batch(app.controller, 0)
                 decision = decide(app, batch)
@@ -217,7 +219,8 @@ class GitHubConfigurationTest(unittest.TestCase):
                         task = decision.tasks[notice["task"]]
                         self.assertLessEqual(len(line), 200)
                         self.assertEqual(set(notice), {"event", "task", "message", "step"})
-                        self.assertEqual(notice["message"], {task["data"]["kind"]: f"#{task['data']['number']}"})
+                        self.assertEqual(notice["message"], {"repo": DEFAULT_REPO,
+                                                            task["data"]["kind"]: f"#{task['data']['number']}"})
                         self.assertNotIn(OUTSIDE_TITLE, line)
                         self.assertNotIn("@github-skills.md", line)
 
@@ -290,8 +293,69 @@ class GitHubConfigurationTest(unittest.TestCase):
         self.assertEqual(list(decision.tasks), [ident])
         output = StringIO()
         self.assertEqual(flush_notices(reopened, "implementer", output, workflow=app.workflow), 1)
-        self.assertEqual(json.loads(output.getvalue()), {"event": "issue.ready", "message": {"issue": "#1"},
+        self.assertEqual(json.loads(output.getvalue()), {"event": "issue.ready", "message": {"repo": DEFAULT_REPO, "issue": "#1"},
                                                         "step": "@implementer.md#实现 Issue", "task": ident})
+
+    def test_planned_upgrade_keeps_delivered_tasks_and_sends_pending_notices(self):
+        app, collect = self.load(role="implementer")
+        github = GitHubFixture(issues=[issue(1, "status:ready"), issue(2, "status:ready")],
+                               histories={number: [label_event(number, "status:ready")] for number in (1, 2)})
+        initial = self.check(app, collect, github)
+        ids = {task["data"]["number"]: task["id"] for task in initial.tasks.values()}
+        batch = self.store.batch(app.controller, 1)
+        legacy = decide(app, batch)
+        for task in legacy.tasks.values():
+            task["message"].pop("repo", None)
+        self.assertTrue(self.store.commit("implementer", batch, legacy))
+        delivered = next(notice["id"] for notice in initial.notices if notice["task"] == ids[1])
+        self.store.written(delivered)
+
+        def restart(*options):
+            stop = Event()
+
+            class Output(StringIO):
+                def flush(self):
+                    stop.set()
+
+            output = Output()
+            deadline = Timer(2, stop.set)
+            deadline.start()
+            try:
+                with patch.dict(collect.__globals__, {"github": github, "QUERY_INTERVAL": 0}), \
+                        patch("agent_control.cli.load_application", return_value=app), \
+                        patch("agent_control.cli.stop_on_signal", return_value=nullcontext(stop)), redirect_stdout(output):
+                    self.assertEqual(main([str(app.script), "watch", "--state", str(self.store.path), *options]), 0)
+            finally:
+                deadline.cancel()
+            return [json.loads(line) for line in output.getvalue().splitlines()]
+
+        notices = restart("--no-recovery")
+        self.assertEqual([(notice["task"], notice.get("kind"), notice["message"]) for notice in notices],
+                         [(ids[2], None, {"repo": DEFAULT_REPO, "issue": "#2"})])
+        self.assertEqual({task["id"] for task in self.store.tasks()}, set(ids.values()))
+        recovered = restart()
+        self.assertCountEqual([(notice["task"], notice["kind"], notice["message"]["repo"]) for notice in recovered],
+                              [(ident, "recovery", DEFAULT_REPO) for ident in ids.values()])
+
+    def test_pending_legacy_escalation_names_origin_before_its_listener_restarts(self):
+        sender, collect = self.load(role="implementer")
+        github = GitHubFixture(issues=[issue(1, "status:ready")], histories={1: [label_event(1, "status:ready")]})
+        initial = self.check(sender, collect, github)
+        task, = initial.tasks.values()
+        batch = self.store.batch(sender.controller, 1)
+        legacy = decide(sender, batch)
+        legacy.tasks[task["id"]]["message"] = {"issue": "#1"}
+        legacy.notices = [make_notice(task, "escalation", "lead")]
+        self.assertTrue(self.store.commit("implementer", batch, legacy))
+        target = Store(self.store.path.with_name("lead.sqlite3"))
+        receiver, collect = self.load(role="lead")
+        output = StringIO()
+        with patch.dict(collect.__globals__, {"github": GitHubFixture(), "QUERY_INTERVAL": 0}):
+            result = run(receiver, target, Event(), once=True, timeout=1, out=output)
+        self.assertEqual(result, 0, output.getvalue())
+        notice = json.loads(output.getvalue())
+        self.assertEqual((notice["kind"], notice["origin"], notice["task"], notice["message"]),
+                         ("escalation", "implementer", task["id"], {"repo": DEFAULT_REPO, "issue": "#1"}))
 
     def test_lead_gets_approvals_and_blockers_without_dispatching_mislabeled_items(self):
         app, collect = self.load()

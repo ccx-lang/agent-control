@@ -73,8 +73,8 @@ def task_view(task):
             "message": task.get("message")}
 
 
-def notice_view(notice, task, role):
-    public = public_notice(notice, task, task["step_ref"], role)
+def notice_view(notice, task, controller):
+    public = public_notice(notice, task, task["step_ref"], controller.role, notice_message=controller.notice_message)
     return {"step": public["step"], "key": task["key"], "kind": public.get("kind", "new"),
             "event": public.get("event"), "message": public.get("message"), "origin": public.get("origin")}
 
@@ -231,7 +231,7 @@ class Simulation:
         actual = {"events": outputs, "observations": observations,
                   "tasks": sorted((task_view(task) for task in result.tasks.values()),
                                   key=lambda task: (task["source"] or "", task["step"], task["key"])),
-                  "notices": [notice_view(notice, result.tasks[notice["task"]], self.controller.role)
+                  "notices": [notice_view(notice, result.tasks[notice["task"]], self.controller)
                               for notice in result.notices]}
         for group in FIELDS["expect"]:
             compare(expected[group], actual[group], f"{path}.expect.{group}")

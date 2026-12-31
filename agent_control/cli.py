@@ -123,6 +123,7 @@ def parse(argv):
     parser.add_argument("--interval", type=float, default=60, help="maximum seconds between checks")
     parser.add_argument("--timeout", type=float, help="wait exits 3 when this many seconds elapse")
     parser.add_argument("--listen", type=int, metavar="PORT", help="receive local HTTP POST /events")
+    parser.add_argument("--no-recovery", action="store_true", help="watch: skip startup recovery notices for active tasks")
     parser.add_argument("--probe", action="store_true", help="check: query sources, including configured commands")
     parser.add_argument("--event-file", type=Path, help="emit: read event JSON from this file instead of stdin")
     parser.add_argument("--reason", help="record why a task is cancelled or events are discarded")
@@ -145,6 +146,8 @@ def parse(argv):
         parser.error("--probe is used with check")
     if args.mode not in {"watch", "wait"} and args.listen is not None:
         parser.error("--listen is used with watch or wait")
+    if args.no_recovery and args.mode != "watch":
+        parser.error("--no-recovery is used with watch")
     if args.listen is not None and not 0 <= args.listen <= 65535:
         parser.error("--listen must be in range 0–65535")
     if args.mode != "wait" and args.timeout is not None:
@@ -198,7 +201,8 @@ def main(argv=None):
             notices = sys.stdout
             with stop_on_signal() as stop, redirect_stdout(sys.stderr):
                 return run(application, store, stop, once=args.mode == "wait",
-                           timeout=args.timeout, interval=interval, port=args.listen, out=notices)
+                           timeout=args.timeout, interval=interval, port=args.listen, out=notices,
+                           recover=not args.no_recovery)
         if args.mode == "emit":
             store.initialize()
             emit_json(receive(application.controller, store, read_event(event_file)))
@@ -233,7 +237,8 @@ def main(argv=None):
                 notices = []
                 for notice in result.notices:
                     task = result.tasks[notice["task"]]
-                    notices.append(public_notice(notice, task, task["step_ref"], role))
+                    notices.append(public_notice(notice, task, task["step_ref"], role,
+                                                 notice_message=application.controller.notice_message))
                 emit_json({"reasons": result.reasons, "notices": notices})
             else:
                 emit_json({"role": role, "steps": [step.id for step in application.workflow.steps]})

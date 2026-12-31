@@ -1,15 +1,23 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import runpy
 from shutil import copytree
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 
 from agent_control.engine import decide
+from agent_control.runner import run
+from agent_control.store import Store
 from agent_control.workflow import load_application
+from test_github_actions import FakeGitHub
+from test_github_configuration import GitHubFixture, issue, label_event, pull
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +103,88 @@ class RepositorySelectionTest(unittest.TestCase):
                 self.assertIn("example/other", result.stderr)
                 self.assertIn(ALTERNATE, result.stderr)
                 self.assertNotIn("expected one", result.stderr)
+
+    def test_one_session_routes_the_same_issue_and_pr_numbers_to_two_checkouts(self):
+        other_repo = "example/other"
+        other = self.root / "other"
+        self.initialize_checkout(other, f"https://github.com/{other_repo}.git")
+        copytree(self.root / ".github", other / ".github")
+        checkouts = {ALTERNATE: self.root, other_repo: other}
+        received = {}
+        hubs = {repo: FakeGitHub() for repo in checkouts}
+        body = self.root / "comment.md"
+        body.write_text("Handled in the repository from the notice.\n", encoding="utf-8")
+        for hub in hubs.values():
+            hub.items[2] = {**issue(2, "status:changes"), "pull_request": {}}
+        cwd = Path.cwd()
+
+        def enter(directory):
+            os.chdir(directory)
+            for module in ("github_app", "act", "control", "webhook"):
+                sys.modules.pop(module, None)
+            return directory / ".github" / "agent-control"
+
+        def act(directory, repo, note, action, *options):
+            actual_repo = next(name for name, path in checkouts.items() if path == directory)
+            with patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()), \
+                    patch.dict(os.environ, self.env, clear=True), redirect_stderr(StringIO()) as err:
+                try:
+                    entry = enter(directory) / "act.py"
+                    sys.path.insert(0, str(entry.parent))
+                    main = runpy.run_path(str(entry))["main"]
+                    calls = []
+
+                    def request(*args):
+                        calls.append(args[2])
+                        return hubs[actual_repo].api(*args)
+
+                    number = note.get("issue", note.get("pull"))[1:]
+                    with patch.dict(main.__globals__, {"api": request}), \
+                            patch("test_github_actions.BASE", f"repos/{actual_repo}"), redirect_stdout(StringIO()):
+                        code = main(["implementer", action, number, "--repo", repo, *options])
+                finally:
+                    os.chdir(cwd)
+            return code, calls, err.getvalue()
+
+        for repo, directory in checkouts.items():
+            fixture = GitHubFixture(repo, issues=[issue(1, "status:ready")], pulls=[pull(2, "status:changes")],
+                                    histories={1: [label_event(1, "status:ready")],
+                                               2: [label_event(2, "status:changes")]})
+            output = StringIO()
+            with patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()), \
+                    patch.dict(os.environ, self.env, clear=True):
+                try:
+                    app = load_application(enter(directory) / "implementer.py")
+                    collect = app.controller.sources["github"].collect
+                    with patch.dict(collect.__globals__, {"github": fixture, "QUERY_INTERVAL": 0}):
+                        result = run(app, Store(directory / "state" / "implementer.sqlite3"), Event(),
+                                     once=True, timeout=1, out=output)
+                finally:
+                    os.chdir(cwd)
+            self.assertEqual(result, 0, output.getvalue())
+            received[repo] = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertCountEqual([notice["message"] for notice in received[repo]],
+                                  [{"repo": repo, "issue": "#1"}, {"repo": repo, "pull": "#2"}])
+
+        all_notices = [notice for notices in received.values() for notice in notices]
+        self.assertEqual(len({notice["task"] for notice in all_notices}), 4)
+        for notice in all_notices:
+            message = notice["message"]
+            repo = message["repo"]
+            directory = checkouts[repo]
+            wrong_directory, = set(checkouts.values()) - {directory}
+            action, options = ("claim", []) if "issue" in message else ("comment", ["--body-file", str(body)])
+            code, calls, err = act(wrong_directory, repo, message, action, *options)
+            self.assertEqual((code, calls), (1, []), err)
+            self.assertIn(repo, err)
+            self.assertIn(next(name for name, path in checkouts.items() if path == wrong_directory), err)
+            code, calls, err = act(directory, repo.upper(), message, action, *options)
+            self.assertEqual(code, 0, err)
+            self.assertTrue(calls)
+            self.assertTrue(all(path.startswith(f"repos/{repo}/") for path in calls), calls)
+        for hub in hubs.values():
+            self.assertEqual(hub.status(1), ["status:in-progress"])
+            self.assertEqual(len(hub.comments[2]), 1)
 
     def test_role_check_uses_its_checkout_despite_git_environment(self):
         other = self.root / "other"
