@@ -2,6 +2,22 @@
 
 先按[安装](../README.md#安装)配置框架，再在应用目录独立运行。一个应用通常包含 `control.py`、`workflow.md`、`events.json`、Skill、会话说明和离线用例。示例和自建应用均可放在独立目录或仓库。框架源码和它的虚拟环境无须复制进应用。
 
+## 应用安装与更新
+
+`agent-control apps list` 列出随工具包发布的应用名称、版本、用途和框架最低版本。框架版本不足时，应用安装会说明当前版本和所需版本。`agent-control apps install github` 把所选应用的默认配置和指南写到当前检出的 `.agent-control/github/`，并打印下一步。应用程序继续从 uv 工具环境载入。重复安装时会显示已有配置。
+
+先更新框架，再从目标检出运行 `agent-control apps update github` 更新配置。项目安装记录 `.installed.json` 保存应用名称、已安装版本和模板指纹，可以随配置提交。更新会显示旧版本和目标版本。更新会保留仅由用户改过的文件，也会更新用户未改过的文件。用户和上游同时改过的文件会列为冲突。初次安装遇到同名且不同内容的文件也会报告冲突。应用安装使用本机的工具包，更新工具时的网络错误由 uv 报告。
+
+发生冲突时，先把安装包的新版模板导出到另一个文件。保留自己的副本，将需要的上游改动合并到项目里的原文件，再显式确认合并。多个文件分别传入 `--accept-merged`。更新会记录新版本和上游指纹，保留已合并的实际内容。
+
+```sh
+agent-control apps template github github-skills.md > github-skills.incoming.md
+# 将需要的内容合并到 .agent-control/github/github-skills.md 后执行
+agent-control apps update github --accept-merged github-skills.md
+```
+
+纳入 `apps/` 的应用在自己的目录内维护程序、`config/` 模板、指南和完整的离线测试数据，不从其他应用导入代码。其 `app.json` 声明与目录一致的 `name`、独立的 `version`、用途 `description`、框架最低版本 `requires_framework`、指南 `guide` 和安装后提示 `setup`。版本写成 `major.minor.patch`。模板发生变化时提升应用版本。这些应用可以从空检出安装后运行离线检查。学习用的独立例子放在 `examples/`。自己维护业务代码时，按 `init` 的约定维护控制器、流程和测试。
+
 ## 先检查应用
 
 从应用目录运行。首次试用建议为监听、核对、收发事件和诊断显式使用同一状态路径。换项目或换角色时分别选一个文件。
@@ -16,7 +32,7 @@ agent-control control.py check --probe --state ./review.sqlite3
 
 接受推送的起始应用见 [README](../README.md#在一个新项目里试用)，自定义查询源见[应用层测试指南](application-testing.md#替换外部输入)。
 
-首次克隆、安装或查询遇到网络权限错误时，按所用客户端查看[会话权限](agent-session-permissions.md)。
+首次克隆、安装或查询遇到网络权限错误时，按所用客户端查看[会话权限](../apps/github/config/permissions.md)。
 
 ## 在 Codex 会话接收通知
 
@@ -81,22 +97,11 @@ agent-control control.py status --state ./review.sqlite3
 
 ## 更新与卸载
 
-先停止本应用的监听，保留应用目录和状态文件。回到框架源码目录更新。从选定提交导出一份干净的源码再安装，已有检出的 `build/` 有可能含其他版本的模块。固定版本或回退时，将 `revision` 改为目标提交。
+更新前停止自己的监听，并记录原来的状态路径。替换工具包后，按需更新目标检出里的应用配置。用原路径重启并检查监听状态。
 
 ```sh
-git pull --ff-only
-revision=$(git rev-parse HEAD)
-install_source=$(mktemp -d)
-git archive "$revision" | tar -x -C "$install_source"
-"$HOME/.local/share/agent-control/venv/bin/python" -m pip install --force-reinstall "$install_source"
+uv tool upgrade agent-control
+agent-control --version
 ```
 
-记录 `revision` 便于核对安装的代码。安装完成后可删除临时导出目录。在应用目录运行 `check` 和 `test` 后，用原状态文件重启监听。更新 `codex-monitor` 时，在它自己的检出中更新，再按上面的安装步骤复制可执行文件。
-
-卸载前先停止使用该安装的监听，并决定是否要保留应用配置和状态。以下只卸载虚拟环境里的框架包。
-
-```sh
-"$HOME/.local/share/agent-control/venv/bin/python" -m pip uninstall agent-control
-```
-
-应用目录、状态库、App 私钥和 Codex 会话各自保留。确认不再需要时可以单独归档或移除。若该安装的 `codex-monitor` 也无人使用，可移除安装目录下的 `codex-monitor` 文件。
+使用已安装的框架但自行维护应用程序时，应用的 Python 代码由其维护者更新。更新 `codex-monitor` 时，按该工具的安装说明操作。卸载用 `uv tool uninstall agent-control`，应用配置和状态库留在各自的目录。

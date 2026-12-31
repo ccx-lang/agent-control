@@ -1,0 +1,8 @@
+{
+  "name": "github",
+  "version": "1.0.1",
+  "requires_framework": "0.2.0",
+  "description": "GitHub collaboration for lead, implementer, and reviewer sessions",
+  "guide": "README.md",
+  "setup": "Set the GitHub origin, fill in apps.json, and configure the role Apps and keys before starting a listener."
+}

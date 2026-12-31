@@ -26,17 +26,25 @@ Loop 让工作持续推进，Workflow 规定步骤，Skill 提供做法。事件
 
 ## 安装
 
-需要 macOS 或 Linux，以及 Python 3.9 或以上。用独立的虚拟环境安装命令入口。
+需要 macOS 或 Linux，并安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)。安装后的命令由 uv 放入用户可执行目录。首次使用时可用 `uv tool update-shell` 将这个目录加入终端的 `PATH`，无需激活虚拟环境。
 
 ```sh
-git clone https://github.com/ccx-lang/agent-control.git
-cd agent-control
-python3 -m venv "$HOME/.local/share/agent-control/venv"
-. "$HOME/.local/share/agent-control/venv/bin/activate"
-python -m pip install .
+uv tool install git+https://github.com/ccx-lang/agent-control
+agent-control --version
 ```
 
-新开终端或 Agent 会话时，重新激活该环境，或用其中的 `bin/agent-control`。在源码目录可以直接运行 `python3 -m agent_control`。[监听、更新与卸载](docs/deployment.md)
+更新用 `uv tool upgrade agent-control`。源码检出仍可运行 `python3 -m agent_control`。[更新与卸载](docs/deployment.md#更新与卸载)
+
+## 安装现成应用
+
+从目标项目目录执行以下命令，安装包会列出应用名称、版本和框架最低版本，并写出对应的项目配置和同版本指南。
+
+```sh
+agent-control apps list
+agent-control apps install github
+```
+
+`apps/` 用于分发带完整指南和测试资料的应用。`examples/` 用于学习，`init` 用于创建自己的应用。[应用安装与更新](docs/deployment.md#应用安装与更新)
 
 ## 在一个新项目里试用
 
@@ -103,9 +111,9 @@ agent-control control.py replay --state ./review.sqlite3
 [应用层测试指南](docs/application-testing.md)说明怎样从 `init` 开始编写和运行用例。
 [设计思想](docs/design-rationale.md)解释 Loop、Workflow 和 Skill 的分工。
 [GitHub 协作配置](docs/github-collaboration.md)说明本仓库的角色、控制标签、监听和复用方法。
-[GitHub App 配置](docs/github-app-setup.md)说明各角色的 App 权限、私钥和使用方法。
+[GitHub App 配置](apps/github/config/app-setup.md)说明各角色的 App 权限、私钥和使用方法。
 [本地部署](docs/deployment.md)说明 Codex 通知工具的安装、监听恢复和维护命令。
-[会话权限](docs/agent-session-permissions.md)说明联网审批及 Codex 和 Claude Code 的可选放行示例。
+[会话权限](apps/github/config/permissions.md)说明联网审批及 Codex 和 Claude Code 的可选放行示例。
 [第三方部署演练](docs/deployment-trial.md)记录实际试用的结果与问题。[安装与目录方案](docs/deployment-proposal.md)列出待决定的部署改进。
 
 本地回归覆盖独立项目接入、事件重发、恢复未写出的提示、来源失败、提醒与上报以及回放。

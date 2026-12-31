@@ -71,9 +71,17 @@ class RepositorySelectionTest(unittest.TestCase):
                 target = self.app / reference[1].split("#", 1)[0]
                 self.assertTrue(target.is_file(), target)
                 listener = target.read_text(encoding="utf-8")
-                self.assertIn("act.py ROLE state-path", listener)
-                self.assertIn("ROLE.py status --state STATE", listener)
+                self.assertIn("apps run github act ROLE state-path", listener)
+                self.assertIn("apps run github role ROLE status --state STATE", listener)
                 self.assertIn("--no-recovery", listener)
+
+    def test_source_checkout_role_action_scripts_still_start_directly(self):
+        path = ROOT / ".github" / "agent-control" / "act.py"
+        for role in ROLES:
+            with self.subTest(role=role):
+                result = self.command(str(path), role, "state-path", cwd=ROOT)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.strip().endswith(f"/{role}.sqlite3"))
 
     def test_state_path_for_copied_roles_is_repository_scoped_and_read_only(self):
         for role in ROLES:

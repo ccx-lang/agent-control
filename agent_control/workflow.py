@@ -67,6 +67,7 @@ class Application:
     controller: Controller
     workflow: Workflow
     script: Optional[Path] = None
+    command: tuple = ()
 
 
 def split_values(value):
