@@ -56,7 +56,35 @@ curl -fsS -H 'Content-Type: application/json' --data-binary \
 
 ## 重启与排错
 
-停止后用同一命令和同一 `--state` 路径重启。状态库保留已读取事件、待办和查询进度。默认状态位置取决于 Git 检出和角色，跨目录、跨机器部署时先确认要继续使用哪个状态库。[默认路径和恢复约定](architecture.md#存储与进程边界)
+继续处理应用待办时，用同一命令和同一 `--state` 路径重启。状态库保留已读取事件、待办和查询进度。默认状态位置取决于 Git 检出和角色，跨目录、跨机器部署时先确认要继续使用哪个状态库。[默认路径和恢复约定](architecture.md#存储与进程边界)
+
+### 检查监听状态
+
+用监听实际使用的状态文件执行以下检查。首行的 `./review.sqlite3` 是文档审核示例，GitHub 角色使用[运行监听](github-collaboration.md#运行监听)确认的路径。命令只检查已有锁，输出 `running PID` 或 `stopped`。锁文件可能在停止后仍然存在，是否持锁才表示有没有进程运行。启动时遇到 `controller is already running`，沿用现有监听。
+
+```sh
+python3 -B - ./review.sqlite3 <<'PY'
+import fcntl
+from pathlib import Path
+import sys
+
+lock = Path(sys.argv[1]).resolve().with_suffix(".lock")
+try:
+    file = lock.open()
+except FileNotFoundError:
+    print("stopped")
+else:
+    with file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("running", file.read().strip() or "unknown")
+        else:
+            print("stopped")
+PY
+```
+
+核对交接时先用 `pending` 读取原待办。计划重启可给 `watch` 加 `--no-recovery`，避免补发已知活动任务的恢复提示。未交付的通知仍会发送。默认重启则会生成 `recovery`，对应的 `task` ID 与原待办相同。
 
 | 看到的情况 | 检查命令或位置 |
 | --- | --- |

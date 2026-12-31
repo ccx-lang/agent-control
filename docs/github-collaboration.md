@@ -58,11 +58,11 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 运行监听
 
-监听在已打开的会话中启动，见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。按[本地部署](deployment.md#在-codex-会话接收通知)安装框架和通知工具，再运行自己角色的入口 `lead.py`、`implementer.py` 或 `reviewer.py`。
+在已打开的目标仓库会话中启动监听。使用者负责安装框架、配置角色 App 和授予本机所需权限。Codex 另需安装通知工具。以下从目标检出的根目录执行，`role` 取角色文档指定的值。[会话启动句](github-app-setup.md#在会话中使用角色) · [工具安装](deployment.md#在-codex-会话接收通知)
 
 ```sh
-role=implementer   # lead、implementer 或 reviewer
-control=.github/agent-control/$role.py
+role=implementer   # 用角色文档指定的 lead、implementer 或 reviewer
+control=".github/agent-control/$role.py"
 repo=$(python3 -B - <<'PY'
 import sys
 sys.path.insert(0, ".github/agent-control")
@@ -71,20 +71,25 @@ print(REPO)
 PY
 )
 state="$HOME/.local/state/agent-control/$repo/$role.sqlite3"
-
-agent-control "$control" check --probe --state "$state"
-
-codex-monitor --watch --name "GitHub 协作 $repo $role" -- \
-  agent-control "$control" --state "$state"
+printf 'repo=%s\ncontrol=%s\nstate=%s\n' "$repo" "$control" "$state"
+agent-control "$control" check
 ```
 
-Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后台监控时，反复运行 `agent-control "$control" wait --timeout 120 --state "$state"`，退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限，每条命令只运行一次 `wait`。
+已有监听以原来的 `--state` 路径为准。分开调用 shell 工具时，把后续命令里的变量换成已确认的仓库、入口和状态路径。[检查监听状态](deployment.md#检查监听状态)显示 `running` 时，沿用已启动的监听。若它属于另一个会话，先确认是继续用原会话，还是停止后迁移。显示 `stopped` 且状态文件已存在时，先运行 `agent-control "$control" pending --state "$state"` 核对原待办，再给启动命令中的 `agent-control` 加 `--no-recovery`。第一次启动时按当前客户端执行下列任一方式。
+
+- **Codex** 在会话内执行下面的命令。记录它打印的 PID 和日志路径。需要停止时用工具打印的 `kill -TERM PID`。
+- **Claude Code** 用 Monitor 运行 `agent-control "$control" watch --state "$state"`，将变量换成实际值。在 `/tasks` 查询或停止对应的 Monitor。[Claude Code Monitor](https://code.claude.com/docs/en/sandboxing#commands-that-bash-sandboxing-covers)
+
+```sh
+codex-monitor --watch --name "GitHub 协作 $repo $role" -- \
+  agent-control "$control" watch --state "$state"
+```
+
+启动后用同一个状态路径再次核对监听状态。确认运行后等待通知，遇到异常时再查日志。没有后台监控时，每次可运行 `agent-control "$control" wait --timeout 120 --state "$state"`。退出状态 3 表示到时限仍没有通知。一次查询需要数秒，时限应短于会话前台命令的时限。已启动监听时，用 `pending` 查看状态，`wait` 会和监听竞争同一把锁。
 
 监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。每条通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.github/agent-control/` 中的流程步骤和 Skill。用 `agent-control "$control" task ID --state "$state"` 核对任务，`ID` 取通知的 `task`，状态路径取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
-已有监听升级后继续使用原来的 `--state` 路径。GitHub 仓库名以小写参与任务键和信号路径。
-
-升级通知格式时，先用 `pending` 核对原待办，停止原监听，[更新框架](deployment.md#更新与卸载)和本仓库的角色文件。沿用原状态库，以上面的命令启动监听，并给最后一行 `agent-control` 加 `--no-recovery`。这次启动不为原有活动任务补发恢复提示，已入库且尚未交付的通知仍会发送，任务 ID 保持原值。后续需要从中断恢复时按原命令启动，默认会发恢复提示。
+计划重启时，先用 `pending` 核对原待办。停止原监听并确认状态为 `stopped`，需要更新时按[更新框架](deployment.md#更新与卸载)操作。沿用同一检出、角色和状态库，用上面的启动命令，给 `agent-control` 加 `--no-recovery`。已在 `pending` 中看过的活动任务不会再收到启动恢复提示，未交付通知仍会发送。停用或交接时，原会话收到停止通知后保持停止，由接续会话启动。希望从中断后收到原任务提示时，使用默认启动命令。`recovery` 携带原任务 ID，查同一任务即可续做。
 
 等待交接时，先核对 GitHub 标签，再用对应角色和原状态路径运行 `pending` 或 `explain`。有待办但会话没收到消息时，分别核对控制器命令日志和转送日志。GitHub 标签表示事项状态，不能用来确认某个会话仍在线或何时能继续处理。[重启与排错](deployment.md#重启与排错)
 
