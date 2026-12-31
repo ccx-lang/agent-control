@@ -54,7 +54,9 @@ codex-monitor --watch --name '项目待办' -- agent-control control.py watch --
 
 如果会话无法申请这条命令在沙箱外执行，由操作人员从应用目录的普通终端运行同一条命令，在 `--` 之前加 `--thread` 和目标会话的 ID。会话连接到显式指定的 App Server 时，同时加 `--remote` 和同一个地址。推送 HTTP 事件的应用可在控制器命令末尾加 `--listen 8765`。
 
-`watch --announce-ready` 在取得状态锁、并完成本地入口的启动后，写出一行 `{"kind":"listener_ready","pid":12345}`，其中 `pid` 为控制器进程。启动监控后记下监控 PID 和日志路径，让当前回合结束以便接收通知。收到本次监控的 `listener_ready` 行，并确认其 PID 与同一状态文件的 `status` 一致后，会话才报告可以接收待办。若暂时只看到 `running: true`，继续核对投递。
+`watch --announce-ready` 在取得状态锁、并完成本地入口的启动后，写出一行 `{"kind":"listener_ready","pid":12345}`，其中 `pid` 为控制器进程。启动监控后记下监控 PID 和日志路径。本回合最多用 10 秒检查启动输出中标为 `Monitor log` 的转送日志。确认本次 `listener_ready` 对应的 `Queued message` 后结束回合，等待通知。通知到达会话后，用同一状态文件的 `status` 核对控制器 PID，一致后报告就绪。
+
+若转送日志出现 `codex queue exited with status`，在本回合报告具体错误、日志位置和恢复方法。遇到 `unable to open database file` 时，停止监控，按上文审批方式或从普通终端重启。显式指定的 App Server 无法连接时，核对服务是否运行，改用它实际监听的 `--remote` 地址。10 秒内未能确认入队时，在本回合说明投递尚未确认，并给出转送日志的位置。
 
 处理监控工具的 `stdout` 通知时，从其中的 JSON 行取出 `step` 和 `task`。先读取对应的流程步骤和 Skill，再核对该任务。监控工具的 `exit` 和 `stopped` 消息用于排查进程状态。
 

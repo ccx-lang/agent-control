@@ -104,7 +104,9 @@ From this project directory, run `agent-control control.py status --state ./revi
 
 If Codex uses an explicit App Server address, give that address to `codex-monitor --remote` before `--`.
 
-Record the monitor PID and log paths. End the turn to receive the monitor's `listener_ready` notification. Report readiness after the notification reaches this session and its PID matches `status`. If delivery fails, check the monitor log. For `unable to open database file` from `codex queue`, stop the monitor and restart it with approval outside the sandbox or from a regular terminal.
+Record the monitor PID and log paths. In this turn, check the printed `Monitor log` for up to 10 seconds. Once it shows `Queued message` for this launch's `listener_ready`, end the turn to receive the notification. Report readiness after the notification reaches this session and its PID matches `status`.
+
+If the log shows `codex queue exited with status`, report the underlying error, log path, and recovery in this turn. For `unable to open database file`, stop the monitor and restart it with approval outside the sandbox or from a regular terminal. If the connection to an explicit App Server address fails, verify the server is running and use its correct address with `--remote`. If queueing is still unconfirmed after 10 seconds, report that and give the log path before ending the turn.
 
 The monitor can remain active after closing the Codex terminal. Stop it using the printed PID before closing the session. If its PID was lost, use `status` to identify the controller and check that its parent is the matching monitor before stopping it. Confirm the monitor exited before taking over the same state file.
 
