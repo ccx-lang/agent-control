@@ -73,7 +73,7 @@ class GitHubFixture:
     def __call__(self, path, *, repository=None, paginate=True):
         if repository is not None:
             assert repository == self.repo
-            assert paginate == (not path.endswith("per_page=1"))
+            assert paginate == ("state=open" in path or "/timeline?" in path)
         self.calls.append(path)
         base = f"repos/{self.repo}/"
         if path == base + "issues?state=open&per_page=100":

@@ -216,7 +216,7 @@ def installation_token(role, *, repository=None, read_only=False):
         installation = request("GET", f"repos/{repository}/installation", jwt)["id"]
         scope = {"repositories": [repository.split("/", 1)[1]]}
         if read_only:
-            scope["permissions"] = {"issues": "read"}
+            scope["permissions"] = {"issues": "read", "pull_requests": "read"}
         issued = request("POST", f"app/installations/{installation}/access_tokens", jwt, scope)
         token = issued["token"]
         expires = datetime.fromisoformat(issued["expires_at"].replace("Z", "+00:00")).timestamp()

@@ -83,24 +83,86 @@ class IdleRotationTest(unittest.TestCase):
         responses = {
             "issues?state=open&per_page=100": [
                 {"labels": [{"name": "status:blocked"}]},
-                {"pull_request": {}, "labels": [{"name": "status:review"}]},
             ],
+            "pulls?state=open&per_page=100": [{"labels": [{"name": "status:review"}]}],
             "issues?state=all&sort=updated&direction=desc&per_page=1": [
-                {"id": 10, "updated_at": "2026-12-30T00:00:01Z"},
+                {"id": 10, "number": 10, "updated_at": "2026-12-30T00:00:01Z"},
             ],
+            "pulls?state=all&sort=updated&direction=desc&per_page=1": [],
         }
         result = idle.observe_repository(responses.__getitem__, {"status:review"})
         self.assertTrue(result["busy"])
-        responses["issues?state=open&per_page=100"].pop()
+        responses["pulls?state=open&per_page=100"].clear()
         blocked = idle.observe_repository(responses.__getitem__, {"status:review"})
         self.assertFalse(blocked["busy"])
-        self.assertEqual(blocked["activity"][1], 10)
+        self.assertEqual(blocked["activity"]["issues"][1], 10)
+
+    def test_lead_comment_does_not_hide_other_activity_or_reset_on_its_own(self):
+        lead = "fixture-lead[bot]"
+        recent = "pulls?state=all&sort=updated&direction=desc&per_page=1"
+        updated = "pulls?state=all&sort=updated&direction=desc&per_page=100&page=1"
+        responses = {
+            "issues?state=open&per_page=100": [],
+            "pulls?state=open&per_page=100": [],
+            "issues?state=all&sort=updated&direction=desc&per_page=1": [],
+        }
+
+        def pr(number, second):
+            return {"id": number, "number": number, "created_at": "2026-12-30T00:00:00Z",
+                    "updated_at": f"2026-12-30T00:00:{second:02d}Z"}
+
+        def comment(second):
+            return {"event": "commented", "user": {"login": lead},
+                    "created_at": f"2026-12-30T00:00:{second:02d}Z"}
+
+        responses[recent] = [pr(20, 1)]
+        initial = idle.observe_repository(responses.__getitem__, set(), lead=lead)
+        responses[recent] = [pr(20, 5)]
+        responses[updated] = [pr(20, 5)]
+        responses["issues/20/timeline?per_page=100"] = [comment(5)]
+        commented = idle.observe_repository(responses.__getitem__, set(), previous=initial, lead=lead)
+        self.assertEqual(commented["activity"], initial["activity"])
+        start = self.sample(0, activity={HOME: initial})
+        self.assertEqual([event.data["reference"]
+                          for event in self.sample(10, start.cursor, activity={HOME: commented}).events], [FIRST])
+
+        responses[recent] = [pr(20, 10)]
+        responses[updated] = [pr(20, 10), pr(21, 8)]
+        responses["issues/20/timeline?per_page=100"] = [comment(5), comment(10)]
+        responses["issues/21/timeline?per_page=100"] = [
+            {"event": "labeled", "user": {"login": lead}, "created_at": "2026-12-30T00:00:08Z"},
+        ]
+        other = idle.observe_repository(responses.__getitem__, set(), previous=commented, lead=lead)
+        self.assertEqual(other["activity"]["pulls"][1], 21)
+
+        responses[recent] = [pr(20, 13)]
+        responses["issues/20/timeline?per_page=100"] = [
+            comment(13), {"event": "unlabeled", "user": {"login": lead}, "created_at": "2026-12-30T00:00:13Z"},
+        ]
+        state_change = idle.observe_repository(responses.__getitem__, set(), previous=other, lead=lead)
+        self.assertEqual(state_change["activity"]["pulls"][1], 20)
+        self.assertNotEqual(state_change["activity"], other["activity"])
+
+    def test_unavailable_pull_list_reports_failure_instead_of_idle(self):
+        def query(path):
+            if path.startswith("pulls?"):
+                raise OSError("pull requests are unavailable")
+            return []
+
+        def observe(repo, previous):
+            return idle.observe_repository(query, {"status:review"})
+
+        settings = idle.IdleSettings(10, (HOME,))
+        failed = idle.collect_scope(HOME, settings, (FIRST,), observe, None, 0, failure_after=6)
+        self.assertIn(HOME, failed.cursor["failures"])
+        later = idle.collect_scope(HOME, settings, (FIRST,), observe, failed.cursor, 6, failure_after=6)
+        self.assertEqual([event.type for event in later.events], ["lead.idle_unavailable"])
 
     def test_persistent_peer_failure_notifies_once_and_recovery_waits_a_full_interval(self):
         settings = idle.IdleSettings(10, (HOME, PEER))
         failed = {PEER}
 
-        def sample(repo):
+        def sample(repo, previous):
             if repo in failed:
                 raise RuntimeError("private API diagnostic")
             return {"busy": False, "activity": None}
@@ -119,10 +181,42 @@ class IdleRotationTest(unittest.TestCase):
         self.assertEqual(collect(60, alerted.cursor).events, ())
         failed.clear()
         recovered = collect(61, alerted.cursor)
+        # The initial sample failed. There is no confirmed idle period to resume.
         self.assertEqual(recovered.events, ())
         self.assertEqual(collect(70, recovered.cursor).events, ())
         prompt, = collect(71, recovered.cursor).events
         self.assertEqual(prompt.type, "lead.idle")
+
+    def test_short_failures_preserve_clock_and_a_completed_round(self):
+        settings = idle.IdleSettings(10, (HOME,))
+        cursor = None
+        activity = None
+
+        def collect(now, *, failing=False):
+            def observe(repository, previous):
+                if failing:
+                    raise OSError("fixture outage")
+                return {"busy": False, "activity": activity}
+
+            nonlocal cursor
+            result = idle.collect_scope(HOME, settings, (FIRST, SECOND), observe, cursor, now, failure_after=6)
+            cursor = json.loads(json.dumps(result.cursor))
+            return [event.data["reference"] for event in result.events]
+
+        self.assertEqual(collect(0), [])
+        self.assertEqual(collect(8, failing=True), [])
+        self.assertEqual(collect(10), [FIRST])
+        self.assertEqual(collect(19, failing=True), [])
+        self.assertEqual(collect(20), [SECOND])
+        for now in range(100, 500, 100):
+            self.assertEqual(collect(now, failing=True), [])
+            self.assertEqual(collect(now + 1), [])
+
+        self.assertEqual(collect(500, failing=True), [])
+        activity = [501, 1]
+        self.assertEqual(collect(501), [])
+        self.assertEqual(collect(510), [])
+        self.assertEqual(collect(511), [FIRST])
 
     def test_activity_credentials_are_read_only_and_cached_per_repository(self):
         requests = []
@@ -143,14 +237,14 @@ class IdleRotationTest(unittest.TestCase):
         self.assertEqual(requests, [
             ("GET", f"repos/{HOME}/installation", None),
             ("POST", "app/installations/7/access_tokens",
-             {"repositories": ["main"], "permissions": {"issues": "read"}}),
+             {"repositories": ["main"], "permissions": {"issues": "read", "pull_requests": "read"}}),
             ("GET", f"repos/{PEER}/installation", None),
             ("POST", "app/installations/8/access_tokens",
-             {"repositories": ["another"], "permissions": {"issues": "read"}}),
+             {"repositories": ["another"], "permissions": {"issues": "read", "pull_requests": "read"}}),
         ])
 
     def test_disabled_source_does_not_query_any_repository(self):
-        def unexpected(repository):
+        def unexpected(repository, previous):
             self.fail(f"disabled idle query accessed {repository}")
 
         config = idle.IdleSettings(0, (HOME, PEER))

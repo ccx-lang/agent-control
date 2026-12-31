@@ -371,11 +371,12 @@ def register_lead(controller, directory, read_workflow, offline):
         return idle.candidates(ctx, controller.prompt_refs)
 
     def collect_idle(cursor, now):
-        def observe(repository):
+        def observe(repository, previous):
             def query(path):
-                return github(f"repos/{repository}/{path}", repository=repository, paginate=path != idle.RECENT_ITEM)
+                paginate = path in {idle.OPEN_ITEMS, idle.OPEN_PULLS} or "/timeline?" in path
+                return github(f"repos/{repository}/{path}", repository=repository, paginate=paginate)
 
-            return idle.observe_repository(query, WORK_OWNERS)
+            return idle.observe_repository(query, WORK_OWNERS, previous=previous, lead=login("lead"))
 
         result = idle.collect_scope(REPO, settings, controller.prompt_refs, observe, cursor, now,
                                     failure_after=controller.source_failure_after)
@@ -389,13 +390,13 @@ def register_lead(controller, directory, read_workflow, offline):
         samples = data["repositories"]
         test_settings = idle.IdleSettings(data.get("interval_seconds", idle.DEFAULT_INTERVAL), tuple(sorted(samples)))
 
-        def observe(repository):
+        def observe(repository, previous):
             def query(path):
                 if "error" in samples[repository]:
                     raise OSError(samples[repository]["error"])
                 return samples[repository][path]
 
-            return idle.observe_repository(query, WORK_OWNERS)
+            return idle.observe_repository(query, WORK_OWNERS, previous=previous, lead="fixture-lead[bot]")
 
         return idle.collect_scope("example/fixture", test_settings, controller.prompt_refs, observe, cursor, now,
                                   failure_after=controller.source_failure_after)
