@@ -86,7 +86,7 @@
 | 克隆、安装、进程核对 | Codex 沙箱中 Git 无法解析 GitHub，构建依赖下载失败，`ps` 返回 `operation not permitted`。会话通过单独批准继续。回环 HTTP 原型也需要单独许可 | [部署前准备](github-collaboration.md#复用到其他仓库)写明首次克隆与安装的权限先决条件。项目级常规权限由 [#45](https://github.com/ccx-lang/agent-control/issues/45)验证 |
 | 把配置复制到新仓库 | 目标检出已有 `origin`，但还没有 App 脚本和标签定义。主管从公开框架检出临时复制配置并核对目标后才执行角色命令 | [复用到其他仓库](github-collaboration.md#复用到其他仓库)明确先准备两份检出并复制文件，再核对 App 和初始化标签。安装助手仍在[提案](deployment-proposal.md#可以自动化的-github-app-配置) |
 | 从目标检出验证角色 | 裸 `test` 查找 `.github/agent-control/conformance.json`，退出 4。角色测试分别通过；示例自身的 `run` 则先切换应用目录，重复传入目录导致首次审核退回 | [离线测试命令](application-testing.md#跑通起始项目)明确路径相对控制器目录还是仓库根目录，并给出目标检出可直接执行的角色命令。 [PR #2 的行内意见](https://github.com/ccx-lang/agent-control-deploy/pull/2#discussion_r5104109163) |
-| 强制审核后才合并 | 演练时 `main` 未加 GitHub 分支保护。两次实际合并都经过脚本检查，GitHub 层的直接推送拦截尚未验证 | [保护默认分支](github-collaboration.md#保护默认分支)给出仓库管理员的设置与核对步骤 |
+| 强制审核后才合并 | 演练时 `main` 未加 GitHub 分支保护。两次合并经过脚本检查。GitHub 返回 PR #5 的审核者没有推送权限，其批准不能满足必需批准数 | [保护默认分支](github-collaboration.md#保护默认分支)给出只要求经 PR 并保留 App 审核的配置。启用后的直接推送拦截和合并待验证。 [PR #5 审核](https://github.com/ccx-lang/agent-control-deploy/pull/5#pullrequestreview-6568013858) |
 | 等待非必需变异检查 | 实现者把额外变异检查作为送审前置条件，排队约 20 分钟，实际未执行。维护者确认超出本项验收范围后，才停止排队并开 PR | [审核和清理工作树](application-testing.md#审核和清理工作树)说明按验收选择检查，在送审说明中记录实际结果 |
 | 撤回后的停止确认 | `act.py implementer comment 3` 退出 1，报告事项已关闭。`stop` 已清标签。#4 要求在已关闭的 #3 留言，实现者等了约 10 分钟，维护者改为认可 `stop` 并在 #4 记交接 | [撤回工作](github-collaboration.md#撤回工作)明确以清标签确认停止，需要补充文字时使用仍开放的交接事项。程序内的文字确认和角色等待状态还有待设计。 [交接评论](https://github.com/ccx-lang/agent-control-deploy/issues/4#issuecomment-8238476320) |
 | 清理审核工作树 | 首次 `git worktree remove` 退出 128。审核者核对并删除自己生成的 `.venv` 链接和空 `state/` 后重试成功 | [审核和清理工作树](application-testing.md#审核和清理工作树)补上定位和清理步骤 |
@@ -95,5 +95,6 @@
 ## 未验证范围
 
 - 未安装新 GitHub App。本次用已获安装权限的三个 App。首次创建流程仅阅读，Manifest 及追加仓库的 API 方案依据公开文档，待实现后再做完整验证。
+- 未验证实现者正在执行任务时收到撤回通知并停止。本次撤回发生时，实现者正在等待主管决定。
 - 未测试 Linux、Windows、跨机器运行、私有 GitHub 仓库或 Claude Code 的 Monitor。
 - 演练记录只涉及 `ccx-lang/agent-control-deploy` 的角色待办和改动。正式仓库另有自己的监听和状态，演练期间没有共用这两项，也未对正式仓库做权限变更。

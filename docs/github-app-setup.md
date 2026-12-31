@@ -45,7 +45,7 @@
 
 公开仓库允许任何人读取，缺少只读权限时也可能正常工作，换成私有仓库才会返回 403 或 404，所以请按表设置。
 
-审核者没有 Contents 写权限，所以不能推送或合并。GitHub 只把有写权限者的批准计入分支规则要求的批准数，因此现在由主管核对审核结论，不要直接为 `main` 启用必需批准。
+审核者以 Pull requests 写权限提交审核，Contents 只读权限使它的批准无法计入 GitHub 要求的必需批准数。主管用 `act.py` 核对审核结论。需要让 GitHub 拦截不经 PR 的默认分支推送时，按[保护默认分支](github-collaboration.md#保护默认分支)配置。 [GitHub 必需审核说明](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews)
 
 安装后的 **Configure** 页面用另一种写法列出权限。下面是必需的部分，加了可选权限时会多出几项：
 

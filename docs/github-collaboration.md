@@ -132,4 +132,16 @@ PY
 
 ### 保护默认分支
 
-需要 GitHub 强制审核时，由仓库管理员为默认分支设置规则集或分支保护，要求通过 PR、至少一条批准和新提交后重新审核。核对三个角色 App 的绕过权限，避免角色可以直接推送或未经审批合并。用演练 PR 验证 GitHub 接受审核者 App 的批准，主管 App 可以合并。`act.py` 仍负责核对当前提交上的指定审核者 App 和流程标签。[GitHub 分支保护](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) · [GitHub 规则集](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+由仓库管理员决定是否启用 GitHub 规则集。沿用[三角色 App 权限表](github-app-setup.md#各角色的权限)时，可按下面的配置要求所有改动经 PR 进入默认分支。
+
+1. 在仓库 **Settings → Rules → Rulesets** 创建分支规则集，目标选择默认分支，启用 **Require a pull request before merging**，将必需批准数设为 `0`，将规则集设为 **Active**。GitHub 不把当前审核者 App 的批准计入必需批准数。要让现有三个 App 独立跑完流程，还需避免设置必需的 Code Owner 审核或最近一次推送的批准。组织层已有审批要求时，合并仍须满足那些要求。 [GitHub 规则说明](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging) · [演练审核记录](https://github.com/ccx-lang/agent-control-deploy/pull/5#pullrequestreview-6568013858)
+2. 三个角色 App 都不加入此规则的绕过名单。仓库和适用于默认分支的合并规则都要允许 **Squash merge**，这是 `act.py lead merge` 使用的方式。实现者仍向功能分支推送并开 PR，审核者对当前头提交提交审核，主管通过 `act.py lead release` 和 `act.py lead merge` 放行、合并。 [创建 GitHub 规则集](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
+
+| 检查位置 | 实际约束 |
+| --- | --- |
+| GitHub 规则集生效后 | 拦截无绕过权限的身份不经 PR 直接推送默认分支，并执行仓库和组织的其他生效规则 |
+| `act.py` | 放行和合并时核对流程标签及指定审核者 App 对当前头提交的批准。合并还核对审核线程和检查结果 |
+
+这组 GitHub 规则只要求改动经 PR。有合并权限的身份如果直接在 GitHub 页面或使用 API 合并，`act.py` 的审核、标签和检查逻辑不会执行。日常合并应通过主管命令完成。
+
+三角色的实际合并已在未启用分支保护的演练仓库验证。上述规则集依据 GitHub 文档整理，尚未在启用后验证直接推送被拒与主管 App 完成合并。管理员可以在获准的测试仓库用三个现有角色核对这两项。 [演练记录](deployment-trial.md#github-三角色协作复验)
