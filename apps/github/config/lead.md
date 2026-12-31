@@ -38,3 +38,12 @@
 - refs: @github-skills.md#read-comment
 
 核对评论的位置和作者，按当前角色处理。继续原有工作。
+
+## 跟进停滞事项
+- id: work-stalled
+- needs: github
+- condition: stalled_candidates
+- notify_only: true
+- refs: @github-skills.md#follow-stalled-work
+
+核对停滞的事项，确认下一步和负责角色。

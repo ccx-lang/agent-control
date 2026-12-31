@@ -28,10 +28,15 @@ RENEW_BEFORE = 600
 ISSUE_WORK_LABEL = "status:in-progress"
 PULL_WORK_LABEL = "status:changes"
 HANDOFF_MARKER = "<!-- agent-control:handoff -->"
+CLOSES = re.compile(r"^Closes #(\d+)$", re.M)
 tokens = {}
 TOOL_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin"
 PASSTHROUGH = ("HOME", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
                "https_proxy", "http_proxy", "no_proxy")
+
+
+def closed_issues(body):
+    return [int(number) for number in CLOSES.findall((body or "").replace("\r", ""))]
 
 
 def load_apps():

@@ -17,10 +17,10 @@ from urllib.parse import quote
 
 try:
     if __package__:
-        from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, environment, git_environment,
+        from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
                                  login, tool, verify_checkout, withdrawal_label)
     else:
-        from github_app import (HANDOFF_MARKER, REPO, awaiting_stop, environment, git_environment,
+        from github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
                                 login, verify_checkout, withdrawal_label)
 except ValueError as error:
     if __name__ == "__main__":
@@ -28,7 +28,6 @@ except ValueError as error:
     raise
 
 
-CLOSES = re.compile(r"^Closes #(\d+)$", re.M)
 PASSED = {"success", "neutral", "skipped"}
 
 
@@ -83,10 +82,6 @@ def input_file(path):
     require(content.is_relative_to(Path.cwd().resolve()) and content.is_file(),
             f"{path}: use a regular file inside this checkout, or explicitly approved standard input")
     return content
-
-
-def closed_issues(body):
-    return [int(number) for number in CLOSES.findall((body or "").replace("\r", ""))]
 
 
 def item(args, kind, *statuses, allow_closed=False):
@@ -432,6 +427,16 @@ def stop(args):
         detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
         pending = detail["state"] == "closed" and detail.get("merged") is False
     require(pending, f"#{args.number} is not awaiting acknowledgment of a withdrawal")
+    if args.body_file is not None:
+        note = f"停止确认\n\n{read_text(args.body_file)}"
+        comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
+        closed_at = raw.get("closed_at") or ""
+        account = login(args.role)
+        posted = any(entry.get("body") == handoff_text(note)
+                     and (entry.get("user") or {}).get("login") == account
+                     and (entry.get("created_at") or "") >= closed_at for entry in comments)
+        if not posted:
+            comment(args, note)
     set_status(args, raw, None)
     return args.number, "stopped"
 
@@ -466,7 +471,8 @@ ACTIONS = {
     "unblock": (("lead",), unblock, "resume a blocked item",
                 (("--to", {"required": True, "choices": ("ready", "in-progress", "review", "changes")}), BODY)),
     "cancel": (("lead",), cancel, "withdraw an Issue or pull request and record why", (BODY,)),
-    "stop": (("implementer",), stop, "acknowledge a withdrawn Issue or pull request", ()),
+    "stop": (("implementer",), stop, "acknowledge a withdrawn Issue or pull request",
+             ((BODY[0], {**BODY[1], "required": False}),)),
 }
 
 

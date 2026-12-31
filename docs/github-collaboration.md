@@ -56,13 +56,31 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，按公开发布时的状态通知负责角色和主管。排队中的 Issue 由主管接收评论。受阻期间也通知暂停前的负责角色。通知包含作者、链接和 `@角色.md#查看新评论`，正文通过 `inspect` 读取。原任务继续使用同一 ID。角色自己的评论及与工作流状态一同写出的评论不再触发独立通知。角色 App 按 `apps.json` 中配置的身份识别，其他作者按 GitHub 返回的仓库权限判定，和组织成员身份是否公开无关。仓库权限为 Admin 或 Maintain 时标为 `maintainer`，其余已核实的权限标为 `external`。查不到有效权限时仍投递评论，标为 `unverified`。外部评论只作为信息，身份未核实的补充先请主管确认。 [GitHub 仓库权限接口](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user)
 
+## 停滞提醒
+
+主管监听会跟进超过时限的开放事项。项目通过角色配置目录里的 `stalls.json` 调整各阶段的正整数秒数。
+
+| 配置项 | 阶段 | 默认秒数 |
+| --- | --- | ---: |
+| `ready` | Issue 待领取 | 600 |
+| `in-progress` | Issue 实现中 | 3,600 |
+| `review` | PR 等待审核 | 1,800 |
+| `changes` | PR 等待修订 | 1,800 |
+| `approved` | PR 等待合并 | 600 |
+
+首次成功观察建立计时起点。只累计同一次监听中间隔不超过 90 秒的连续成功观察。查询失败、观察间隔过长和重启之间的时间跳过，已累计的时间随快照保存。如果每轮成功查询之间都超过 90 秒，停滞计时一直暂停。通知的 `since` 是本段计时起点的 UTC 时间。进入新阶段、PR 头提交变化或负责角色留下新评论时重新计时。答复后满一个时限仍无新进展，主管会再次收到提醒。每段连续停滞只提醒一次。
+
+实现者 App 为 Issue 开出相关 PR 后，跟进 PR 所在阶段。PR 暂停时，关联 Issue 也退出停滞计时。审核结论出现后交给主管现有的审核流程。
+
+收到 `@lead.md#跟进停滞事项` 后核对责任人和下一步。[主管处理步骤](../apps/github/config/github-skills.md#follow-stalled-work) 角色等答复时可直接在开放事项下用 `comment` 写明问题。主管收到普通评论通知，事项继续保持当前状态。
+
 ## 撤回工作
 
 主管用 `agent-control apps run github act lead cancel N --body-file FILE` 记录原因并关闭 Issue 或 PR。Issue 以 Not planned 关闭。已领取的 Issue 和已退回的 PR 保留 `status:in-progress` 或 `status:changes`，由实现者按 [停止工作](../apps/github/config/github-skills.md#stop-work) 处理后用 `act.py implementer stop N` 清除状态标签。待领取或已阻塞的事项也可以撤回，脚本会清除它们的状态标签。
 
 在 GitHub 手动以 Not planned 关闭已领取的 Issue，或关闭由实现者 App 创建且带 `status:changes` 的未合并 PR，也会产生同样的待办。实现者确认前，主管可用 `lead cancel` 补写撤回原因。中途上线的实现者可以从保留的标签恢复这条待办。正常完成的 Issue 和已合并的 PR 不产生撤回待办。重新打开 Issue 后可以按流程派发新的工作。
 
-`implementer stop N` 成功后，GitHub 时间线会显示实现者 App 移除了保留的状态标签，这就是停止确认。通用 `comment` 命令会拒绝已关闭的事项。交接需要补充清理说明时，与主管约定把文字写在仍开放的关联事项，并引用原事项。
+`implementer stop N` 成功后，GitHub 时间线会显示实现者 App 移除了保留的状态标签，这就是停止确认。需要留下清理说明时，给 `stop` 加 `--body-file FILE`。命令先把说明写在已撤回事项下，再移除状态标签。
 
 通知送达取决于监控工具。会话忙时，要等当前回合结束才收到撤回通知。在此期间，`act.py implementer open` 和 `act.py implementer submit` 会拒绝处理已关闭的事项。
 

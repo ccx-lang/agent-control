@@ -524,6 +524,25 @@ class GitHubActionTest(unittest.TestCase):
         self.act("implementer", "stop", 1, body=False)
         self.assertEqual(self.hub.status(1), [])
 
+    def test_stop_records_an_optional_note_once_before_clearing_the_label(self):
+        self.act("implementer", "claim", 1, body=False)
+        self.act("lead", "cancel", 1)
+        before = len(self.hub.comments[1])
+
+        self.interrupted("implementer", "stop", 1, "--body-file", self.text,
+                         method="PUT", path="/issues/1/labels")
+        self.assertEqual(self.hub.status(1), ["status:in-progress"])
+        self.assertEqual(len(self.hub.comments[1]), before + 1)
+        note = self.hub.comments[1][-1]
+        self.assertEqual(note["user"], {"login": bot("implementer")})
+        self.assertIn("说明", note["body"])
+        self.hub.comments[1].append({"body": "Another comment during the retry"})
+
+        self.act("implementer", "stop", 1)
+        self.assertEqual(self.hub.comments[1].count(note), 1)
+        self.assertEqual(len(self.hub.comments[1]), before + 2)
+        self.assertEqual(self.hub.status(1), [])
+
     def test_stop_refuses_open_completed_merged_and_foreign_items(self):
         self.opened()
         self.act("implementer", "stop", 1, body=False, refused="not awaiting acknowledgment")
