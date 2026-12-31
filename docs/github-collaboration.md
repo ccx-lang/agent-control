@@ -15,7 +15,7 @@ App 的创建、权限和私钥见 [GitHub App 配置](github-app-setup.md)。`p
 
 ## 选择目标仓库
 
-克隆要协作的 GitHub 仓库，从该检出运行角色命令。脚本从本地 `origin` 得到仓库，读取和推送地址须指向同一个 GitHub `OWNER/REPO`，组织名和仓库名按不区分大小写的方式比较。关联工作树共用同一个 `origin`。脚本在联系 GitHub 前检验地址，并将实际目标写到标准错误。查询远端地址和运行角色命令时，脚本忽略继承的 `GIT_*` 环境变量，包括 Git 钩子设置的 `GIT_DIR`。[Git 远端配置](https://git-scm.com/docs/git-remote)
+克隆要协作的 GitHub 仓库，从该检出运行角色命令。脚本从本地 `origin` 得到仓库，读取和推送地址须指向同一个 GitHub `OWNER/REPO`，组织名和仓库名按不区分大小写的方式比较。关联工作树共用同一个 `origin`。脚本在联系 GitHub 前检验地址，并将实际目标写到标准错误。处理通知时，给 `act.py` 加 `--repo OWNER/REPO`，值取自通知的 `message.repo`。检出与该值不符时，脚本会在联系 GitHub 前报错。查询远端地址和运行角色命令时，脚本忽略继承的 `GIT_*` 环境变量，包括 Git 钩子设置的 `GIT_DIR`。[Git 远端配置](https://git-scm.com/docs/git-remote)
 
 如果没有可用的 `origin`，先克隆目标仓库，或在正确的本地仓库中设置它的 GitHub 远端地址。支持 `https://github.com/OWNER/REPO.git`、`git@github.com:OWNER/REPO.git` 和 `ssh://git@github.com/OWNER/REPO.git`。使用 `git@github.com-work:` 之类 SSH 主机别名的检出，可改用上述任一地址。旧环境里的 `AGENT_CONTROL_REPO` 可以去掉。如果仍然设置，它须与 `origin` 一致。项目的 `.github/agent-control/apps.json` 保存三个角色各自的 `client_id` 和 `slug`。私钥按 [GitHub App 配置](github-app-setup.md#保存私钥)存放在仓库外。
 
@@ -27,7 +27,7 @@ App 的创建、权限和私钥见 [GitHub App 配置](github-app-setup.md)。`p
 | 实现者 `implementer` | `ccx-agent-implementer[bot]` | 领取 Issue、推送分支、开 PR、处理退回 |
 | 审核者 `reviewer` | `ccx-agent-reviewer[bot]` | 审核 PR，用 Approve 或 Request changes 给结论 |
 
-GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽略，所以分派只看标签。每个角色同时只运行一个会话。
+GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽略，所以分派只看标签。一个仓库的每个角色由一个会话负责。同一个会话可以负责多个仓库的同一角色。[一个会话管理多个仓库](#一个会话管理多个仓库)
 
 监听只认审核者 App 在本轮 `status:review` 之后、针对当前头提交给出的结论。其他账号的审核不会触发放行，实现者也只收到自己 App 所开 PR 的退回。
 
@@ -74,17 +74,25 @@ state="$HOME/.local/state/agent-control/$repo/$role.sqlite3"
 
 agent-control "$control" check --probe --state "$state"
 
-codex-monitor --watch --name "GitHub 协作 $role" -- \
+codex-monitor --watch --name "GitHub 协作 $repo $role" -- \
   agent-control "$control" --state "$state"
 ```
 
 Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后台监控时，反复运行 `agent-control "$control" wait --timeout 120 --state "$state"`，退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限，每条命令只运行一次 `wait`。
 
-监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。收到通知后，从 `step` 定位 `.github/agent-control/` 中的流程步骤，再使用该步骤 `refs` 里的 Skill。用 `agent-control "$control" task ID --state "$state"` 核对任务，`ID` 取通知的 `task`，`message` 的 `issue` 或 `pull` 是 GitHub 事项号。换机器后，新的状态库会从 GitHub 当前状态重建待办。
+监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。每条通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.github/agent-control/` 中的流程步骤和 Skill。用 `agent-control "$control" task ID --state "$state"` 核对任务，`ID` 取通知的 `task`，状态路径取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
 已有监听升级后继续使用原来的 `--state` 路径。GitHub 仓库名以小写参与任务键和信号路径。
 
+升级通知格式时，先用 `pending` 核对原待办，停止原监听，[更新框架](deployment.md#更新与卸载)和本仓库的角色文件。沿用原状态库，以上面的命令启动监听，并给最后一行 `agent-control` 加 `--no-recovery`。这次启动不为原有活动任务补发恢复提示，已入库且尚未交付的通知仍会发送，任务 ID 保持原值。后续需要从中断恢复时按原命令启动，默认会发恢复提示。
+
 等待交接时，先核对 GitHub 标签，再用对应角色和原状态路径运行 `pending` 或 `explain`。有待办但会话没收到消息时，分别核对控制器命令日志和转送日志。GitHub 标签表示事项状态，不能用来确认某个会话仍在线或何时能继续处理。[重启与排错](deployment.md#重启与排错)
+
+## 一个会话管理多个仓库
+
+给每个仓库准备独立检出，按[复用到其他仓库](#复用到其他仓库)配置 App、角色文件和标签。若多个仓库使用同一套 App，把各 App 安装范围扩展到相应仓库。在同一个会话中，从每个检出各启动一次当前角色的监听，并保存仓库名、检出路径、状态文件和停止 PID 的对应关系。监听名包含仓库和角色，状态文件按仓库分目录。同仓库的不同角色各有一个状态文件，放在同一目录以便上报交接。
+
+两个仓库都有 `#1` 时，先用 `message.repo` 查找该仓库的检出与库，核对待办后再执行 `act.py`。例如，处理 `my-org/project` 通知中的 Issue `#1` 时，从该检出运行 `python3 .github/agent-control/act.py implementer claim 1 --repo my-org/project`。分别接入新仓库、停止或重启现有监听时，都只处理所选仓库对应的那一项。移除仓库时，停止它的监听并从会话的对应关系中移除，保留状态库供以后恢复。
 
 ## Webhook 与定时查询
 

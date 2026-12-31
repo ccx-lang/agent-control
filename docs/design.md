@@ -290,6 +290,7 @@ work: 1
 | 命令 | 作用 |
 | --- | --- |
 | `agent-control CONTROL` | 持续运行，输出新待办、提醒和上报的提示 |
+| `agent-control CONTROL watch --no-recovery` | 计划重启时跳过活动任务的启动恢复提示，照常交付已保存且待发的通知 |
 | `agent-control CONTROL wait` | 在前台等待并输出一次提示，供没有后台通知的会话使用。持续检查、提醒和上报依赖监听保持运行 |
 | `agent-control CONTROL pending` | 读取已记录的未完成任务 |
 | `agent-control CONTROL task ID` | 读取任务状态。未结束的任务同时返回行动目标、文档引用和数据，包括已阻塞或暂缓的任务 |
