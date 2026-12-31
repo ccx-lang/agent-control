@@ -97,7 +97,7 @@ Send a `document.reviewed` event with the original `data.key`.
 """,
     "rule.md": """# Controller session
 
-From this project directory, first use the [listener status check](https://github.com/ccx-lang/agent-control/blob/main/docs/deployment.md#检查监听状态) with `./review.sqlite3`. Reuse a running listener. Use the existing state path if this project already has one.
+From this project directory, run `agent-control control.py status --state ./review.sqlite3` first. Reuse a running listener. Use the existing state path if this project already has one.
 
 - Codex: install [codex-monitor](https://github.com/ccx-lang/codex-monitor#install), then run `codex-monitor --watch --name 'Document reviews' -- agent-control control.py watch --state ./review.sqlite3`.
 - Claude Code: use Monitor to run `agent-control control.py watch --state ./review.sqlite3`.

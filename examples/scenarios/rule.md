@@ -1,6 +1,6 @@
 # 模拟应用会话规则
 
-从 `examples/scenarios/` 选择 `github.py`、`support.py` 或 `personal.py`。控制器与虚拟目标命令共用 `AGENT_CONTROL_DEMO_DB` 指向的同一份数据库。各场景用独立的控制器状态文件。先[检查监听状态](../../docs/deployment.md#检查监听状态)，已运行就沿用。
+从 `examples/scenarios/` 选择 `github.py`、`support.py` 或 `personal.py`。控制器与虚拟目标命令共用 `AGENT_CONTROL_DEMO_DB` 指向的同一份数据库。各场景用独立的控制器状态文件。先用 `agent-control github.py status --state ./github.sqlite3` 检查监听，已运行就沿用。其他场景使用各自的入口与状态文件。
 
 Codex 用以下命令启动 GitHub 模拟场景。Claude Code 用 Monitor 运行 `agent-control github.py watch --state ./github.sqlite3`。另外两个场景使用相应的入口、状态文件和监控名。
 

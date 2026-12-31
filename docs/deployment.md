@@ -60,29 +60,13 @@ curl -fsS -H 'Content-Type: application/json' --data-binary \
 
 ### 检查监听状态
 
-用监听实际使用的状态文件执行以下检查。首行的 `./review.sqlite3` 是文档审核示例，GitHub 角色使用[运行监听](github-collaboration.md#运行监听)确认的路径。命令只检查已有锁，输出 `running PID` 或 `stopped`。锁文件可能在停止后仍然存在，是否持锁才表示有没有进程运行。启动时遇到 `controller is already running`，沿用现有监听。
+用监听实际使用的状态文件执行以下命令。GitHub 角色的状态路径见[角色监听指南](../.github/agent-control/listener.md#确认状态)。
 
 ```sh
-python3 -B - ./review.sqlite3 <<'PY'
-import fcntl
-from pathlib import Path
-import sys
-
-lock = Path(sys.argv[1]).resolve().with_suffix(".lock")
-try:
-    file = lock.open()
-except FileNotFoundError:
-    print("stopped")
-else:
-    with file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("running", file.read().strip() or "unknown")
-        else:
-            print("stopped")
-PY
+agent-control control.py status --state ./review.sqlite3
 ```
+
+输出包含状态库的绝对路径 `state`、布尔值 `running` 和持锁进程的 `pid`，未知 PID 显示为 `null`。命令只读已有锁。即使锁文件仍然存在，只要锁已释放，`running` 就是 `false`。启动时遇到 `controller is already running`，沿用现有监听。
 
 核对交接时先用 `pending` 读取原待办。计划重启可给 `watch` 加 `--no-recovery`，避免补发已知活动任务的恢复提示。未交付的通知仍会发送。默认重启则会生成 `recovery`，对应的 `task` ID 与原待办相同。
 

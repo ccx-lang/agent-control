@@ -330,11 +330,16 @@ def stop(args):
     return args.number, "stopped"
 
 
+def state_path(args):
+    return (Path.home() / ".local/state/agent-control" / REPO / f"{args.role}.sqlite3").resolve()
+
+
 BODY = ("--body-file", {"required": True, "metavar": "FILE", "help": "Markdown text, or - for standard input"})
 TITLE = ("--title", {"required": True})
 HEAD = ("--head", {"required": True, "metavar": "SHA", "help": "the full commit that was reviewed"})
 COMMENTS = ("--comments", {"metavar": "FILE", "help": "JSON list of {path, line, body} inline comments"})
 ACTIONS = {
+    "state-path": (("lead", "implementer", "reviewer"), state_path, "show the role's usual state file", ()),
     "create": (("lead",), create, "open an Issue that is ready to claim", (TITLE, BODY)),
     "ready": (("lead",), ready, "make an existing Issue ready to claim", ()),
     "claim": (("implementer",), claim, "claim a ready Issue, or confirm an earlier claim", ()),
@@ -364,7 +369,7 @@ def parse(arguments):
     actions = parser.add_subparsers(dest="action", required=True, metavar="ACTION")
     for name, (_, _, text, options) in ACTIONS.items():
         action = actions.add_parser(name, description=text)
-        if name != "create":
+        if name not in {"create", "state-path"}:
             action.add_argument("number", type=int, help="Issue or pull request")
         action.add_argument("--repo", metavar="OWNER/REPO", help="verify the checkout against the repository in the notice")
         for flag, settings in options:
@@ -383,10 +388,14 @@ def main(arguments=None):
         if args.repo is not None and args.repo.casefold() != REPO:
             raise Refused(f"--repo names {args.repo}, but this checkout is {REPO}; run from the checkout named in the notice")
         print(f"GitHub repository: {REPO} ({args.role})", file=sys.stderr, flush=True)
-        number, status = ACTIONS[args.action][1](args)
+        result = ACTIONS[args.action][1](args)
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
         return 1
+    if args.action == "state-path":
+        print(result)
+        return 0
+    number, status = result
     # GitHub redirects between both forms when a comment, block or unblock was on the other kind.
     on_issue = args.action in {"create", "ready", "claim", "comment", "block", "unblock", "cancel", "stop"}
     print(json.dumps({"action": args.action, "number": number, "status": status,
