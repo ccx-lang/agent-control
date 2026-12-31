@@ -86,16 +86,32 @@ def pull(args, *statuses):
     return {**raw, "head": detail["head"]["sha"], "branch": detail["head"]["ref"]}
 
 
+def discussion_fields(raw, *fields):
+    entry = {field: raw[field] for field in fields if field in raw}
+    if author := (raw.get("user") or {}).get("login"):
+        entry["author"] = author
+    if "html_url" in raw:
+        entry["url"] = raw["html_url"]
+    return entry
+
+
 def inspect(args):
     raw = item(args, None, allow_closed=True)
+    summary = discussion_fields(raw, "number", "kind", "state", "status", "title", "body")
+    comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
     result = {
-        "item": raw,
-        "comments": api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100"),
+        "item": summary,
+        "comments": [discussion_fields(entry, "body", "created_at") for entry in comments],
     }
     if raw["kind"] == "pull":
         path = f"repos/{REPO}/pulls/{args.number}"
-        result["reviews"] = api(args.role, "GET", f"{path}/reviews?per_page=100")
-        result["inline_comments"] = api(args.role, "GET", f"{path}/comments?per_page=100")
+        detail = api(args.role, "GET", path)
+        summary["head"] = detail["head"]["sha"]
+        reviews = api(args.role, "GET", f"{path}/reviews?per_page=100")
+        inline_comments = api(args.role, "GET", f"{path}/comments?per_page=100")
+        result["reviews"] = [discussion_fields(entry, "body", "state", "commit_id", "submitted_at") for entry in reviews]
+        result["inline_comments"] = [discussion_fields(entry, "body", "path", "line", "original_line", "created_at")
+                                     for entry in inline_comments]
     return result
 
 
@@ -399,7 +415,7 @@ def main(arguments=None):
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
         return 1
     if args.action == "inspect":
-        print(json.dumps(result))
+        print(json.dumps(result, ensure_ascii=False))
         return 0
     number, status = result
     # GitHub redirects between both forms when a comment, block or unblock was on the other kind.
