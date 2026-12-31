@@ -447,15 +447,16 @@ class GitHubActionTest(unittest.TestCase):
         self.text.write_text(" \n", encoding="utf-8")
         self.act("lead", "create", "--title", "Topic", refused="is empty")
 
-    def test_each_role_command_is_valid_and_documented_once_in_the_skill(self):
+    def test_each_role_command_is_valid_and_documented_once(self):
         roles = ("lead", "implementer", "reviewer")
         pattern = r"`python3 \.github/agent-control/act\.py ([^`]+)`"
         for role in roles:
             workflow = (CONFIG / f"{role}.md").read_text(encoding="utf-8")
             self.assertNotRegex(workflow, pattern)
-        skill = (CONFIG / "github-skills.md").read_text(encoding="utf-8")
+        guides = "\n".join((CONFIG / name).read_text(encoding="utf-8")
+                           for name in ("github-skills.md", "listener.md"))
         commands = []
-        for command in re.findall(pattern, skill):
+        for command in re.findall(pattern, guides):
             with self.subTest(command=command):
                 values = ["1" if word == "N" else "ready" if word == "STATUS" else word for word in shlex.split(command)]
                 for role in roles if values[0] == "ROLE" else (values[0],):

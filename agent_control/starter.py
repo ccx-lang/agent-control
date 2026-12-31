@@ -97,17 +97,18 @@ Send a `document.reviewed` event with the original `data.key`.
 """,
     "rule.md": """# Controller session
 
-Start the controller from this project with your session's Monitor. For Codex, install
-[codex-monitor](https://github.com/ccx-lang/codex-monitor#install), then run
-`codex-monitor --watch --name 'Document reviews' -- agent-control control.py`.
-For setup, restart, and troubleshooting, see the
-[deployment guide](https://github.com/ccx-lang/agent-control/blob/main/docs/deployment.md).
+From this project directory, run `agent-control control.py status --state ./review.sqlite3` first. Reuse a running listener. Use the existing state path if this project already has one.
+
+- Codex: install [codex-monitor](https://github.com/ccx-lang/codex-monitor#install), then run `codex-monitor --watch --name 'Document reviews' -- agent-control control.py watch --state ./review.sqlite3`.
+- Claude Code: use Monitor to run `agent-control control.py watch --state ./review.sqlite3`.
+
+When resuming this project's work, restart with the same state path. For a planned restart, check `pending` first and add `--no-recovery` to `agent-control`.
 
 When a JSON notification arrives, follow its `step` reference to the workflow heading.
 Read that step's `技能` (`refs`) setting to find the Skill. Reuse the current workflow step
 and Skill if they are in context. Read either section again when it is missing or has changed.
-Use the notice's `task` value as `ID` in `agent-control control.py task ID` to read the
-task's `data`. Reuse your listener's `--state` if you set one.
+Use the notice's `task` value as `ID` in `agent-control control.py task ID --state ./review.sqlite3` to read the
+task's `data`. Reuse your listener's state path.
 """,
 }
 

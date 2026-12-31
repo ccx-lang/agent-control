@@ -102,7 +102,9 @@ done
 
 照平时的方式打开 Claude Code 或 Codex 会话，再让它担任一个角色，例如：
 
-> 你是本仓库的实现者。按 `docs/github-collaboration.md` 工作，并启动监听。
+> 你是本仓库的实现者。请读 `.github/agent-control/implementer.md`。
+
+主管和审核者分别使用 `lead.md` 和 `reviewer.md`。角色文件给出本角色的监听入口，并链接共用的启动、检查和重启步骤。
 
 会话的登录账号与 GitHub 角色无关。角色通过 [act.py](../.github/agent-control/act.py) 改动 GitHub，它总是使用该角色的 App，不会使用本机登录的个人账号。直接运行的 `gh` 和 `git push` 仍是个人账号，角色不用它们改动 GitHub，程序不会阻止。
 

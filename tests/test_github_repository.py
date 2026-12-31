@@ -3,6 +3,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 from shutil import copytree
 import subprocess
@@ -60,6 +61,33 @@ class RepositorySelectionTest(unittest.TestCase):
         result = self.command("-m", "agent_control", control, "check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(ALTERNATE, result.stderr)
+
+    def test_copied_role_guides_link_to_their_listener_instructions(self):
+        for role in ROLES:
+            with self.subTest(role=role):
+                guide = (self.app / f"{role}.md").read_text(encoding="utf-8")
+                reference = re.search(r"\[运行监听\]\(([^)]+)\)", guide)
+                self.assertIsNotNone(reference)
+                target = self.app / reference[1].split("#", 1)[0]
+                self.assertTrue(target.is_file(), target)
+                listener = target.read_text(encoding="utf-8")
+                self.assertIn("act.py ROLE state-path", listener)
+                self.assertIn("ROLE.py status --state STATE", listener)
+                self.assertIn("--no-recovery", listener)
+
+    def test_state_path_for_copied_roles_is_repository_scoped_and_read_only(self):
+        for role in ROLES:
+            with self.subTest(role=role):
+                result = self.command(str(self.app / "act.py"), role, "state-path")
+                state = (self.root / ".local/state/agent-control" / ALTERNATE / f"{role}.sqlite3").resolve()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), str(state))
+                self.assertIn(f"GitHub repository: {ALTERNATE} ({role})", result.stderr)
+                self.assertFalse(state.parent.exists())
+                status = self.command("-m", "agent_control", str(self.app / f"{role}.py"), "status", "--state", str(state))
+                self.assertEqual(status.returncode, 0, status.stderr)
+                self.assertEqual(json.loads(status.stdout), {"state": str(state), "running": False, "pid": None})
+                self.assertFalse(state.parent.exists())
 
     def test_missing_repository_stops_before_an_app_can_sign(self):
         self.configure()

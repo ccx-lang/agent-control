@@ -109,6 +109,7 @@ class EventBacklogFull(RuntimeError):
 class Store:
     def __init__(self, path):
         self.path = Path(path).resolve()
+        self.lock_path = self.path.with_suffix(".lock")
 
     @contextmanager
     def connect(self, *, readonly=False):
@@ -166,10 +167,24 @@ class Store:
                     record["conflicts"] = conflicts[source]
                 database.execute("UPDATE sources SET record=? WHERE name=?", (json_text(record), source))
 
+    def listener_status(self):
+        status = {"state": str(self.path), "running": False, "pid": None}
+        try:
+            owner = self.lock_path.open()
+        except FileNotFoundError:
+            return status
+        with owner:
+            try:
+                fcntl.flock(owner, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pid = owner.read().strip()
+                status.update(running=True, pid=int(pid) if pid.isdecimal() else None)
+        return status
+
     @contextmanager
     def claim(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.with_suffix(".lock").open("a+") as owner:
+        with self.lock_path.open("a+") as owner:
             try:
                 fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:

@@ -117,7 +117,8 @@ def parse(argv):
     parser = argparse.ArgumentParser(prog="agent-control", description=__doc__)
     parser.add_argument("control", help="project controller script (or init to generate a skeleton)")
     parser.add_argument("mode", nargs="?", default="watch",
-                        choices=("watch", "wait", "check", "test", "pending", "task", "cancel", "discard", "explain", "replay", "emit"))
+                        choices=("watch", "wait", "status", "check", "test", "pending", "task", "cancel", "discard",
+                                 "explain", "replay", "emit"))
     parser.add_argument("item", nargs="?", help="task identifier, step id, source or test data file")
     parser.add_argument("--state", type=Path, help="SQLite state path (default: per project and role)")
     parser.add_argument("--interval", type=float, default=60, help="maximum seconds between checks")
@@ -185,7 +186,7 @@ def main(argv=None):
         event_file = args.event_file.resolve() if args.event_file is not None else None
         suite_path = Path(args.item).resolve() if args.mode == "test" and args.item is not None else None
         with redirect_stdout(sys.stderr):
-            application = load_application(args.control, read_workflow=args.mode != "cancel")
+            application = load_application(args.control, read_workflow=args.mode not in {"cancel", "status"})
         if args.mode == "test":
             output = sys.stdout
             with redirect_stdout(sys.stderr):
@@ -197,6 +198,9 @@ def main(argv=None):
             return 0 if compliant else 4
         store = Store(location or state_path(application))
         role = application.controller.role
+        if args.mode == "status":
+            emit_json(store.listener_status())
+            return 0
         if args.mode in {"watch", "wait"}:
             notices = sys.stdout
             with stop_on_signal() as stop, redirect_stdout(sys.stderr):

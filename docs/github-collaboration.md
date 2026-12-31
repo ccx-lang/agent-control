@@ -58,35 +58,11 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 运行监听
 
-监听在已打开的会话中启动，见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。按[本地部署](deployment.md#在-codex-会话接收通知)安装框架和通知工具，再运行自己角色的入口 `lead.py`、`implementer.py` 或 `reviewer.py`。
+按[角色监听指南](../.github/agent-control/listener.md)启动、检查或重启。这份说明随协作配置一起复制。启动句见[在会话中使用角色](github-app-setup.md#在会话中使用角色)。
 
-```sh
-role=implementer   # lead、implementer 或 reviewer
-control=.github/agent-control/$role.py
-repo=$(python3 -B - <<'PY'
-import sys
-sys.path.insert(0, ".github/agent-control")
-from github_app import REPO
-print(REPO)
-PY
-)
-state="$HOME/.local/state/agent-control/$repo/$role.sqlite3"
+监听只读 GitHub。每条通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.github/agent-control/` 中的流程步骤和 Skill。用 `agent-control .github/agent-control/ROLE.py task ID --state STATE` 核对任务，`ID` 取通知的 `task`，`STATE` 取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
-agent-control "$control" check --probe --state "$state"
-
-codex-monitor --watch --name "GitHub 协作 $repo $role" -- \
-  agent-control "$control" --state "$state"
-```
-
-Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后台监控时，反复运行 `agent-control "$control" wait --timeout 120 --state "$state"`，退出状态 3 表示到时限仍没有通知。一次采集需要数秒，时限不要短于 30 秒，也不要超过会话前台命令的时限，每条命令只运行一次 `wait`。
-
-监听只读 GitHub。会话开始时用 `pending` 查看未完成的待办。每条通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.github/agent-control/` 中的流程步骤和 Skill。用 `agent-control "$control" task ID --state "$state"` 核对任务，`ID` 取通知的 `task`，状态路径取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
-
-已有监听升级后继续使用原来的 `--state` 路径。GitHub 仓库名以小写参与任务键和信号路径。
-
-升级通知格式时，先用 `pending` 核对原待办，停止原监听，[更新框架](deployment.md#更新与卸载)和本仓库的角色文件。沿用原状态库，以上面的命令启动监听，并给最后一行 `agent-control` 加 `--no-recovery`。这次启动不为原有活动任务补发恢复提示，已入库且尚未交付的通知仍会发送，任务 ID 保持原值。后续需要从中断恢复时按原命令启动，默认会发恢复提示。
-
-等待交接时，先核对 GitHub 标签，再用对应角色和原状态路径运行 `pending` 或 `explain`。有待办但会话没收到消息时，分别核对控制器命令日志和转送日志。GitHub 标签表示事项状态，不能用来确认某个会话仍在线或何时能继续处理。[重启与排错](deployment.md#重启与排错)
+等待交接时，可用 `pending` 或 `explain` 核对待办。控制器已经写出通知而会话未收到时，核对命令日志与转送日志。GitHub 标签反映事项进度；本机监听状态以 `status` 为准。[重启与排错](deployment.md#重启与排错)
 
 ## 一个会话管理多个仓库
 
@@ -104,7 +80,7 @@ Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后
 
 首次部署需要框架源码和目标仓库两份检出。按[安装](../README.md#安装)安装框架，再按[本地部署](deployment.md#在-codex-会话接收通知)准备通知工具。如果会话对 GitHub 或包索引的访问被沙箱拒绝，由操作人先在终端准备，或逐次批准明确的克隆和安装命令。角色会话以后从目标检出启动。
 
-1. 在目标检出确认 `origin` 的读取与推送地址。将 `framework_checkout` 改成完整框架检出的路径，从选定的框架提交复制配置。在已有同名文件的仓库先核对并合并改动。Skill 按目标仓库的 `AGENTS.md` 工作，并引用 `docs/application-testing.md`。目标仓库缺少测试指南时，复制该文件并核对相对链接，或把 Skill 中的链接改到所用框架版本的公开文档。从会话引用角色指南时，也要使用实际存在的文档路径或公开链接。[协作配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-collaboration.md) · [App 配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-app-setup.md)
+1. 在目标检出确认 `origin` 的读取与推送地址。将 `framework_checkout` 改成完整框架检出的路径，从选定的框架提交复制配置。在已有同名文件的仓库先核对并合并改动。Skill 按目标仓库的 `AGENTS.md` 工作，并引用 `docs/application-testing.md`。目标仓库缺少测试指南时，复制该文件并核对相对链接，或把 Skill 中的链接改到所用框架版本的公开文档。三份角色文件引用同目录的 `listener.md`，随协作配置一起复制。[协作配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-collaboration.md) · [App 配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-app-setup.md)
 
    ```sh
    git remote get-url origin
