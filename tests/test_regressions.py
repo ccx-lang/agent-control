@@ -548,6 +548,24 @@ class RegressionTest(unittest.TestCase):
             import_escalations(self.store, "lead")
         self.assertEqual(err.getvalue(), "")
 
+    def test_escalation_ignores_a_peer_sidecar_removed_before_open(self):
+        sidecar = self.store.path.parent / "peer.sqlite3-wal"
+        sidecar.touch()
+        original_open = Path.open
+
+        def open_after_cleanup(path, *args, **kwargs):
+            if path == sidecar:
+                sidecar.unlink()
+            return original_open(path, *args, **kwargs)
+
+        err = StringIO()
+        with patch.object(Path, "open", open_after_cleanup), redirect_stderr(err):
+            errors = import_escalations(self.store, "lead")
+
+        self.assertFalse(sidecar.exists())
+        self.assertEqual(errors, {})
+        self.assertEqual(err.getvalue(), "")
+
     def test_escalation_peer_read_errors_are_reported_only_when_they_change(self):
         self.controller.source("query")
 

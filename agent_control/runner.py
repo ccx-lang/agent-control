@@ -40,7 +40,11 @@ def import_escalations(store, role, previous_errors=None):
         try:
             if not path.is_file() or path.resolve() == store.path:
                 continue
-            with path.open("rb") as file:
+            try:
+                file = path.open("rb")
+            except FileNotFoundError:
+                continue
+            with file:
                 if file.read(16) != b"SQLite format 3\0":
                     continue
             peer = Store(path)
