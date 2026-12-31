@@ -111,9 +111,9 @@ agent-control control.py replay --state ./review.sqlite3
 [应用层测试指南](docs/application-testing.md)说明怎样从 `init` 开始编写和运行用例。
 [设计思想](docs/design-rationale.md)解释 Loop、Workflow 和 Skill 的分工。
 [GitHub 协作配置](docs/github-collaboration.md)说明本仓库的角色、控制标签、监听和复用方法。
-[GitHub App 配置](docs/github-app-setup.md)说明各角色的 App 权限、私钥和使用方法。
+[GitHub App 配置](apps/github/config/app-setup.md)说明各角色的 App 权限、私钥和使用方法。
 [本地部署](docs/deployment.md)说明 Codex 通知工具的安装、监听恢复和维护命令。
-[会话权限](docs/agent-session-permissions.md)说明联网审批及 Codex 和 Claude Code 的可选放行示例。
+[会话权限](apps/github/config/permissions.md)说明联网审批及 Codex 和 Claude Code 的可选放行示例。
 [第三方部署演练](docs/deployment-trial.md)记录实际试用的结果与问题。[安装与目录方案](docs/deployment-proposal.md)列出待决定的部署改进。
 
 本地回归覆盖独立项目接入、事件重发、恢复未写出的提示、来源失败、提醒与上报以及回放。

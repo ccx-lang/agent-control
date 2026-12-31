@@ -43,6 +43,23 @@ class AppInstallTest(unittest.TestCase):
         self.assertEqual(self.guide.read_bytes(), b"Guide")
         self.assertEqual(self.events.read_bytes(), b"Local edits")
 
+    def test_merged_conflict_can_be_accepted_without_overwriting_user_data(self):
+        install_configuration(self.directory, self.original, version="1.0.0")
+        self.events.write_bytes(b"local")
+        revised = {"README.md": b"New guide", "events.json": b"upstream"}
+        with self.assertRaisesRegex(ValueError, "accept-merged"):
+            install_configuration(self.directory, revised, version="1.1.0", update=True)
+        merged = b"merged local and upstream"
+        self.events.write_bytes(merged)
+        self.assertEqual(install_configuration(self.directory, revised, version="1.1.0", update=True,
+                                               accept_merged=("events.json",)), ["README.md"])
+        self.assertEqual(self.events.read_bytes(), merged)
+        self.assertEqual(json.loads((self.directory / ".installed.json").read_text())["version"], "1.1.0")
+        self.assertFalse((self.directory.parent / ".fixture.lock").exists())
+        later = {"README.md": b"Later guide", "events.json": b"upstream"}
+        install_configuration(self.directory, later, version="1.2.0", update=True)
+        self.assertEqual(self.events.read_bytes(), merged)
+
     def test_manifest_records_versions_and_refuses_downgrades(self):
         install_configuration(self.directory, self.original, version="1.0.0")
         manifest = self.directory / ".installed.json"
@@ -70,7 +87,7 @@ class AppInstallTest(unittest.TestCase):
 class AppInputTest(unittest.TestCase):
     def test_publication_files_cannot_read_outside_the_checkout(self):
         from unittest.mock import patch
-        from apps.github import github_app
+        from agent_control._apps.github import github_app
 
         with TemporaryDirectory() as workspace:
             directory = Path(workspace)
@@ -83,7 +100,7 @@ class AppInputTest(unittest.TestCase):
             link = project / "linked.md"
             link.symlink_to(hidden)
             github_app.configure(project, project, fixture=True)
-            from apps.github import act
+            from agent_control._apps.github import act
 
             with patch.object(Path, "cwd", return_value=project):
                 self.assertEqual(act.read_text(str(topic)), "review text")

@@ -6,7 +6,15 @@
 
 `agent-control apps list` 列出随工具包发布的应用名称、版本、用途和框架最低版本。框架版本不足时，应用安装会说明当前版本和所需版本。`agent-control apps install github` 把所选应用的默认配置和指南写到当前检出的 `.agent-control/github/`，并打印下一步。应用程序继续从 uv 工具环境载入。重复安装时会显示已有配置。
 
-先更新框架，再从目标检出运行 `agent-control apps update github` 更新配置。项目安装记录 `.installed.json` 保存应用名称、已安装版本和模板指纹，可以随配置提交。更新会显示旧版本和目标版本。更新会保留仅由用户改过的文件，也会更新用户未改过的文件。用户和上游同时改过的文件会列为冲突，处理完再重试。初次安装遇到同名且不同内容的文件也会报告冲突。应用安装使用本机的工具包，更新工具时的网络错误由 uv 报告。
+先更新框架，再从目标检出运行 `agent-control apps update github` 更新配置。项目安装记录 `.installed.json` 保存应用名称、已安装版本和模板指纹，可以随配置提交。更新会显示旧版本和目标版本。更新会保留仅由用户改过的文件，也会更新用户未改过的文件。用户和上游同时改过的文件会列为冲突。初次安装遇到同名且不同内容的文件也会报告冲突。应用安装使用本机的工具包，更新工具时的网络错误由 uv 报告。
+
+发生冲突时，先把安装包的新版模板导出到另一个文件。保留自己的副本，将需要的上游改动合并到项目里的原文件，再显式确认合并。多个文件分别传入 `--accept-merged`。更新会记录新版本和上游指纹，保留已合并的实际内容。
+
+```sh
+agent-control apps template github github-skills.md > github-skills.incoming.md
+# 将需要的内容合并到 .agent-control/github/github-skills.md 后执行
+agent-control apps update github --accept-merged github-skills.md
+```
 
 纳入 `apps/` 的应用在自己的目录内维护程序、`config/` 模板、指南和完整的离线测试数据，不从其他应用导入代码。其 `app.json` 声明与目录一致的 `name`、独立的 `version`、用途 `description`、框架最低版本 `requires_framework`、指南 `guide` 和安装后提示 `setup`。版本写成 `major.minor.patch`。模板发生变化时提升应用版本。这些应用可以从空检出安装后运行离线检查。学习用的独立例子放在 `examples/`。自己维护业务代码时，按 `init` 的约定维护控制器、流程和测试。
 
@@ -24,7 +32,7 @@ agent-control control.py check --probe --state ./review.sqlite3
 
 接受推送的起始应用见 [README](../README.md#在一个新项目里试用)，自定义查询源见[应用层测试指南](application-testing.md#替换外部输入)。
 
-首次克隆、安装或查询遇到网络权限错误时，按所用客户端查看[会话权限](agent-session-permissions.md)。
+首次克隆、安装或查询遇到网络权限错误时，按所用客户端查看[会话权限](../apps/github/config/permissions.md)。
 
 ## 在 Codex 会话接收通知
 

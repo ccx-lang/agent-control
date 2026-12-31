@@ -1,6 +1,6 @@
 # 运行监听
 
-在已打开的目标仓库会话里工作。`ROLE` 取角色文档指定的 `lead`、`implementer` 或 `reviewer`。框架、监控工具和角色 App 由部署者配置。[框架与监控工具安装](https://github.com/ccx-lang/agent-control/blob/main/docs/deployment.md#在-codex-会话接收通知) · [App 配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-app-setup.md)
+在已打开的目标仓库会话里工作。`ROLE` 取角色文档指定的 `lead`、`implementer` 或 `reviewer`。框架、监控工具和角色 App 由部署者配置。[框架与监控工具安装](README.md#准备监控工具) · [App 配置](app-setup.md)
 
 ## 确认状态
 

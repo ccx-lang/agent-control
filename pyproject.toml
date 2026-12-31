@@ -17,7 +17,7 @@ Repository = "https://github.com/ccx-lang/agent-control"
 agent-control = "agent_control.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agent_control", "apps", "apps.*"]
+include = ["agent_control", "agent_control._apps", "agent_control._apps.*"]
 namespaces = false
 
 [tool.setuptools.dynamic]

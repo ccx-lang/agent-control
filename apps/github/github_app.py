@@ -116,7 +116,9 @@ def configure(directory, project, *, fixture=False):
 
 if not __package__:
     try:
-        configure(CONFIG.parent, CONFIG.parent)
+        # Python resolves the script link for imports, while argv retains the invoked checkout path.
+        directory = CONFIG.parent if CONFIG.is_file() else Path(sys.argv[0]).absolute().parent
+        configure(directory, directory)
     except ValueError as error:
         if __name__ == "__main__":
             sys.exit(f"github_app: {error}")
@@ -153,7 +155,13 @@ def awaiting_stop(item, *, implementer=None):
 
 
 def key_directory():
-    return Path(os.environ.get("AGENT_CONTROL_KEYS", "~/.config/github-app-priv-key")).expanduser()
+    override = os.environ.get("AGENT_CONTROL_KEYS")
+    if override:
+        return Path(override).expanduser()
+    legacy = CONFIG.with_name("legacy-key-directory")
+    if not __package__ and legacy.is_file():
+        return Path(legacy.read_text(encoding="utf-8").strip()).expanduser()
+    return Path("~/.config/github-app-priv-key").expanduser()
 
 
 def private_key(role):

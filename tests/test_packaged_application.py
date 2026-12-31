@@ -34,7 +34,7 @@ class PackagedApplicationTest(unittest.TestCase):
         for name in ("README.md", "pyproject.toml", "LICENSE"):
             shutil.copyfile(ROOT / name, self.source / name)
         for name in ("agent_control", "apps"):
-            shutil.copytree(ROOT / name, self.source / name, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(ROOT / name, self.source / name, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
         self.cli = str(self.temp / "bin" / "agent-control")
         self.python = str(self.temp / "tools" / "agent-control" / "bin" / "python")
 
@@ -93,7 +93,7 @@ class PackagedApplicationTest(unittest.TestCase):
         # The installed isolated entry must ignore similarly named files and the project's Python lookup path.
         (self.project / "apps.py").write_text("not valid Python !\n")
         (config / "act.py").write_text("not valid Python !\n")
-        result = self.checked(self.python, "-I", "-m", "apps.github.entry", "act", "implementer", "state-path",
+        result = self.checked(self.python, "-I", "-m", "agent_control._apps.github.entry", "act", "implementer", "state-path",
                               extra={"PYTHONPATH": str(self.project), "GIT_DIR": str(config)})
         self.assertTrue(result.strip().endswith("/example/fixture/implementer.sqlite3"))
         apps = json.loads((config / "apps.json").read_text())
@@ -102,6 +102,16 @@ class PackagedApplicationTest(unittest.TestCase):
         result = self.run_command(self.cli, "apps", "run", "github", "act", "lead", "state-path")
         self.assertIn("accepts only slug and client_id", result.stderr)
         self.assertEqual(result.returncode, 2)
+
+    def test_project_apps_package_does_not_shadow_bundled_applications(self):
+        self.build_and_install("namespaced-wheel")
+        project_package = self.project / "apps"
+        project_package.mkdir()
+        (project_package / "__init__.py").write_text("raise RuntimeError('project package should not be imported')\n")
+        for tool in ((self.cli,), (self.python, "-m", "agent_control")):
+            with self.subTest(tool=tool):
+                result = self.checked(*tool, "apps", "list", extra={"PYTHONPATH": "."})
+                self.assertIn("github\t", result)
 
     def test_new_application_can_be_packaged_and_updated_without_framework_changes(self):
         self.fixture_app("test_app", "1.0.0")
@@ -122,10 +132,19 @@ class PackagedApplicationTest(unittest.TestCase):
         self.assertEqual(json.loads((config / ".installed.json").read_text())["version"], "1.0.0")
         self.assertEqual(self.checked(self.cli, "apps", "run", "test_app").strip(), "fixture ran")
 
+        (config / "guide.md").write_text("local additions\n")
         self.fixture_app("test_app", "1.1.0")
         shutil.rmtree(self.source / "build", ignore_errors=True)
         self.build_and_install("second-wheel")
-        upgraded = self.checked(self.cli, "apps", "update", "test_app")
+        conflict = self.run_command(self.cli, "apps", "update", "test_app")
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("agent-control apps template test_app FILE", conflict.stderr)
+        self.assertIn("--accept-merged FILE", conflict.stderr)
+        incoming = self.checked(self.cli, "apps", "template", "test_app", "guide.md")
+        self.assertEqual(incoming, "Fixture guide version 1.1.0\n")
+        merged = incoming + "local additions\n"
+        (config / "guide.md").write_text(merged)
+        upgraded = self.checked(self.cli, "apps", "update", "test_app", "--accept-merged", "guide.md")
         self.assertIn("test_app 1.0.0 -> 1.1.0", upgraded)
-        self.assertEqual((config / "guide.md").read_text(), "Fixture guide version 1.1.0\n")
+        self.assertEqual((config / "guide.md").read_text(), merged)
         self.assertEqual(json.loads((config / ".installed.json").read_text())["version"], "1.1.0")

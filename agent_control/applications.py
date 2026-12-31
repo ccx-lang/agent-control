@@ -9,11 +9,13 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import NamedTemporaryFile
 
 from . import __version__
 
 
+BUNDLED_APPLICATIONS = f"{__package__}._apps"
 MANIFEST = ".installed.json"
 APP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 CONFIG_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -25,7 +27,7 @@ def configuration_root(app, project=None):
 
 
 def application_catalog():
-    packaged = resources.files("apps")
+    packaged = resources.files(BUNDLED_APPLICATIONS)
     return {path.name: path for path in packaged.iterdir()
             if APP_NAME.fullmatch(path.name) and path.is_dir() and path.joinpath("app.json").is_file()}
 
@@ -100,16 +102,18 @@ def lock_configuration(directory):
         if candidate.is_symlink() or (candidate.exists() and not candidate.is_dir()):
             raise ValueError(f"{candidate}: expected an application directory; move the conflicting entry before retrying")
     directory.parent.mkdir(parents=True, exist_ok=True)
-    lock = directory.parent / f".{directory.name}.lock"
-    with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)) as owner:
+    owner = os.open(directory.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
         try:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise ValueError(f"{directory}: another configuration install or update is running") from error
+            raise ValueError(f"{directory.parent}: another configuration install or update is running") from error
         yield
+    finally:
+        os.close(owner)
 
 
-def install_configuration(directory, files, *, version, update=False):
+def install_configuration(directory, files, *, version, update=False, accept_merged=()):
     """Apply template changes after checking all affected files for conflicts."""
     if any(not CONFIG_NAME.fullmatch(name) for name in files):
         raise ValueError("packaged configuration must contain ordinary filenames")
@@ -131,19 +135,25 @@ def install_configuration(directory, files, *, version, update=False):
             if target_release == previous_release and record["files"] != incoming:
                 raise ValueError(f"{app}: configuration templates changed without an application version increase")
         previous = record["files"] if record is not None else {}
+        accepted = set(accept_merged)
+        changed_templates = {name for name in previous.keys() | incoming.keys() if previous.get(name) != incoming.get(name)}
+        if unexpected := sorted(accepted - changed_templates):
+            raise ValueError(f"{app}: --accept-merged requires files changed by the new template: {', '.join(unexpected)}")
         changes, conflicts = {}, []
         for name in sorted(previous.keys() | incoming.keys()):
             content = read_configuration_file(directory / name)
             before, current, new = previous.get(name), digest(content), incoming.get(name)
             if current == new or before == new:
                 continue
-            if current != before:
-                conflicts.append(name)
-            else:
+            if current == before:
                 changes[name] = content, files.get(name)
+            elif name not in accepted:
+                conflicts.append(name)
         if conflicts:
             raise ValueError(f"{directory}: conflicting files: {', '.join(conflicts)}; "
-                             "keep a copy of your changes and reconcile these files before retrying")
+                             f"show incoming content with agent-control apps template {app} FILE; "
+                             f"merge it into your local file and rerun agent-control apps update {app} "
+                             "with --accept-merged FILE for each resolved conflict")
         directory.mkdir(exist_ok=True)
         for name, (expected, data) in changes.items():
             path = directory / name
@@ -163,6 +173,12 @@ def main(argv):
     for mode in ("install", "update"):
         command = modes.add_parser(mode, help=f"{mode} an application's project configuration")
         command.add_argument("app")
+        if mode == "update":
+            command.add_argument("--accept-merged", action="append", default=[], metavar="FILE",
+                                 help="record a manually merged file while preserving its contents")
+    template = modes.add_parser("template", help="print one packaged configuration file")
+    template.add_argument("app")
+    template.add_argument("file")
     run = modes.add_parser("run", help="run a packaged application")
     run.add_argument("app")
     run.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -182,12 +198,18 @@ def main(argv):
         raise ValueError(f"{args.app} {metadata['version']} requires agent-control >= {minimum}; "
                          f"installed version is {__version__}; run uv tool upgrade agent-control")
     if args.mode == "run":
-        return import_module(f"apps.{args.app}.entry").main(args.arguments)
+        return import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry").main(args.arguments)
+    if args.mode == "template":
+        if not CONFIG_NAME.fullmatch(args.file) or not package.joinpath("config", args.file).is_file():
+            raise ValueError(f"{args.app}: no packaged template named {args.file!r}")
+        sys.stdout.buffer.write(package.joinpath("config", args.file).read_bytes())
+        return 0
     directory = configuration_root(args.app)
     files = {path.name: path.read_bytes() for path in package.joinpath("config").iterdir() if path.is_file()}
     previous = read_install_record(directory / MANIFEST, args.app)
     version = metadata["version"]
-    changes = install_configuration(directory, files, version=version, update=args.mode == "update")
+    changes = install_configuration(directory, files, version=version, update=args.mode == "update",
+                                    accept_merged=getattr(args, "accept_merged", ()))
     if args.mode == "install" and previous is not None:
         print(f"{args.app} {previous['version']} already installed; use agent-control apps update {args.app} for new templates")
     else:

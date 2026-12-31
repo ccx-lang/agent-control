@@ -503,11 +503,12 @@ class GitHubActionTest(unittest.TestCase):
 
     def test_each_role_command_is_valid_and_documented_once(self):
         roles = ("lead", "implementer", "reviewer")
-        pattern = r"`python3 \.github/agent-control/act\.py ([^`]+)`"
+        pattern = r"`agent-control apps run github act ([^`]+)`"
         for role in roles:
             workflow = (CONFIG / f"{role}.md").read_text(encoding="utf-8")
             self.assertNotRegex(workflow, pattern)
-        guides = "\n".join((CONFIG / name).read_text(encoding="utf-8")
+        packaged = CONFIG.parents[1] / "apps/github/config"
+        guides = "\n".join((packaged / name).read_text(encoding="utf-8")
                            for name in ("github-skills.md", "listener.md"))
         commands = []
         for command in re.findall(pattern, guides):

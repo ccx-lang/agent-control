@@ -35,7 +35,7 @@
 
 ## 私钥存放位置
 
-GitHub App 私钥默认放在 `$HOME/.config/github-app-priv-key/SLUG.*.pem`，使用独立配置目录时通过 `AGENT_CONTROL_KEYS` 指定。建议继续使用仓库外的目录，权限设为目录 `0700`、文件 `0600`。删除检出、移动项目或换工作树时，仍可使用同一 App 身份。项目只需在 `apps.json` 中保存可提交的 Client ID 和 slug。[保存私钥](github-app-setup.md#保存私钥)
+GitHub App 私钥默认放在 `$HOME/.config/github-app-priv-key/SLUG.*.pem`，使用独立配置目录时通过 `AGENT_CONTROL_KEYS` 指定。建议继续使用仓库外的目录，权限设为目录 `0700`、文件 `0600`。删除检出、移动项目或换工作树时，仍可使用同一 App 身份。项目只需在 `apps.json` 中保存可提交的 Client ID 和 slug。[保存私钥](../apps/github/config/app-setup.md#保存私钥)
 
 项目内放私钥便于整目录搬运，但增加误提交、打包泄露和删除项目时丢失私钥的风险。密钥管理服务便于分发、轮换和审计，但需要运行环境提供权限，并把密钥安全交给当前读取 PEM 文件的配置。每台机器只装所负责的 App 私钥；同一账号可读的多个私钥共用该账号的本机安全边界。跨机器协作以管理目标的状态为准，必须保留本地进度的应用要单独安排状态迁移。
 

@@ -6,7 +6,7 @@
 agent-control apps run github test
 ```
 
-在 `apps.json` 填写自己的三角色 GitHub App 的 slug 和 Client ID，将 App 安装到目标仓库，并放置对应私钥。按[GitHub App 配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-app-setup.md)核对权限和仓库安装范围。私钥和 Webhook 密钥由部署者管理。默认目录为 `~/.config/github-app-priv-key/`，既有部署可以通过 `AGENT_CONTROL_KEYS` 继续使用原目录。
+在 `apps.json` 填写自己的三角色 GitHub App 的 slug 和 Client ID，将 App 安装到目标仓库，并放置对应私钥。按[GitHub App 配置](app-setup.md)核对权限和仓库安装范围。私钥和 Webhook 密钥由部署者管理。默认目录为 `~/.config/github-app-priv-key/`，既有部署可以通过 `AGENT_CONTROL_KEYS` 继续使用原目录。
 
 角色流程和 Skill 位于本目录。打开目标仓库的 Agent 会话，按[运行监听](listener.md)启动自己的角色。计划接续旧会话时，沿用同一状态文件。
 
@@ -22,3 +22,19 @@ agent-control apps run github role implementer check --probe
 默认保留会话审批。若需要为状态检查减少确认，可参考同目录的 `codex-example.rules` 和 `claude-code-example.json`。用 `uv tool dir` 找到工具目录，在规则中写明安装解释器的绝对路径并指定一个角色。解释器使用 `-I` 以限制来自当前目录与 Python 环境变量的模块加载。该工具环境和依赖可执行文件应放在会话不可写的位置。项目不应默认启用放行规则。
 
 `--body-file` 和 `--comments` 会读取本地文件并把内容发到 GitHub。安装版限定为检出内的普通文件，正文也可经标准输入送出。即使已隔离代码，检出内的敏感文件或标准输入仍可能泄露。对发布、Git 写入、文件参数和外部查询保留审批。Webhook 密钥只用来接受和验证 GitHub 的唤醒信号，由部署者指定。
+
+## 选择目标仓库
+
+从目标检出根目录运行。Git 的 `origin` 读取和推送地址要指向同一个 GitHub 仓库。支持 `https://github.com/OWNER/REPO.git` 及 GitHub 的标准 SSH 地址。
+
+## 准备监控工具
+
+Codex 会话需要公开的 [codex-monitor](https://github.com/ccx-lang/codex-monitor) 和支持队列投递的 Codex CLI。按该工具的指南安装，并确认 `codex-monitor --help` 可用。Claude Code 可用原生 Monitor。也可按[监听指南](listener.md)前台等待。
+
+## 从旧配置迁移
+
+先停止旧监听并记下状态路径。把旧目录中自己改过的角色流程、Skill、事件表、App 身份和标签合并到当前配置，保留旧步骤标题和编号。将 `AGENT_CONTROL_KEYS` 指向旧密钥目录，沿用原来的 `--state` 并加 `--no-recovery` 接续。已有通知仍使用同名的角色文件和 Skill。
+
+## 使用内容过滤器的仓库
+
+安装版推送使用独立的 Git 配置，并跳过检出的钩子。它不会运行 Git LFS 上传或项目的内容过滤器。使用这些工具的仓库请由维护者按照仓库已有的推送流程处理。文件时间刷新后，隔离检查可能把经过过滤的文件报告为未提交的修改。

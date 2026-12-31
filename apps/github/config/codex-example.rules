@@ -1,7 +1,7 @@
 # Set the absolute uv tool environment interpreter and the selected role.
 python = "/ABSOLUTE/UV/TOOLS/agent-control/bin/python"
 role = "implementer"
-entry = [python, "-I", "-m", "apps.github.entry"]
+entry = [python, "-I", "-m", "agent_control._apps.github.entry"]
 
 prefix_rule(pattern = entry + ["act", role, "state-path"], decision = "allow")
 prefix_rule(pattern = entry + ["role", role, "status"], decision = "allow")
