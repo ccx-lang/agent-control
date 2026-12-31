@@ -27,6 +27,7 @@ GITHUB_ORIGIN = re.compile(rf"(?:https://github\.com/|git@github\.com:|ssh://git
 RENEW_BEFORE = 600
 ISSUE_WORK_LABEL = "status:in-progress"
 PULL_WORK_LABEL = "status:changes"
+HANDOFF_MARKER = "<!-- agent-control:handoff -->"
 tokens = {}
 TOOL_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/home/linuxbrew/.linuxbrew/bin"
 PASSTHROUGH = ("HOME", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",

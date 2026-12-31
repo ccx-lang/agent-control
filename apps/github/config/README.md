@@ -8,7 +8,7 @@ agent-control apps run github test
 
 在 `apps.json` 填写自己的三角色 GitHub App 的 slug 和 Client ID，将 App 安装到目标仓库，并放置对应私钥。按[GitHub App 配置](app-setup.md)核对权限和仓库安装范围。私钥和 Webhook 密钥由部署者管理。默认目录为 `~/.config/github-app-priv-key/`，既有部署可以通过 `AGENT_CONTROL_KEYS` 继续使用原目录。
 
-角色流程和 Skill 位于本目录。打开目标仓库的 Agent 会话，按[运行监听](listener.md)启动自己的角色。计划接续旧会话时，沿用同一状态文件。
+角色流程和 Skill 位于本目录。主管用 `create` 将 Issue 放入队列，用 `ready` 开放下一项。讨论通知使用原有监听，新配置第一次运行时开始跟踪评论。打开目标仓库的 Agent 会话，按[运行监听](listener.md)启动自己的角色。计划接续旧会话时，沿用同一状态文件。
 
 ## 安装及权限检查
 

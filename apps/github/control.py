@@ -13,9 +13,11 @@ import time
 
 from agent_control import Controller, Outcome, SourceResult
 if __package__:
+    from .comment_events import COMMENT_SOURCE, comment_candidates, observe_comments
     from .github_app import APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, awaiting_stop, environment, login, tool
     from .webhook import read_signal, signal_path
 else:
+    from comment_events import COMMENT_SOURCE, comment_candidates, observe_comments
     from github_app import APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, awaiting_stop, environment, login
     from webhook import read_signal, signal_path
 
@@ -27,6 +29,8 @@ SIGNAL_CHECK_INTERVAL = 0.25
 SIGNAL_DEBOUNCE = 0.5
 last_query_started = None
 last_signal = None
+last_comment_query_started = None
+last_comment_signal = None
 
 
 def github(path):
@@ -123,7 +127,10 @@ def withdrawn_items(query, repository, implementer):
 
 
 def item_message(item):
-    return {"repo": item["repo"], item["kind"]: f"#{item['number']}"}
+    message = {"repo": item["repo"], item["kind"]: f"#{item['number']}"}
+    if "comment" in item:
+        message["comment"] = item["comment"]
+    return message
 
 
 def item_event(item):
@@ -198,36 +205,60 @@ def fixture(responses, cursor, now):
     return observe(query, "fixture:repository", lambda role: f"fixture-{role}[bot]")
 
 
-def collect(cursor, now):
-    global last_query_started, last_signal
+def query_for_repository(path):
+    return github(f"repos/{REPO}/{path}")
 
-    if last_query_started is not None:
-        deadline = last_query_started + QUERY_INTERVAL
+
+def wait_for_poll(started, previous_signal):
+    if started is not None:
+        deadline = started + QUERY_INTERVAL
         while (remaining := deadline - time.monotonic()) > 0:
             signal = read_signal(SIGNAL_FILE)
-            if signal is not None and signal != last_signal:
+            if signal is not None and signal != previous_signal:
                 time.sleep(min(remaining, SIGNAL_DEBOUNCE))
                 break
             time.sleep(min(remaining, SIGNAL_CHECK_INTERVAL))
-
     # A delivery during the query must remain visible to the next worker.
-    last_signal = read_signal(SIGNAL_FILE)
-    last_query_started = time.monotonic()
-    return observe(lambda path: github(f"repos/{REPO}/{path}"), REPO, login)
+    return time.monotonic(), read_signal(SIGNAL_FILE)
+
+
+def collect(cursor, now):
+    global last_query_started, last_signal
+    last_query_started, last_signal = wait_for_poll(last_query_started, last_signal)
+    return observe(query_for_repository, REPO, login)
+
+
+def collect_comments(cursor, now):
+    global last_comment_query_started, last_comment_signal
+    last_comment_query_started, last_comment_signal = wait_for_poll(last_comment_query_started, last_comment_signal)
+    return observe_comments(query_for_repository, REPO, ROLE, login, cursor, now)
+
+
+def fixture_comments(responses, cursor, now):
+    def query(path):
+        response = responses[path.partition("?")[0]]
+        if isinstance(response, dict) and "error" in response:
+            raise OSError(response["error"])
+        return response
+
+    return observe_comments(query, "example/fixture", ROLE, lambda role: f"fixture-{role}[bot]", cursor, now)
 
 
 def controller_for(role, labels):
     global ROLE, LABELS, SIGNAL_FILE, last_query_started, last_signal
+    global last_comment_query_started, last_comment_signal
     if role not in APPS:
         raise ValueError("select lead, implementer, or reviewer")
     ROLE = role
     SIGNAL_FILE = signal_path(REPO)
-    last_query_started = last_signal = None
+    last_query_started = last_signal = last_comment_query_started = last_comment_signal = None
     LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(labels.read_text(encoding="utf-8"))}
     print(f"GitHub repository: {REPO} ({ROLE})", file=sys.stderr, flush=True)
     controller = Controller(ROLE, workflow=f"{ROLE}.md", event_table="events.json", notice_message=item_message)
     # The worker waits for the next query so the runner can accept a completed snapshot immediately.
     controller.source(SOURCE, collect, every=0.1, fresh_for=180, status=task_status, fixture=fixture)
+    controller.source(COMMENT_SOURCE, collect_comments, every=0.1, fixture=fixture_comments, accept_push=False)
+    controller.condition(comment_candidates)
     return controller
 
 

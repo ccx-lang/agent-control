@@ -14,6 +14,7 @@ from threading import Event, Timer
 import unittest
 from unittest.mock import patch
 
+from agent_control import Event as GitHubEvent
 from agent_control import SourceResult
 from agent_control.cli import main, replay
 from agent_control.engine import decide, make_notice, task_id
@@ -76,6 +77,8 @@ class GitHubFixture:
             return self.issues
         if path == base + "pulls?state=open&per_page=100":
             return self.pulls
+        if path.startswith((base + "issues/comments?", base + "pulls/comments?")):
+            return []
         if path == base + "issues?state=closed&labels=status:in-progress&per_page=100":
             return self.closed_issues
         if path == base + "issues?state=closed&labels=status:changes&per_page=100":
@@ -204,6 +207,14 @@ class GitHubConfigurationTest(unittest.TestCase):
                         data.update(status="status:in-progress", withdrawn=True)
                     snapshot[key] = collect.__globals__["observation"](data)
                 store.collect("github", SourceResult(snapshot=snapshot), 0)
+                comment = {
+                    "id": 7, "kind": "discussion", "author": "visitor", "authority": "external",
+                    "url": f"https://github.com/{DEFAULT_REPO}/issues/42#issuecomment-7",
+                }
+                event = GitHubEvent("github-comments", "discussion:7", "github.comment",
+                                    {"repo": DEFAULT_REPO, "kind": "issue", "number": 42, "comment": comment},
+                                    "2026-12-29T18:00:00Z")
+                store.collect("github-comments", SourceResult(events=(event,)), 0)
                 batch = store.batch(app.controller, 0)
                 decision = decide(app, batch)
                 self.assertFalse(any(decision.callback_errors.values()), decision.callback_errors)
@@ -217,10 +228,15 @@ class GitHubConfigurationTest(unittest.TestCase):
                 for line, notice in zip(lines, notices):
                     with self.subTest(step=notice["step"]):
                         task = decision.tasks[notice["task"]]
-                        self.assertLessEqual(len(line), 200)
-                        self.assertEqual(set(notice), {"event", "task", "message", "step"})
-                        self.assertEqual(notice["message"], {"repo": DEFAULT_REPO,
-                                                            task["data"]["kind"]: f"#{task['data']['number']}"})
+                        message = {"repo": DEFAULT_REPO, task["data"]["kind"]: f"#{task['data']['number']}"}
+                        if task["step"] == "read-comment":
+                            self.assertLessEqual(len(line), 350)
+                            self.assertEqual(set(notice), {"task", "message", "step"})
+                            message["comment"] = comment
+                        else:
+                            self.assertLessEqual(len(line), 200)
+                            self.assertEqual(set(notice), {"event", "task", "message", "step"})
+                        self.assertEqual(notice["message"], message)
                         self.assertNotIn(OUTSIDE_TITLE, line)
                         self.assertNotIn("@github-skills.md", line)
 
@@ -398,6 +414,23 @@ class GitHubConfigurationTest(unittest.TestCase):
         claimed = self.check(app, collect, github, now=1)
         self.assertEqual(self.new_work(claimed), {})
         self.assertEqual(claimed.tasks[first["id"]]["state"], "active")
+
+    def test_taking_back_ready_issue_ends_work_and_reopening_creates_a_new_task(self):
+        app, collect = self.load(role="implementer")
+        item = issue(1, "status:ready")
+        timeline = [label_event(1, "status:ready")]
+        github = GitHubFixture(issues=[item], histories={1: timeline})
+        first = self.new_work(self.check(app, collect, github))[1]
+        item["labels"] = []
+        timeline.append(label_event(2, "status:ready", "unlabeled"))
+        taken_back = self.check(app, collect, github, now=1)
+        self.assertEqual(taken_back.tasks[first["id"]]["state"], "cancelled")
+        self.assertFalse(taken_back.notices)
+        item["labels"] = names("status:ready")
+        timeline.append(label_event(3, "status:ready"))
+        reopened = self.new_work(self.check(app, collect, github, now=2))[1]
+        self.assertNotEqual(first["id"], reopened["id"])
+        self.assertEqual(reopened["state"], "active")
 
     def test_claim_between_read_and_close_still_notifies_the_implementer(self):
         app, collect = self.load(role="implementer")

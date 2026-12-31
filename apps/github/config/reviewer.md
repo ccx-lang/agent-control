@@ -12,3 +12,13 @@
 - refs: @github-skills.md#review-pr
 
 审核这项 PR 的当前版本。
+
+## 查看新评论
+- id: read-comment
+- needs: github-comments
+- condition: comment_candidates
+- on: github.comment
+- notify_only: true
+- refs: @github-skills.md#read-comment
+
+核对评论的位置和作者，按当前角色处理。继续原有工作。

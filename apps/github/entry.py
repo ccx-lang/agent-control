@@ -21,11 +21,13 @@ def run_role(directory, role, arguments):
     if mode != "test" and "--state" not in arguments and not any(item.startswith("--state=") for item in arguments):
         state = Path.home() / ".local/state/agent-control" / github_app.REPO / f"{role}.sqlite3"
         arguments = [*arguments, "--state", str(state)]
-    from .control import controller_for
+    from .control import COMMENT_SOURCE, controller_for
 
     def load(_, *, read_workflow=True):
         controller = controller_for(role, directory / "labels.json")
         workflow = parse_workflow(directory / controller.workflow, controller) if read_workflow else Workflow((), {})
+        if not any(COMMENT_SOURCE in step.needs for step in workflow.steps):
+            controller.sources.pop(COMMENT_SOURCE)
         return Application(directory, controller, workflow, command=(*COMMAND, "role", role))
 
     return cli.main([role, *arguments], application_loader=load)

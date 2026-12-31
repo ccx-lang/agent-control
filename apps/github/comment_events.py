@@ -1,0 +1,186 @@
+"""Observe GitHub discussion without putting comment text in task notifications."""
+
+from datetime import datetime, timezone
+import re
+from urllib.parse import urlencode
+
+from agent_control import Candidate, Event, SourceResult
+
+
+if __package__:
+    from .github_app import HANDOFF_MARKER
+else:
+    from github_app import HANDOFF_MARKER
+
+
+COMMENT_SOURCE = "github-comments"
+COMMENT_EVENT = "github.comment"
+OVERLAP_SECONDS = 180
+MAX_RECENT = 4096
+LOGIN = re.compile(r"[A-Za-z0-9-]{1,100}(?:\[bot\])?")
+OWNER = {"status:ready": "implementer", "status:in-progress": "implementer",
+         "status:changes": "implementer", "status:review": "reviewer",
+         "status:approved": "lead", "status:blocked": "lead"}
+
+
+def timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return int(when.timestamp()) if when.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def iso(when):
+    return datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def comment_location(item, repository, inline):
+    field = "pull_request_url" if inline else "issue_url"
+    endpoint = "pulls" if inline else "issues"
+    match = re.fullmatch(rf"https://api\.github\.com/repos/{re.escape(repository)}/{endpoint}/([1-9]\d*)",
+                         item.get(field) or "", re.I)
+    if not match:
+        return None
+    number = int(match[1])
+    location = item.get("html_url") or ""
+    pull = inline or location.casefold().startswith(f"https://github.com/{repository}/pull/{number}#")
+    return number, "pull" if pull else "issue"
+
+
+def comment_position(item, timeline, inline):
+    moment = timestamp(item.get("created_at"))
+    if inline and item.get("pull_request_review_id") is not None:
+        parent = item["pull_request_review_id"]
+        for index, entry in enumerate(timeline):
+            if entry.get("event") == "reviewed" and entry.get("id") == parent:
+                return timestamp(entry.get("submitted_at")) or moment, index
+    if not inline:
+        for index, entry in enumerate(timeline):
+            if entry.get("event") == "commented" and entry.get("id") == item["id"]:
+                return moment, index
+    return moment, None
+
+
+def recipients(timeline, moment, position):
+    statuses = set()
+    previous = None
+    managed, opened = False, True
+    for index, entry in enumerate(timeline):
+        if position is not None and index >= position:
+            break
+        if position is None and (when := timestamp(entry.get("created_at"))) is not None and when > moment:
+            continue
+        action = entry.get("event")
+        if action == "closed":
+            opened = False
+        elif action == "reopened":
+            opened = True
+        label = (entry.get("label") or {}).get("name")
+        if label not in OWNER:
+            continue
+        if action == "labeled":
+            statuses.add(label)
+            managed = True
+            if label != "status:blocked":
+                previous = OWNER[label]
+        elif action == "unlabeled":
+            statuses.discard(label)
+    if not managed or not opened:
+        return set()
+    owners = {OWNER[label] for label in statuses}
+    if "status:blocked" in statuses and previous:
+        owners.add(previous)
+    return {"lead", *owners}
+
+
+def author_for(item, roles, permissions, query):
+    login = (item.get("user") or {}).get("login")
+    if not isinstance(login, str) or not LOGIN.fullmatch(login):
+        return "unknown", "external"
+    if role := roles.get(login.casefold()):
+        return login, role
+    association = item.get("author_association")
+    if association == "OWNER":
+        return login, "maintainer"
+    if association in {"MEMBER", "COLLABORATOR"}:
+        if login not in permissions:
+            try:
+                rows = query(f"collaborators/{login}/permission")
+            except (OSError, RuntimeError):
+                rows = []
+            permissions[login] = bool(rows and rows[0].get("role_name") in {"admin", "maintain"})
+        if permissions[login]:
+            return login, "maintainer"
+    return login, "external"
+
+
+def event_for(item, number, kind, inline, role, repository, timeline, floor, identify):
+    moment, position = comment_position(item, timeline, inline)
+    if moment is None or moment < floor or role not in recipients(timeline, moment, position):
+        return None
+    author, authority = identify(item)
+    path = "pull" if kind == "pull" else "issues"
+    anchor = "discussion_r" if inline else "issuecomment-"
+    comment = {"id": item["id"], "kind": "inline" if inline else "discussion", "author": author,
+               "authority": authority, "url": f"https://github.com/{repository}/{path}/{number}#{anchor}{item['id']}"}
+    ident = f"{comment['kind']}:{item['id']}"
+    return Event(COMMENT_SOURCE, ident, COMMENT_EVENT,
+                 {"repo": repository, "kind": kind, "number": number, "comment": comment}, iso(moment))
+
+
+def observe_comments(query, repository, role, account, cursor, now):
+    checked = int(now)
+    if cursor is None:
+        return SourceResult(cursor={"floor": checked, "checked": checked, "seen": {}})
+    floor = cursor["floor"]
+    checked = max(checked, cursor["checked"])
+    since = max(floor - 1, cursor["checked"] - OVERLAP_SECONDS)
+    seen = {key: when for key, when in cursor["seen"].items() if when > since}
+    options = urlencode({"since": iso(since), "sort": "updated", "direction": "asc", "per_page": 100})
+    timelines, permissions, events = {}, {}, []
+    roles = {account(name).casefold(): name for name in ("lead", "implementer", "reviewer")}
+
+    def identify(item):
+        return author_for(item, roles, permissions, query)
+
+    for inline, endpoint in ((False, "issues/comments"), (True, "pulls/comments")):
+        for item in query(f"{endpoint}?{options}"):
+            identifier = item.get("id")
+            if type(identifier) is not int or identifier <= 0:
+                continue
+            key = f"{'inline' if inline else 'discussion'}:{identifier}"
+            if key in seen:
+                continue
+            created = timestamp(item.get("created_at"))
+            updated = timestamp(item.get("updated_at")) or created
+            if updated is None or (not inline and (created is None or created < floor)):
+                continue
+            seen[key] = updated
+            if (location := comment_location(item, repository, inline)) is None:
+                continue
+            number, kind = location
+            login = (item.get("user") or {}).get("login")
+            author_role = roles.get(login.casefold()) if isinstance(login, str) else None
+            if author_role == role or (author_role and HANDOFF_MARKER in (item.get("body") or "")):
+                continue
+            if number not in timelines:
+                timelines[number] = query(f"issues/{number}/timeline?per_page=100")
+            event = event_for(item, number, kind, inline, role, repository, timelines[number], floor, identify)
+            if event is not None:
+                events.append(event)
+    latest = sorted(seen, key=seen.get)[-MAX_RECENT:]
+    return SourceResult(events=tuple(events),
+                        cursor={"floor": floor, "checked": checked, "seen": {key: seen[key] for key in latest}})
+
+
+def comment_candidates(ctx):
+    for event in ctx.events:
+        if event.type != COMMENT_EVENT:
+            ctx.consume(event.key)
+            continue
+        data = event.data
+        message = {"repo": data["repo"], data["kind"]: f"#{data['number']}", "comment": data["comment"]}
+        yield Candidate(event.id, data, consumes=(event.key,), message=message)

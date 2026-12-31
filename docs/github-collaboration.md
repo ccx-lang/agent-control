@@ -46,6 +46,16 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 标签用错对象或同时带多个时，监听不派发，在 GitHub 改正后恢复。推送新提交或重新加 `status:review` 会开始新一轮审核。
 
+## 派发顺序
+
+主管用 `create` 记录事项，再用 `queue` 查看进行中和等待的 Issue。等待项没有状态标签，按 Issue 编号排列。当前 Issue 完成后才用 `ready` 开放下一项。用 `take-back` 取回还没人领取的 Issue，保留其内容和普通标签。再次开放同一 Issue 时，新的标签应用生成新的待办。已领取或阻塞的事项继续走原流程。
+
+限制以目标仓库为范围，适用于同一仓库中共享角色身份的实现者。不同仓库可以各自派发。主管在一个仓库串行调用派发命令。迁移时已开放的事项照常处理，有活动 Issue 时命令会拒绝继续开放。
+
+## 评论通知
+
+新讨论和 PR 行内评论按评论发布时的状态通知事项的负责角色，并通知主管。保留在原任务上的状态判断。通知包含作者、评论链接和 `@角色.md#查看新评论`，正文通过 `inspect` 读取。角色自己的评论及与工作流状态一同写出的评论不再触发独立通知。外部评论只作为信息。组织成员和协作者需要通过仓库权限核对为维护者。权限查不到时，按外部评论处理。
+
 ## 撤回工作
 
 主管用 `agent-control apps run github act lead cancel N --body-file FILE` 记录原因并关闭 Issue 或 PR。Issue 以 Not planned 关闭。已领取的 Issue 和已退回的 PR 保留 `status:in-progress` 或 `status:changes`，由实现者按 [停止工作](../apps/github/config/github-skills.md#stop-work) 处理后用 `act.py implementer stop N` 清除状态标签。待领取或已阻塞的事项也可以撤回，脚本会清除它们的状态标签。
@@ -72,7 +82,7 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## Webhook 与定时查询
 
-每个角色监听启动时立即查询 GitHub，随后每 60 秒查询一次。需要推送时，按 [可选的 Webhook 配置](../apps/github/config/app-setup.md#可选的-webhook-唤醒) 在本机额外运行 `webhook.py` 和 HTTPS 隧道。接收器验证签名和目标仓库，只更新 `~/.local/state/agent-control/OWNER/REPO/github-webhook.signal`。同一用户的角色监听共用这个文件。
+每个角色监听启动时立即查询 GitHub，随后每 60 秒查询一次。评论源分别分页读取仓库的讨论及行内评论，按有新评论的事项读取并复用该轮时间线。首次建立评论位置，后续将游标和新事件一同保存，重启沿用。需要推送时，按 [可选的 Webhook 配置](../apps/github/config/app-setup.md#可选的-webhook-唤醒) 在本机额外运行 `webhook.py` 和 HTTPS 隧道。接收器验证签名和目标仓库，只更新 `~/.local/state/agent-control/OWNER/REPO/github-webhook.signal`。同一用户的角色监听共用这个文件。
 
 收到信号后，监听短暂等待以合并一批投递，再提前查询。查询开始后到达的信号会唤醒下一次查询。任务始终由查询结果决定，丢失或重复投递由后续查询覆盖。没有本地接收器的机器仍使用定时查询。
 

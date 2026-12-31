@@ -55,8 +55,10 @@ class FakeGitHub:
         path = path.removeprefix(BASE)
         if (method, path) == ("GET", ""):
             return {"default_branch": "main"}
+        if (method, path) == ("GET", "/issues"):
+            return [item for item in self.items.values() if item["state"] == "open"]
         if (method, path) == ("POST", "/issues"):
-            self.items[3] = {**self.items[1], "number": 3, "labels": [{"name": name} for name in body["labels"]]}
+            self.items[3] = {**self.items[1], "number": 3, "labels": [{"name": name} for name in body.get("labels", [])]}
             return self.items[3]
         if (method, path) == ("GET", "/pulls"):
             return [self.pull()] if 2 in self.items and self.items[2]["state"] == "open" else []
@@ -71,6 +73,10 @@ class FakeGitHub:
         if match := re.fullmatch(r"/issues/(\d+)/labels", path):
             self.items[int(match[1])]["labels"] = [{"name": name} for name in body["labels"]]
             return None
+        if method == "DELETE" and (match := re.fullmatch(r"/issues/(\d+)/labels/status%3Aready", path)):
+            item = self.items[int(match[1])]
+            item["labels"] = [label for label in item["labels"] if label["name"] != "status:ready"]
+            return item["labels"]
         if match := re.fullmatch(r"/issues/(\d+)/comments", path):
             comments = self.comments[int(match[1])]
             if method == "GET":
@@ -384,6 +390,36 @@ class GitHubActionTest(unittest.TestCase):
         with patch.dict(self.checkout, {"branch": ""}):
             self.act(*opening, refused="HEAD is detached")
 
+    def test_lead_queues_issues_opens_only_one_and_takes_back_ready_work(self):
+        self.hub.items[1]["labels"] = [{"name": "bug"}]
+        created = self.act("lead", "create", "--title", "Later")
+        second = created["number"]
+        self.assertIsNone(created["status"])
+        self.assertEqual(self.hub.status(second), [])
+        queue = self.act("lead", "queue", body=False)
+        self.assertEqual([row["number"] for row in queue["queued"]], [1, second])
+        self.act("lead", "ready", second, body=False)
+        self.act("lead", "ready", 1, body=False, refused=f"#{second}")
+        self.act("lead", "take-back", second, body=False)
+        self.assertEqual(self.hub.items[second]["state"], "open")
+        self.assertFalse(any(label.startswith("status:") for label in self.hub.status(second)))
+        self.act("lead", "ready", 1, body=False)
+        self.act("implementer", "claim", 1, body=False)
+        self.act("lead", "take-back", 1, body=False, refused="status:ready")
+        self.act("lead", "ready", second, body=False, refused="#1")
+
+    def test_take_back_only_deletes_ready_label(self):
+        api = self.hub.api
+
+        def concurrent_label(role, method, path, body=None):
+            if method == "DELETE" and path == f"{BASE}/issues/1/labels/status%3Aready":
+                self.hub.items[1]["labels"].append({"name": "documentation"})
+            return api(role, method, path, body)
+
+        with patch.object(self.module, "api", side_effect=concurrent_label):
+            self.act("lead", "take-back", 1, body=False)
+        self.assertEqual([label["name"] for label in self.hub.items[1]["labels"]], ["bug", "documentation"])
+
     def test_items_in_an_unexpected_state_are_refused(self):
         self.act("lead", "ready", 1, body=False, refused="already has status:ready")
         self.act("lead", "release", 1, body=False, refused="#1 is not a pull request")
@@ -447,7 +483,7 @@ class GitHubActionTest(unittest.TestCase):
         self.act("lead", "cancel", 1)
 
         self.assertEqual(self.hub.status(1), ["status:in-progress"])
-        self.assertEqual(self.hub.comments[1][-1], {"user": {"login": bot("lead")}, "body": "撤回原因\n\n说明"})
+        self.assertEqual(self.hub.comments[1][-1], {"user": {"login": bot("lead")}, "body": self.module.handoff_text("撤回原因\n\n说明")})
         self.assertEqual(len(self.hub.comments[1]), 2)
 
     def test_cancel_returned_pull_closes_it_and_keeps_label_until_stop(self):
