@@ -12,7 +12,7 @@ agent-control apps run github test
 
 ## 安装后的版本管理
 
-提交 `.agent-control/github/` 内的角色流程、Skill、离线用例、标签、事件表、`apps.json` 和 `.installed.json`。安装记录用于合并模板更新，`apps.json` 只保存 App 的 slug 和 Client ID。
+提交 `.agent-control/github/` 内的角色流程、Skill、离线用例、标签、事件表、`stalls.json`、`apps.json` 和 `.installed.json`。安装记录用于合并模板更新，`apps.json` 只保存 App 的 slug 和 Client ID。
 
 分支检出、状态库和会话本地规则留在本机。可把下面的条目加到项目的 `.gitignore`。
 

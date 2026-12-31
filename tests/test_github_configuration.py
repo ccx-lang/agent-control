@@ -206,6 +206,11 @@ class GitHubConfigurationTest(unittest.TestCase):
                     if event == "item.withdrawn":
                         data.update(status="status:in-progress", withdrawn=True)
                     snapshot[key] = collect.__globals__["observation"](data)
+                if role == "lead":
+                    snapshot["42"] = {"data": {
+                        "repo": DEFAULT_REPO, "kind": "issue", "number": 42, "title": OUTSIDE_TITLE,
+                        "status": "status:ready", "stall_clock": {"key": "stalled", "since": -600, "limit_seconds": 600},
+                    }}
                 store.collect("github", SourceResult(snapshot=snapshot), 0)
                 comment = {
                     "id": 7, "kind": "discussion", "author": "visitor", "authority": "external",
@@ -233,6 +238,10 @@ class GitHubConfigurationTest(unittest.TestCase):
                             self.assertLessEqual(len(line), 350)
                             self.assertEqual(set(notice), {"task", "message", "step"})
                             message["comment"] = comment
+                        elif task["step"] == "work-stalled":
+                            self.assertLessEqual(len(line), 240)
+                            self.assertEqual(set(notice), {"task", "message", "step"})
+                            message["stall"] = {"status": "status:ready", "since": -600, "limit_seconds": 600}
                         else:
                             self.assertLessEqual(len(line), 200)
                             self.assertEqual(set(notice), {"event", "task", "message", "step"})
@@ -372,6 +381,102 @@ class GitHubConfigurationTest(unittest.TestCase):
         notice = json.loads(output.getvalue())
         self.assertEqual((notice["kind"], notice["origin"], notice["task"], notice["message"]),
                          ("escalation", "implementer", task["id"], {"repo": DEFAULT_REPO, "issue": "#1"}))
+
+    def test_lead_gets_one_stall_notice_per_phase_after_upgrade_and_restart(self):
+        app, collect = self.load()
+        statuses = {1: "ready", 2: "in-progress", 3: "review", 4: "changes", 5: "approved"}
+        histories = {number: [label_event(number, f"status:{phase}")]
+                     for number, phase in statuses.items()}
+        github = GitHubFixture(issues=[issue(1, "status:ready"), issue(2, "status:in-progress")],
+                               pulls=[pull(number, f"status:{statuses[number]}") for number in (3, 4, 5)],
+                               histories=histories)
+
+        def stalled(decision):
+            return {task["data"]["number"]: task["message"]["stall"]["status"]
+                    for notice in decision.notices
+                    if (task := decision.tasks[notice["task"]])["step"] == "work-stalled"}
+
+        self.assertEqual(stalled(self.check(app, collect, github, now=10000)), {})
+        self.assertEqual(stalled(self.check(app, collect, github, now=10599)), {})
+        self.assertEqual(stalled(decide(app, self.store.batch(app.controller, 10600))), {})
+        self.assertEqual(stalled(self.check(app, collect, github, now=10600)),
+                         {1: "status:ready", 5: "status:approved"})
+        self.assertEqual(stalled(self.check(app, collect, github, now=11800)),
+                         {2: "status:in-progress", 3: "status:review", 4: "status:changes"})
+
+        self.store = Store(self.store.path)
+        app, collect = self.load()
+        self.assertEqual(stalled(self.check(app, collect, github, now=13000)), {})
+
+    def test_observed_owner_progress_postpones_the_in_progress_stall(self):
+        app, collect = self.load()
+        row = issue(1, "status:in-progress")
+        history = [label_event(1, "status:in-progress")]
+        github = GitHubFixture(issues=[row], histories={1: history})
+
+        def notices(now):
+            decision = self.check(app, collect, github, now=now)
+            return [decision.tasks[notice["task"]]["step"] for notice in decision.notices]
+
+        self.assertEqual(notices(0), [])
+        history.append({"event": "commented", "id": 7, "user": {"login": bot("implementer")},
+                        "created_at": "2026-12-29T18:00:02Z", "body": "Local verification started."})
+        self.assertEqual(notices(800), [])
+        self.assertEqual(notices(900), [])
+        self.assertEqual(notices(1700), ["work-stalled"])
+        history.append({"event": "commented", "id": 8, "user": {"login": bot("implementer")},
+                        "created_at": "2026-12-29T18:00:03Z", "body": "Fix verified."})
+        self.assertEqual(notices(1750), [])
+        self.assertEqual(notices(2650), ["work-stalled"])
+
+    def test_linked_pull_owns_its_stall_and_a_new_head_resets_the_clock(self):
+        app, collect = self.load()
+        pull_row = pull(2, "status:changes", sha="old")
+        pull_row["body"] = "Closes #1"
+        github = GitHubFixture(
+            issues=[issue(1, "status:in-progress")], pulls=[pull_row],
+            histories={1: [label_event(1, "status:in-progress")], 2: [label_event(2, "status:changes")]},
+        )
+
+        def stalled(now):
+            decision = self.check(app, collect, github, now=now)
+            return [task["data"]["number"] for notice in decision.notices
+                    if (task := decision.tasks[notice["task"]])["step"] == "work-stalled"]
+
+        self.assertEqual(stalled(0), [])
+        self.assertEqual(stalled(900), [])
+        pull_row["head"]["sha"] = "revision"
+        self.assertEqual(stalled(1700), [])
+        self.assertEqual(stalled(1800), [])
+        self.assertEqual(stalled(3500), [2])
+        github.pulls = []
+        self.assertEqual(stalled(3700), [])
+        self.assertEqual(stalled(4600), [1])
+
+    def test_stall_clock_survives_an_inconclusive_timeline(self):
+        app, collect = self.load()
+        github = GitHubFixture(issues=[issue(1, "status:ready")], histories={1: [label_event(1, "status:ready")]})
+        self.assertEqual(self.check(app, collect, github, now=0).notices, [])
+        self.assertEqual(len(self.check(app, collect, github, now=600).notices), 1)
+        github.histories[1] = []
+        self.assertEqual(self.check(app, collect, github, now=610).notices, [])
+        github.histories[1] = [label_event(1, "status:ready")]
+        self.assertEqual(self.check(app, collect, github, now=620).notices, [])
+        self.assertEqual(self.check(app, collect, github, now=1220).notices, [])
+
+    def test_github_stall_timeout_can_be_changed_by_the_project(self):
+        app, collect = self.load()
+        limits_file = self.store.path.with_name("stalls.json")
+        values = {"ready": 5, "in-progress": 900, "review": 1800, "changes": 1800, "approved": 600}
+        limits_file.write_text(json.dumps(values), encoding="utf-8")
+        limits = collect.__globals__["stall_limits"](limits_file)
+        github = GitHubFixture(issues=[issue(1, "status:ready")], histories={1: [label_event(1, "status:ready")]})
+        with patch.dict(collect.__globals__, {"STALL_LIMITS": limits}):
+            self.assertEqual(self.check(app, collect, github, now=0).notices, [])
+            self.assertEqual(self.check(app, collect, github, now=4).notices, [])
+            decision = self.check(app, collect, github, now=5)
+        notice, = decision.notices
+        self.assertEqual(decision.tasks[notice["task"]]["message"]["stall"]["limit_seconds"], 5)
 
     def test_lead_gets_approvals_and_blockers_without_dispatching_mislabeled_items(self):
         app, collect = self.load()

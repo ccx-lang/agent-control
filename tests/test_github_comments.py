@@ -81,6 +81,20 @@ class CommentSourceTest(unittest.TestCase):
             raise AssertionError(path)
         return read
 
+    def test_implementer_can_ask_for_an_answer_before_claiming_an_issue(self):
+        request = comment(91, 10, login("implementer"))
+        request["body"] = "Waiting for the lead to confirm the acceptance criteria."
+        timeline = [status(6, "ready")]
+        for role, expected in (("lead", ["discussion:91"]), ("implementer", []), ("reviewer", [])):
+            with self.subTest(role=role):
+                read = self.query([request], timeline, [])
+                baseline = observe_comments(read, REPO, role, login, None, moment(5)).cursor
+                result = observe_comments(read, REPO, role, login, baseline, moment(20))
+                self.assertEqual([event.id for event in result.events], expected)
+                for event in result.events:
+                    self.assertEqual(event.data["comment"]["authority"], "implementer")
+                    self.assertNotIn(request["body"], str(event.data))
+
     def test_unlabeled_issues_route_to_lead_before_dispatch(self):
         entries = [comment(1, 9, "maintainer", association="OWNER")]
         for role, expected in (("lead", [1]), ("implementer", []), ("reviewer", [])):
