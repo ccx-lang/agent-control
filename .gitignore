@@ -10,3 +10,5 @@ build/
 dist/
 .openidea/
 .agent-control-worktrees/
+/.claude/settings.local.json
+/.codex/rules/agent-control.local.rules

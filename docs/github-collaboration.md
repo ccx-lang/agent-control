@@ -89,7 +89,7 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
    git -C "$framework_checkout" archive HEAD .github/labels.json .github/agent-control | tar -xf -
    ```
 
-   Claude Code 用户可按[会话权限](agent-session-permissions.md#复用到自己的项目)复制或合并 Bash 放行清单。
+   协作目录也包含可选的客户端放行示例。使用者按[会话权限](agent-session-permissions.md)决定是否启用。
 
 2. 将三个 App 安装到目标仓库，换用其他 App 时修改 `apps.json` 的角色项。配置复制完成后，才能在目标检出用[检查配置](github-app-setup.md#检查配置)确认安装和私钥有效。用[角色离线测试](application-testing.md#跑通起始项目)核对每个角色的用例。
 3. 用主管 App 创建标签。以下命令从当前检出的 `origin` 读取并显示目标，使用主管 App 的安装令牌创建标签。该 App 需要 Issues 写权限。

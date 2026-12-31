@@ -7,11 +7,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ("lead", "implementer", "reviewer")
 ACT = "python3 .github/agent-control/act.py"
+CLAUDE_EXAMPLE = ROOT / ".github/agent-control/claude-settings.example.json"
 
 
 class SessionPermissionsTest(unittest.TestCase):
     def setUp(self):
-        settings = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+        settings = json.loads(CLAUDE_EXAMPLE.read_text(encoding="utf-8"))
         self.settings = settings
         self.commands = [
             rule[len("Bash("):-1] for rule in settings["permissions"]["allow"] if rule.startswith("Bash(")
@@ -73,6 +74,8 @@ class SessionPermissionsTest(unittest.TestCase):
         self.assertIs(sandbox["allowUnsandboxedCommands"], False)
         self.assertFalse(sandbox.get("excludedCommands"))
         self.assertFalse(sandbox.get("network", {}).get("allowedDomains"))
+        for role in ROLES:
+            self.assertFalse(self.is_allowed(f"agent-control .github/agent-control/{role}.py cancel TASK --reason REASON"))
         for command in (
             f"{ACT} reviewer merge 1",
             f"{ACT} implementer approve 1",
