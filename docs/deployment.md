@@ -52,7 +52,11 @@ codex-monitor --help
 codex-monitor --watch --name '项目待办' -- agent-control control.py --state ./review.sqlite3
 ```
 
-从另一个终端启动监控时，用 `--thread` 指定目标 Codex 会话。会话忙时，消息排队等当前回合结束。收到通知后，按 `step` 读取流程步骤和 Skill，再用 `task` 字段核对任务。用启动时打印的 `kill -TERM PID` 停止监控。工具在系统临时目录建独立的 `codex-monitor-*` 目录，启动时打印命令日志和转送日志路径。安装、转送及后台会话设置见 [codex-monitor 使用说明](https://github.com/ccx-lang/codex-monitor/blob/main/README.zh-CN.md)及 [Codex CLI 命令参考](https://learn.chatgpt.com/docs/cli/reference#codex-queue)。
+从另一个终端启动监控时，用 `--thread` 指定目标 Codex 会话。会话连接到显式指定的 App Server 时，把同一个地址传给 `codex-monitor --remote`，放在启动控制器命令的 `--` 之前。会话忙时，消息排队等当前回合结束。
+
+处理监控工具的 `stdout` 通知时，从其中的 JSON 行取出 `step` 和 `task`。先读取对应的流程步骤和 Skill，再核对该任务。监控工具的 `exit` 和 `stopped` 消息用于排查进程状态。
+
+用启动时打印的 `kill -TERM PID` 停止监控。工具在系统临时目录建独立的 `codex-monitor-*` 目录，启动时打印命令日志和转送日志路径。安装、转送及后台会话设置见 [codex-monitor 使用说明](https://github.com/ccx-lang/codex-monitor/blob/main/README.zh-CN.md)及 [Codex CLI 命令参考](https://learn.chatgpt.com/docs/cli/reference#codex-queue)。
 
 Claude Code 可让 Monitor 直接运行 `agent-control control.py --state ./review.sqlite3`。没有监控工具时，可由会话直接运行一次 `agent-control control.py wait --timeout 30 --state ./review.sqlite3`。它会等下一条通知或超时返回 3。
 
@@ -86,7 +90,9 @@ agent-control control.py status --state ./review.sqlite3
 
 输出包含状态库的绝对路径 `state`、布尔值 `running` 和持锁进程的 `pid`，未知 PID 显示为 `null`。命令只读已有锁。即使锁文件仍然存在，只要锁已释放，`running` 就是 `false`。启动时遇到 `controller is already running`，沿用现有监听。
 
-核对交接时先用 `pending` 读取原待办。计划重启可给 `watch` 加 `--no-recovery`，避免补发已知活动任务的恢复提示。未交付的通知仍会发送。默认重启则会生成 `recovery`，对应的 `task` ID 与原待办相同。
+核对交接时先用 `pending` 读取原待办。需要会话接到恢复提示时，用原状态文件启动 `watch`。它向会话发送 `kind: recovery`，沿用原待办的 `task` ID。单次 `wait` 等待新通知，查找已经交付的待办用 `pending` 或 `task ID`。
+
+会话已经知道哪些工作还在进行时，可以给 `watch` 加 `--no-recovery`。未交付的通知仍会发送。
 
 | 看到的情况 | 检查命令或位置 |
 | --- | --- |
@@ -97,7 +103,7 @@ agent-control control.py status --state ./review.sqlite3
 
 ## 更新与卸载
 
-更新前停止自己的监听，并记录原来的状态路径。替换工具包后，按需更新目标检出里的应用配置。用原路径重启并检查监听状态。
+更新前停止自己的监听，记录状态路径以及 `pending` 中的未完成任务。替换工具包后，按需更新目标检出里的应用配置。用原路径重启，检查监听状态和原待办。
 
 ```sh
 uv tool upgrade agent-control

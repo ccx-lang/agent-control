@@ -102,9 +102,12 @@ From this project directory, run `agent-control control.py status --state ./revi
 - Codex: install [codex-monitor](https://github.com/ccx-lang/codex-monitor#install), then run `codex-monitor --watch --name 'Document reviews' -- agent-control control.py watch --state ./review.sqlite3`.
 - Claude Code: use Monitor to run `agent-control control.py watch --state ./review.sqlite3`.
 
-When resuming this project's work, restart with the same state path. For a planned restart, check `pending` first and add `--no-recovery` to `agent-control`.
+If Codex uses an explicit App Server address, give that address to `codex-monitor --remote` before `--`.
 
-When a JSON notification arrives, follow its `step` reference to the workflow heading.
+To resume open tasks, restart `watch` with the same state path and use the recovery notices to look up their original task IDs. If the session already knows its pending work, check `pending` and add `--no-recovery` to `watch`.
+
+When a task notification arrives, follow its `step` reference to the workflow heading.
+With `codex-monitor`, task notices are JSON lines in `stdout` messages. Use `exit` and `stopped` messages to check the monitor's status.
 Read that step's `技能` (`refs`) setting to find the Skill. Reuse the current workflow step
 and Skill if they are in context. Read either section again when it is missing or has changed.
 Use the notice's `task` value as `ID` in `agent-control control.py task ID --state ./review.sqlite3` to read the
