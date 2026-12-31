@@ -4,6 +4,7 @@ Each role acts through its own GitHub App. Status labels say whose turn it is, a
 App proves who opened a pull request or gave a verdict.
 """
 
+from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,24 @@ def github(path):
     if result.returncode:
         raise RuntimeError(f"GitHub GET {path}: {result.stderr.strip()[:300]}")
     return [entry for page in json.loads(result.stdout) for entry in (page if isinstance(page, list) else [page])]
+
+
+def github_time():
+    command = tool("gh") if __package__ else "gh"
+    result = subprocess.run([command, "api", "--include", "--silent", "--header", "Cache-Control: no-cache",
+                             "rate_limit"], capture_output=True, text=True, timeout=30, env=environment(ROLE))
+    if result.returncode:
+        raise RuntimeError(f"GitHub GET rate_limit: {result.stderr.strip()[:300]}")
+    for line in result.stdout.splitlines():
+        header, _, value = line.partition(":")
+        if header.casefold() == "date":
+            try:
+                date = parsedate_to_datetime(value.strip())
+                if date.tzinfo is not None:
+                    return date.timestamp()
+            except (TypeError, ValueError):
+                break
+    raise RuntimeError("GitHub GET rate_limit: no valid Date header; check the GitHub API connection")
 
 
 def author(entry):
@@ -231,7 +250,7 @@ def collect(cursor, now):
 def collect_comments(cursor, now):
     global last_comment_query_started, last_comment_signal
     last_comment_query_started, last_comment_signal = wait_for_poll(last_comment_query_started, last_comment_signal)
-    return observe_comments(query_for_repository, REPO, ROLE, login, cursor, now)
+    return observe_comments(query_for_repository, REPO, ROLE, login, cursor, github_time())
 
 
 def fixture_comments(responses, cursor, now):

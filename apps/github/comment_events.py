@@ -17,6 +17,7 @@ COMMENT_SOURCE = "github-comments"
 COMMENT_EVENT = "github.comment"
 OVERLAP_SECONDS = 180
 MAX_RECENT = 4096
+COMMENT_ANCHOR = {"discussion": "issuecomment-", "inline": "discussion_r", "review": "pullrequestreview-"}
 LOGIN = re.compile(r"[A-Za-z0-9-]{1,100}(?:\[bot\])?")
 OWNER = {"status:ready": "implementer", "status:in-progress": "implementer",
          "status:changes": "implementer", "status:review": "reviewer",
@@ -64,7 +65,7 @@ def comment_position(item, timeline, inline):
     return moment, None
 
 
-def recipients(timeline, moment, position):
+def recipients(timeline, moment, position, kind):
     statuses = set()
     previous = None
     managed, opened = False, True
@@ -88,7 +89,7 @@ def recipients(timeline, moment, position):
                 previous = OWNER[label]
         elif action == "unlabeled":
             statuses.discard(label)
-    if not managed or not opened:
+    if not opened or (kind == "pull" and not managed):
         return set()
     owners = {OWNER[label] for label in statuses}
     if "status:blocked" in statuses and previous:
@@ -117,17 +118,15 @@ def author_for(item, roles, permissions, query):
     return login, "external"
 
 
-def event_for(item, number, kind, inline, role, repository, timeline, floor, identify):
-    moment, position = comment_position(item, timeline, inline)
-    if moment is None or moment < floor or role not in recipients(timeline, moment, position):
+def event_for(item, number, kind, form, role, repository, timeline, floor, identify, *, publication=None):
+    moment, position = publication or comment_position(item, timeline, form == "inline")
+    if moment is None or moment < floor or role not in recipients(timeline, moment, position, kind):
         return None
     author, authority = identify(item)
     path = "pull" if kind == "pull" else "issues"
-    anchor = "discussion_r" if inline else "issuecomment-"
-    comment = {"id": item["id"], "kind": "inline" if inline else "discussion", "author": author,
-               "authority": authority, "url": f"https://github.com/{repository}/{path}/{number}#{anchor}{item['id']}"}
-    ident = f"{comment['kind']}:{item['id']}"
-    return Event(COMMENT_SOURCE, ident, COMMENT_EVENT,
+    comment = {"id": item["id"], "kind": form, "author": author, "authority": authority,
+               "url": f"https://github.com/{repository}/{path}/{number}#{COMMENT_ANCHOR[form]}{item['id']}"}
+    return Event(COMMENT_SOURCE, f"{form}:{item['id']}", COMMENT_EVENT,
                  {"repo": repository, "kind": kind, "number": number, "comment": comment}, iso(moment))
 
 
@@ -146,12 +145,31 @@ def observe_comments(query, repository, role, account, cursor, now):
     def identify(item):
         return author_for(item, roles, permissions, query)
 
+    def timeline_for(number):
+        if number not in timelines:
+            timelines[number] = query(f"issues/{number}/timeline?per_page=100")
+        return timelines[number]
+
+    def deliver(item, number, kind, form, *, publication=None):
+        login = (item.get("user") or {}).get("login")
+        author_role = roles.get(login.casefold()) if isinstance(login, str) else None
+        if author_role == role or (author_role and HANDOFF_MARKER in (item.get("body") or "")):
+            return
+        if form == "review" and author_role == "reviewer" and (item.get("state") or "").casefold() in {
+                "approved", "changes_requested"}:
+            return  # Older act versions reported these verdicts through the existing workflow.
+        event = event_for(item, number, kind, form, role, repository, timeline_for(number), floor, identify,
+                          publication=publication)
+        if event is not None:
+            events.append(event)
+
     for inline, endpoint in ((False, "issues/comments"), (True, "pulls/comments")):
+        form = "inline" if inline else "discussion"
         for item in query(f"{endpoint}?{options}"):
             identifier = item.get("id")
             if type(identifier) is not int or identifier <= 0:
                 continue
-            key = f"{'inline' if inline else 'discussion'}:{identifier}"
+            key = f"{form}:{identifier}"
             if key in seen:
                 continue
             created = timestamp(item.get("created_at"))
@@ -159,18 +177,34 @@ def observe_comments(query, repository, role, account, cursor, now):
             if updated is None or (not inline and (created is None or created < floor)):
                 continue
             seen[key] = updated
-            if (location := comment_location(item, repository, inline)) is None:
+            if (location := comment_location(item, repository, inline)) is not None:
+                deliver(item, *location, form)
+
+    for item in query(f"issues?state=all&{options}"):
+        number = item.get("number")
+        if "pull_request" not in item or type(number) is not int or number <= 0:
+            continue
+        for position, review in enumerate(timeline_for(number)):
+            if review.get("event") != "reviewed":
                 continue
-            number, kind = location
-            login = (item.get("user") or {}).get("login")
-            author_role = roles.get(login.casefold()) if isinstance(login, str) else None
-            if author_role == role or (author_role and HANDOFF_MARKER in (item.get("body") or "")):
+            identifier, submitted = review.get("id"), timestamp(review.get("submitted_at"))
+            if type(identifier) is not int or identifier <= 0 or submitted is None or submitted <= since:
                 continue
-            if number not in timelines:
-                timelines[number] = query(f"issues/{number}/timeline?per_page=100")
-            event = event_for(item, number, kind, inline, role, repository, timelines[number], floor, identify)
-            if event is not None:
-                events.append(event)
+            key = f"review:{identifier}"
+            if key in seen:
+                continue
+            seen[key] = submitted
+            publication = submitted, position
+            body = review.get("body")
+            if isinstance(body, str) and body.strip():
+                deliver(review, number, "pull", "review", publication=publication)
+            # A draft can become visible without its original updated_at advancing.
+            for comment in query(f"pulls/{number}/reviews/{identifier}/comments?per_page=100"):
+                comment_id = comment.get("id")
+                if type(comment_id) is int and comment_id > 0 and f"inline:{comment_id}" not in seen:
+                    seen[f"inline:{comment_id}"] = submitted
+                    deliver(comment, number, "pull", "inline", publication=publication)
+
     latest = sorted(seen, key=seen.get)[-MAX_RECENT:]
     return SourceResult(events=tuple(events),
                         cursor={"floor": floor, "checked": checked, "seen": {key: seen[key] for key in latest}})

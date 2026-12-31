@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from email.utils import formatdate
 from io import StringIO
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ from threading import Event as StopEvent
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs
 
 from agent_control import Controller, SourceResult
 from agent_control.receiver import receive
@@ -14,9 +16,11 @@ from agent_control.runner import run
 from agent_control.store import Store
 from agent_control.workflow import Application, parse_workflow
 
+from agent_control._apps.github import github_app
 from agent_control._apps.github.comment_events import (
     COMMENT_SOURCE,
     HANDOFF_MARKER,
+    iso,
     observe_comments,
     comment_candidates,
 )
@@ -56,17 +60,153 @@ def comment(identifier, seconds, author, *, inline=False, association="NONE", ma
 
 
 class CommentSourceTest(unittest.TestCase):
-    def query(self, entries, timeline, calls):
+    def query(self, entries, timeline, calls, *, updated_pulls=(), review_comments=None):
         def read(path):
             calls.append(path)
-            if path.startswith("issues/comments?"):
-                return [entry for entry in entries if "issue_url" in entry]
-            if path.startswith("pulls/comments?"):
-                return [entry for entry in entries if "pull_request_url" in entry]
+            endpoint, _, options = path.partition("?")
+            if endpoint in ("issues/comments", "pulls/comments", "issues"):
+                since = parse_qs(options)["since"][0]
+                if endpoint == "issues":
+                    return [entry for entry in updated_pulls if entry["updated_at"] > since]
+                field = "issue_url" if endpoint == "issues/comments" else "pull_request_url"
+                return [entry for entry in entries if field in entry and entry["updated_at"] > since]
+            if endpoint.startswith("pulls/1/reviews/") and endpoint.endswith("/comments"):
+                return (review_comments or {}).get(int(endpoint.split("/")[3]), [])
             if path == "issues/1/timeline?per_page=100":
                 return timeline
             raise AssertionError(path)
         return read
+
+    def test_unlabeled_issues_route_to_lead_before_dispatch(self):
+        entries = [comment(1, 9, "maintainer", association="OWNER")]
+        for role, expected in (("lead", [1]), ("implementer", []), ("reviewer", [])):
+            with self.subTest(role=role):
+                read = self.query(entries, [], [])
+                cursor = observe_comments(read, REPO, role, login, None, moment(5)).cursor
+                events = observe_comments(read, REPO, role, login, cursor, moment(12)).events
+                self.assertEqual([event.data["comment"]["id"] for event in events], expected)
+
+    def test_since_uses_committed_restart_position_and_overlaps(self):
+        calls = []
+        timeline = [status(6, "ready")]
+        read = self.query([comment(1, 14, "maintainer", association="OWNER")], timeline, calls)
+        with TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "role.sqlite3")
+            store.initialize()
+            baseline = observe_comments(read, REPO, "implementer", login, None, moment(5))
+            store.collect(COMMENT_SOURCE, baseline, moment(5))
+            old = observe_comments(read, REPO, "implementer", login, store.cursor(COMMENT_SOURCE), moment(14))
+            store.collect(COMMENT_SOURCE, old, moment(14))
+            self.assertIn("since=2026-01-01T12%3A00%3A04Z", calls[0])
+            calls.clear()
+
+            # An API response delayed past the last check is still inside its overlap.
+            delayed = comment(2, 15, "maintainer", association="OWNER")
+            delayed["updated_at"] = iso(moment(14) + 200)
+            before = Store(store.path)
+            cursor = before.cursor(COMMENT_SOURCE)
+            future = cursor["checked"] + 220
+            before.collect(COMMENT_SOURCE, SourceResult(cursor={**cursor, "checked": future}), future)
+            read = self.query([delayed], timeline, calls)
+            outcome = observe_comments(read, REPO, "implementer", login,
+                                       Store(store.path).cursor(COMMENT_SOURCE), future + 600)
+            params = parse_qs(calls[0].partition("?")[2])
+            self.assertEqual(params["since"], [iso(future - 180)])
+            self.assertEqual([event.id for event in outcome.events], ["discussion:2"])
+
+    def test_draft_inline_comment_follows_submission_owner(self):
+        draft = comment(3, 8, "visitor", inline=True)
+        draft["pull_request_review_id"] = 42
+        timeline = [status(6, "changes"), status(14, "changes", "unlabeled"), status(14, "review"),
+                    {"event": "reviewed", "id": 42, "submitted_at": at(18)}]
+        for role, expected in (("lead", [3]), ("implementer", []), ("reviewer", [3])):
+            with self.subTest(role=role):
+                read = self.query([draft], timeline, [])
+                cursor = observe_comments(read, REPO, role, login, None, moment(5)).cursor
+                events = observe_comments(read, REPO, role, login, cursor, moment(20)).events
+                self.assertEqual([event.data["comment"]["id"] for event in events], expected)
+                self.assertTrue(all(event.occurred_at == at(18) for event in events))
+
+    def test_prebaseline_draft_is_read_when_its_review_is_submitted(self):
+        draft = comment(3, 3, "visitor", inline=True)
+        draft["pull_request_review_id"] = 42
+        timeline = [status(2, "changes"), status(14, "changes", "unlabeled"), status(14, "review"),
+                    {"event": "reviewed", "id": 42, "submitted_at": at(18), "state": "commented", "body": ""}]
+        calls = []
+        review_comments = "pulls/1/reviews/42/comments?per_page=100"
+        read = self.query([draft], timeline, calls, review_comments={42: [draft]},
+                          updated_pulls=[{"number": 1, "pull_request": {}, "updated_at": at(18)}])
+        baseline = observe_comments(read, REPO, "reviewer", login, None, moment(5)).cursor
+        outcome = observe_comments(read, REPO, "reviewer", login, baseline, moment(20))
+        self.assertEqual([(event.id, event.occurred_at) for event in outcome.events], [("inline:3", at(18))])
+        self.assertFalse(observe_comments(read, REPO, "reviewer", login, outcome.cursor, moment(25)).events)
+        self.assertEqual(calls.count(review_comments), 1)
+
+    def test_same_second_uses_timeline_order_and_blocked_keeps_previous_owner(self):
+        entries = [comment(4, 9, "maintainer"), comment(5, 14, "maintainer"), comment(6, 23, "maintainer")]
+        timeline = [
+            status(6, "in-progress"), {"event": "commented", "id": 4, "created_at": at(9)},
+            status(9, "in-progress", "unlabeled"), status(9, "review"),
+            status(12, "review", "unlabeled"), status(12, "blocked"),
+            {"event": "commented", "id": 5, "created_at": at(14)},
+            {"event": "closed", "created_at": at(20)},
+            {"event": "commented", "id": 6, "created_at": at(23)},
+            {"event": "reopened", "created_at": at(23)},
+        ]
+        entries.append(comment(7, 24, "maintainer"))
+        for role, expected in (("implementer", [4]), ("reviewer", [5, 7]), ("lead", [4, 5, 7])):
+            with self.subTest(role=role):
+                read = self.query(entries, timeline, [])
+                cursor = observe_comments(read, REPO, role, login, None, moment(5)).cursor
+                events = observe_comments(read, REPO, role, login, cursor, moment(28)).events
+                self.assertEqual([event.data["comment"]["id"] for event in events], expected)
+
+    def test_review_summary_without_inline_comments_notifies_current_owner_and_lead(self):
+        reviews = [
+            {"event": "reviewed", "id": 41, "submitted_at": at(10), "state": "commented",
+             "body": "A maintainer's review summary", "user": {"login": "maintainer"}, "author_association": "OWNER"},
+            {"event": "reviewed", "id": 42, "submitted_at": at(11), "state": "commented",
+             "body": "   ", "user": {"login": "maintainer"}, "author_association": "OWNER"},
+            {"event": "reviewed", "id": 43, "submitted_at": at(12), "state": "approved",
+             "body": HANDOFF_MARKER, "user": {"login": login("reviewer")}},
+        ]
+        for role, expected in (("lead", ["review:41"]), ("implementer", []), ("reviewer", ["review:41"])):
+            with self.subTest(role=role):
+                calls = []
+                read = self.query([], [status(6, "review"), *reviews], calls,
+                                  updated_pulls=[{"number": 1, "pull_request": {}, "updated_at": at(12)}])
+                cursor = observe_comments(read, REPO, role, login, None, moment(5)).cursor
+                outcome = observe_comments(read, REPO, role, login, cursor, moment(20))
+                self.assertEqual([event.id for event in outcome.events], expected)
+                for event in outcome.events:
+                    metadata = event.data["comment"]
+                    self.assertEqual((metadata["kind"], metadata["authority"]), ("review", "maintainer"))
+                    self.assertTrue(metadata["url"].endswith("/pull/1#pullrequestreview-41"))
+                    self.assertNotIn("review summary", str(event.data))
+                repeat = observe_comments(read, REPO, role, login, outcome.cursor, moment(25))
+                self.assertFalse(repeat.events)
+
+    def test_live_collector_sets_since_from_github_even_if_local_clock_is_fast(self):
+        with patch.multiple(github_app, APPS={}, REPO=REPO, create=True):
+            from agent_control._apps.github import control
+
+        read = self.query([comment(2, 11, "visitor")], [status(6, "ready")], [])
+        replies = [SimpleNamespace(returncode=0, stdout=f"HTTP/2.0 200 OK\nDate: {formatdate(now, usegmt=True)}")
+                   for now in (moment(5), moment(20))]
+        replies.append(SimpleNamespace(returncode=0, stdout="HTTP/2.0 200 OK\nDate: invalid"))
+        with patch.object(control, "ROLE", "implementer"), patch.object(control, "login", login), \
+                patch.object(control, "query_for_repository", read), patch.object(control, "REPO", REPO), \
+                patch.object(control, "wait_for_poll", return_value=(0, None)), \
+                patch.object(control, "environment", return_value={}), \
+                patch.object(control, "tool", return_value="gh"), \
+                patch.object(control.subprocess, "run", side_effect=replies) as run_command:
+            baseline = control.collect_comments(None, moment(5) + 600)
+            outcome = control.collect_comments(baseline.cursor, moment(20) + 600)
+            with self.assertRaisesRegex(RuntimeError, "no valid Date header"):
+                control.collect_comments(outcome.cursor, moment(25) + 600)
+        self.assertEqual([call.args[0][-1] for call in run_command.call_args_list], ["rate_limit"] * 3)
+        self.assertEqual(outcome.cursor["checked"], moment(20))
+        self.assertEqual([event.id for event in outcome.events], ["discussion:2"])
 
     def test_poll_uses_saved_baseline_and_routes_each_comment_to_its_owner_and_lead(self):
         entries = [comment(1, 4, "old-contributor"), comment(2, 11, login("lead")),

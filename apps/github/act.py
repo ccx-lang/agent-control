@@ -130,7 +130,7 @@ def inspect(args):
         summary["head"] = detail["head"]["sha"]
         reviews = api(args.role, "GET", f"{path}/reviews?per_page=100")
         inline_comments = api(args.role, "GET", f"{path}/comments?per_page=100")
-        result["reviews"] = [discussion_fields(entry, "body", "state", "commit_id", "submitted_at") for entry in reviews]
+        result["reviews"] = [discussion_fields(entry, "id", "body", "state", "commit_id", "submitted_at") for entry in reviews]
         result["inline_comments"] = [discussion_fields(entry, "id", "body", "path", "line", "original_line", "created_at")
                                      for entry in inline_comments]
     return result
@@ -228,11 +228,15 @@ def issue_queue(args):
 def ready(args):
     raw = item(args, "issue")
     require(raw["status"] is None, f"#{args.number} already has {raw['status']}")
-    active = issue_queue(args)["active"]
-    require(not active, "finish or take back the open Issue(s) first: " +
-            ", ".join(f"#{row['number']}" for row in active))
+    require_issue_slot(args)
     set_status(args, raw, "status:ready")
     return args.number, "status:ready"
+
+
+def require_issue_slot(args):
+    active = [row for row in issue_queue(args)["active"] if row["statuses"] != ["status:blocked"]]
+    require(not active, "finish or take back the open Issue(s) first: " +
+            ", ".join(f"#{row['number']}" for row in active))
 
 
 def take_back(args):
@@ -292,7 +296,7 @@ def review(args):
     require(raw["user"]["login"] != login(args.role), "a reviewer cannot review its own pull request")
     require(raw["head"] == args.head, f"the head is now {raw['head']}; review that commit")
     event = "APPROVE" if args.action == "approve" else "REQUEST_CHANGES"
-    body = {"event": event, "commit_id": args.head, "body": read_text(args.body_file)}
+    body = {"event": event, "commit_id": args.head, "body": handoff_text(read_text(args.body_file))}
     if args.action == "request-changes" and args.comments:
         comments = json.loads(input_file(args.comments).read_text(encoding="utf-8"))
         require(isinstance(comments, list) and all(isinstance(row, dict) and isinstance(row.get("body"), str)
@@ -383,6 +387,8 @@ def unblock(args):
     raw = item(args, None, "status:blocked")
     allowed = {"issue": {"ready", "in-progress"}, "pull": {"review", "changes"}}[raw["kind"]]
     require(args.to in allowed, f"--to must be {' or '.join(sorted(allowed))} for #{args.number}")
+    if raw["kind"] == "issue":
+        require_issue_slot(args)
     comment(args, read_text(args.body_file))
     set_status(args, raw, f"status:{args.to}")
     return args.number, f"status:{args.to}"

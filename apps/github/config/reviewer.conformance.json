@@ -237,6 +237,7 @@
             },
             "github-comments": {
               "input": {
+                "issues": [],
                 "issues/comments": [],
                 "pulls/comments": [
                   {
@@ -400,6 +401,7 @@
             },
             "github-comments": {
               "input": {
+                "issues": [],
                 "issues/comments": [],
                 "pulls/comments": [
                   {

@@ -408,6 +408,17 @@ class GitHubActionTest(unittest.TestCase):
         self.act("lead", "take-back", 1, body=False, refused="status:ready")
         self.act("lead", "ready", second, body=False, refused="#1")
 
+    def test_blocked_issue_releases_the_lane_until_it_can_resume(self):
+        self.act("implementer", "claim", 1, body=False)
+        self.act("implementer", "block", 1)
+        second = self.act("lead", "create", "--title", "Later")["number"]
+        self.act("lead", "ready", second, body=False)
+        self.assertEqual(self.hub.status(1), ["status:blocked"])
+        self.act("lead", "unblock", 1, "--to", "in-progress", refused=f"#{second}")
+        self.act("lead", "take-back", second, body=False)
+        self.act("lead", "unblock", 1, "--to", "in-progress")
+        self.assertEqual(self.hub.status(1), ["status:in-progress"])
+
     def test_take_back_only_deletes_ready_label(self):
         api = self.hub.api
 

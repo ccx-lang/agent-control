@@ -21,12 +21,20 @@ GITHUB_DATA_TEST = (
 )
 GITHUB_TEST = (GITHUB_DATA_TEST + " test_github_configuration.GitHubConfigurationTest"
                " test_github_webhook.QueryWakeupTest")
-SKIP_FILES = shutil.ignore_patterns(".git", ".venv", ".DS_Store", "__pycache__", ".pytest_cache",
+SKIP_FILES = shutil.ignore_patterns(".git", ".venv", ".agent-control-worktrees", ".DS_Store", "__pycache__", ".pytest_cache",
                                    "build", "dist", "*.egg-info", "*.sqlite3*", "*.pem", ".env")
 
 
-def ignore(directory, entries):
-    return SKIP_FILES(directory, entries) | {name for name in entries if Path(directory, name).is_symlink()}
+def ignore(directory, entries, workspace):
+    excluded = SKIP_FILES(directory, entries)
+    for name in entries:
+        path = Path(directory, name)
+        if path.is_symlink():
+            target = path.readlink()
+            normalized = Path(os.path.abspath(path.parent / target))
+            if target.is_absolute() or not normalized.is_relative_to(workspace) or not path.resolve().is_relative_to(workspace):
+                excluded.add(name)
+    return excluded
 
 
 def copy_origin(workspace, project, env):
@@ -87,7 +95,8 @@ def main(argv=None):
         with TemporaryDirectory(prefix="agent-control-mutation-") as temporary:
             directory = Path(temporary)
             project = directory / "project"
-            shutil.copytree(workspace, project, ignore=ignore)
+            shutil.copytree(workspace, project, symlinks=True,
+                            ignore=lambda path, entries: ignore(path, entries, workspace))
             env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             copy_origin(workspace, project, env)

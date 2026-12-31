@@ -12,6 +12,34 @@ from tools.mutation_check import main
 
 
 class MutationCheckTest(unittest.TestCase):
+    def test_copies_relative_project_links_but_excludes_external_links(self):
+        cwd = Path.cwd()
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary) / "checkout"
+            root.mkdir()
+            (root / "apps").mkdir()
+            (root / "apps" / "rule.py").write_text("enabled = True\n", encoding="utf-8")
+            (root / "rule.py").symlink_to("apps/rule.py")
+            (root / "package").symlink_to("apps", target_is_directory=True)
+            outside = root.parent / "external.py"
+            outside.write_text("outside = True\n", encoding="utf-8")
+            (root / "external.py").symlink_to("../external.py")
+
+            def run(command, **kwargs):
+                project = kwargs["cwd"]
+                self.assertEqual((project / "rule.py").read_text(), "enabled = True\n")
+                self.assertEqual((project / "package/rule.py").resolve(), (project / "apps/rule.py").resolve())
+                self.assertFalse((project / "external.py").is_symlink())
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            try:
+                os.chdir(root)
+                with patch("tools.mutation_check.shutil.which", return_value="uv"), \
+                        patch("tools.mutation_check.subprocess.run", side_effect=run), redirect_stdout(StringIO()):
+                    self.assertEqual(main(["--module", "rule.py"]), 0)
+            finally:
+                os.chdir(cwd)
+
     def test_reports_test_failures_and_timeouts_separately(self):
         results = [
             {"worker_outcome": "normal", "test_outcome": "killed", "output": "assertion failed"},

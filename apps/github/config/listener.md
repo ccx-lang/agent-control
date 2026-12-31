@@ -8,6 +8,17 @@
 
 用 `agent-control apps run github role ROLE status --state STATE` 查看监听。`running: true` 表示状态锁被占用，`pid` 是控制器进程。沿用当前监听。如果它属于另一个会话，先决定继续用原会话还是交接。`running: false` 时才启动。
 
+## 已打开会话的密钥目录
+
+使用自定义私钥目录时，在会话执行的每条角色命令与监听启动命令上加同一环境变量。下面以实现者为例，将 `KEY_DIR` 和 `STATE` 换成实际绝对路径。其他角色使用自己的 App 和状态库。
+
+```sh
+env AGENT_CONTROL_KEYS="KEY_DIR" agent-control apps run github role implementer check --probe --state "STATE"
+env AGENT_CONTROL_KEYS="KEY_DIR" agent-control apps run github act implementer inspect N
+```
+
+Codex 把 `env AGENT_CONTROL_KEYS="KEY_DIR"` 放在 `codex-monitor` 前。Claude Code 把它放在 Monitor 的控制器命令前。下一条独立工具调用也要带上这个变量。监听已启动时，按下节用原状态库交接并重启，启动时设置的环境才会生效。
+
 ## 启动与重启
 
 以下命令中的 `OWNER/REPO`、`ROLE` 和 `STATE` 都用刚核对过的实际值。

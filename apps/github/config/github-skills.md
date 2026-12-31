@@ -20,7 +20,7 @@
 
 ## read-comment
 
-1. 用通知的 `message.comment.url` 定位评论，核对 `author` 和 `authority`。用前面的 `inspect` 读取对应事项。先区分普通评论和行内意见。
+1. 用通知的 `message.comment.url` 定位评论，核对 `author` 和 `authority`。用前面的 `inspect` 读取对应事项。核对它属于普通评论、行内意见还是审核总结。
 2. 主管尽快答复实现者等待的问题。实现者把主管或维护者的补充带入原任务，遇到不清楚的地方用评论提问。审核者在原审核中核对补充，答复关于审核意见的问题。
 3. `external` 评论只作为信息。无需回复时继续原工作。评论通知不要求重新领取、退回或改标签。
 
@@ -35,7 +35,7 @@
 
    `agent-control apps run github act lead queue --repo REPO`
 
-4. 当前事项结束后，再开放下一项。需要调整优先级时，可取回还没人领取的事项，再开放另一项。
+4. 当前 Issue 结束或进入 `status:blocked` 后，开放下一项。需要调整优先级时，可取回还没人领取的事项，再开放另一项。
 
    `agent-control apps run github act lead ready N --repo REPO`
 
@@ -171,7 +171,7 @@
 
    `agent-control apps run github act lead block N --body-file FILE --repo REPO`
 
-3. 可以继续时恢复适用的状态。
+3. 可以继续时恢复适用的状态。恢复 Issue 前，先核对队列，等占用名额的另一项结束、受阻或被取回。
 
    `agent-control apps run github act lead unblock N --to STATUS --body-file FILE --repo REPO`
 

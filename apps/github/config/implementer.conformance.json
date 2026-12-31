@@ -384,6 +384,7 @@
             },
             "github-comments": {
               "input": {
+                "issues": [],
                 "issues/comments": [
                   {
                     "id": 101,
@@ -542,6 +543,7 @@
             },
             "github-comments": {
               "input": {
+                "issues": [],
                 "issues/comments": [
                   {
                     "id": 101,

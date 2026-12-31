@@ -77,7 +77,7 @@ class GitHubFixture:
             return self.issues
         if path == base + "pulls?state=open&per_page=100":
             return self.pulls
-        if path.startswith((base + "issues/comments?", base + "pulls/comments?")):
+        if path.startswith((base + "issues/comments?", base + "pulls/comments?", base + "issues?state=all&")):
             return []
         if path == base + "issues?state=closed&labels=status:in-progress&per_page=100":
             return self.closed_issues
@@ -337,7 +337,7 @@ class GitHubConfigurationTest(unittest.TestCase):
             deadline = Timer(2, stop.set)
             deadline.start()
             try:
-                with patch.dict(collect.__globals__, {"github": github, "QUERY_INTERVAL": 0}), \
+                with patch.dict(collect.__globals__, {"github": github, "QUERY_INTERVAL": 0, "github_time": lambda: 0}), \
                         patch("agent_control.cli.load_application", return_value=app), \
                         patch("agent_control.cli.stop_on_signal", return_value=nullcontext(stop)), redirect_stdout(output):
                     self.assertEqual(main([str(app.script), "watch", "--state", str(self.store.path), *options]), 0)
@@ -366,7 +366,7 @@ class GitHubConfigurationTest(unittest.TestCase):
         target = Store(self.store.path.with_name("lead.sqlite3"))
         receiver, collect = self.load(role="lead")
         output = StringIO()
-        with patch.dict(collect.__globals__, {"github": GitHubFixture(), "QUERY_INTERVAL": 0}):
+        with patch.dict(collect.__globals__, {"github": GitHubFixture(), "QUERY_INTERVAL": 0, "github_time": lambda: 0}):
             result = run(receiver, target, Event(), once=True, timeout=1, out=output)
         self.assertEqual(result, 0, output.getvalue())
         notice = json.loads(output.getvalue())
