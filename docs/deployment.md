@@ -56,7 +56,7 @@ codex-monitor --watch --name '项目待办' -- agent-control control.py --state 
 
 处理监控工具的 `stdout` 通知时，从其中的 JSON 行取出 `step` 和 `task`。先读取对应的流程步骤和 Skill，再核对该任务。监控工具的 `exit` 和 `stopped` 消息用于排查进程状态。
 
-用启动时打印的 `kill -TERM PID` 停止监控。工具在系统临时目录建独立的 `codex-monitor-*` 目录，启动时打印命令日志和转送日志路径。安装、转送及后台会话设置见 [codex-monitor 使用说明](https://github.com/ccx-lang/codex-monitor/blob/main/README.zh-CN.md)及 [Codex CLI 命令参考](https://learn.chatgpt.com/docs/cli/reference#codex-queue)。
+先用启动时打印的 `kill -TERM PID` 停止监控，确认监控进程退出后再关闭 Codex App Server。App Server 已关闭且监控仍在重试投递停止消息时，对同一个监控 PID 再发一次 `SIGTERM`，然后确认它已退出。工具在系统临时目录建独立的 `codex-monitor-*` 目录，启动时打印命令日志和转送日志路径。安装、转送及后台会话设置见 [codex-monitor 使用说明](https://github.com/ccx-lang/codex-monitor/blob/main/README.zh-CN.md)及 [Codex CLI 命令参考](https://learn.chatgpt.com/docs/cli/reference#codex-queue)。
 
 Claude Code 可让 Monitor 直接运行 `agent-control control.py --state ./review.sqlite3`。没有监控工具时，可由会话直接运行一次 `agent-control control.py wait --timeout 30 --state ./review.sqlite3`。它会等下一条通知或超时返回 3。
 
