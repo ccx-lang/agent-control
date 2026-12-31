@@ -253,7 +253,8 @@ def stall_clocks(snapshot, pulls, cursor, now, prior_poll, implementer):
                           "elapsed": elapsed, "observed_at": now}
         limit = STALL_LIMITS[item["status"]]
         if elapsed >= limit:
-            item["stall_clock"] = {"key": json.dumps(phase, separators=(",", ":")),
+            reminder = phase if comment is None else [*phase, comment]
+            item["stall_clock"] = {"key": json.dumps(reminder, separators=(",", ":")),
                                    "since": iso(since), "limit_seconds": limit}
     return {"observed_at": now, "stall_clocks": clocks}
 

@@ -433,8 +433,9 @@ class GitHubConfigurationTest(unittest.TestCase):
         self.assertEqual(notices(7200), ["work-stalled"])
         history.append({"event": "commented", "id": 8, "user": {"login": bot("implementer")},
                         "created_at": "2026-12-29T18:00:03Z", "body": "Fix verified."})
-        for at in range(7260, 10861, 60):
+        for at in range(7260, 10860, 60):
             self.assertEqual(notices(at), [])
+        self.assertEqual(notices(10860), ["work-stalled"])
 
     def test_linked_pull_owns_its_stall_and_a_new_head_resets_the_clock(self):
         app, collect = self.load()
@@ -503,9 +504,31 @@ class GitHubConfigurationTest(unittest.TestCase):
             if any(decision.tasks[notice["task"]]["step"] == "work-stalled" for notice in decision.notices):
                 reminders.append(minute)
                 reply_after = minute + 2
-        self.assertTrue(reminders)
-        self.assertLessEqual(len(reminders), 2, reminders)
-        self.assertEqual(reminders[0], 60)
+        self.assertEqual(reminders, [60, 122])
+
+    def test_a_reply_rearms_the_reminder_only_after_another_full_limit(self):
+        app, collect = self.load()
+        timeline = [label_event(1, "status:ready")]
+        github = GitHubFixture(issues=[issue(1, "status:ready")], histories={1: timeline})
+        limits = {**collect.__globals__["STALL_LIMITS"], "status:ready": 60}
+
+        def reminders(at):
+            decision = self.check(app, collect, github, now=at)
+            return [notice["task"] for notice in decision.notices
+                    if decision.tasks[notice["task"]]["step"] == "work-stalled"]
+
+        with patch.dict(collect.__globals__, {"STALL_LIMITS": limits}):
+            self.assertEqual(reminders(0), [])
+            first, = reminders(60)
+            timeline.append({"event": "commented", "id": 2, "user": {"login": bot("implementer")},
+                             "created_at": "2026-12-29T18:00:02Z", "body": "Still working."})
+            self.assertEqual(reminders(120), [])
+            self.assertEqual(reminders(179), [])
+            second = reminders(180)
+            self.assertEqual(len(second), 1)
+            self.assertNotEqual(second[0], first)
+            self.assertEqual(reminders(240), [])
+            self.assertEqual(reminders(300), [])
 
     def test_stalls_do_not_count_sleep_failed_queries_or_a_restart(self):
         app, collect = self.load()
