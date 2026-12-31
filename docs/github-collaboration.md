@@ -54,7 +54,7 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 评论通知
 
-Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，按公开发布时的状态通知负责角色和主管。排队中的 Issue 由主管接收评论。受阻期间也通知暂停前的负责角色。通知包含作者、链接和 `@角色.md#查看新评论`，正文通过 `inspect` 读取。原任务继续使用同一 ID。角色自己的评论及与工作流状态一同写出的评论不再触发独立通知。外部评论只作为信息。组织成员和协作者需要通过仓库权限核对为维护者。权限查不到时，按外部评论处理。
+Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，按公开发布时的状态通知负责角色和主管。排队中的 Issue 由主管接收评论。受阻期间也通知暂停前的负责角色。通知包含作者、链接和 `@角色.md#查看新评论`，正文通过 `inspect` 读取。原任务继续使用同一 ID。角色自己的评论及与工作流状态一同写出的评论不再触发独立通知。角色 App 按 `apps.json` 中配置的身份识别，其他作者按 GitHub 返回的仓库权限判定，和组织成员身份是否公开无关。仓库权限为 Admin 或 Maintain 时标为 `maintainer`，其余已核实的权限标为 `external`。查不到有效权限时仍投递评论，标为 `unverified`。外部评论只作为信息，身份未核实的补充先请主管确认。 [GitHub 仓库权限接口](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user)
 
 ## 撤回工作
 

@@ -3,6 +3,7 @@ from email.utils import formatdate
 from io import StringIO
 import json
 from pathlib import Path
+from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
 from threading import Event as StopEvent
 from types import SimpleNamespace
@@ -60,7 +61,7 @@ def comment(identifier, seconds, author, *, inline=False, association="NONE", ma
 
 
 class CommentSourceTest(unittest.TestCase):
-    def query(self, entries, timeline, calls, *, updated_pulls=(), review_comments=None):
+    def query(self, entries, timeline, calls, *, updated_pulls=(), review_comments=None, permissions=None):
         def read(path):
             calls.append(path)
             endpoint, _, options = path.partition("?")
@@ -70,6 +71,9 @@ class CommentSourceTest(unittest.TestCase):
                     return [entry for entry in updated_pulls if entry["updated_at"] > since]
                 field = "issue_url" if endpoint == "issues/comments" else "pull_request_url"
                 return [entry for entry in entries if field in entry and entry["updated_at"] > since]
+            if endpoint.startswith("collaborators/") and endpoint.endswith("/permission"):
+                login = endpoint.split("/")[1]
+                return (permissions or {}).get(login, [{"permission": "read", "role_name": "read"}])
             if endpoint.startswith("pulls/1/reviews/") and endpoint.endswith("/comments"):
                 return (review_comments or {}).get(int(endpoint.split("/")[3]), [])
             if path == "issues/1/timeline?per_page=100":
@@ -174,7 +178,8 @@ class CommentSourceTest(unittest.TestCase):
             with self.subTest(role=role):
                 calls = []
                 read = self.query([], [status(6, "review"), *reviews], calls,
-                                  updated_pulls=[{"number": 1, "pull_request": {}, "updated_at": at(12)}])
+                                  updated_pulls=[{"number": 1, "pull_request": {}, "updated_at": at(12)}],
+                                  permissions={"maintainer": [{"permission": "admin", "role_name": "admin"}]})
                 cursor = observe_comments(read, REPO, role, login, None, moment(5)).cursor
                 outcome = observe_comments(read, REPO, role, login, cursor, moment(20))
                 self.assertEqual([event.id for event in outcome.events], expected)
@@ -229,6 +234,70 @@ class CommentSourceTest(unittest.TestCase):
                 repeat = observe_comments(read, REPO, role, login, later.cursor, moment(25))
                 self.assertFalse(repeat.events)
                 self.assertEqual(calls.count("issues/1/timeline?per_page=100"), 1)
+
+    def test_authority_uses_effective_permissions_without_public_org_membership(self):
+        entries = [
+            comment(21, 10, "hidden-admin", association="NONE"),
+            comment(22, 11, "known-contributor", association="CONTRIBUTOR"),
+            comment(23, 12, "outside-reader", association="NONE"),
+            comment(24, 13, "member-with-write", association="MEMBER"),
+            comment(25, 14, "apparent-owner", association="OWNER"),
+            comment(26, 15, "Hidden-Admin", association="CONTRIBUTOR"),
+        ]
+        calls = []
+        read = self.query(entries, [status(6, "ready")], calls, permissions={
+            "hidden-admin": [{"role_name": "admin", "permission": "admin"}],
+            "known-contributor": [{"role_name": "maintain", "permission": "write"}],
+            "member-with-write": [{"role_name": "write", "permission": "write"}],
+        })
+        cursor = observe_comments(read, REPO, "implementer", login, None, moment(5)).cursor
+        result = observe_comments(read, REPO, "implementer", login, cursor, moment(20))
+        self.assertEqual([event.data["comment"]["authority"] for event in result.events],
+                         ["maintainer", "maintainer", "external", "external", "external", "maintainer"])
+        self.assertEqual(calls.count("collaborators/hidden-admin/permission"), 1)
+        self.assertNotIn("collaborators/Hidden-Admin/permission", calls)
+
+    def test_unavailable_permissions_are_visible_in_the_notification(self):
+        entries = [comment(31, 10, "member", association="MEMBER"),
+                   comment(32, 11, "contributor", association="CONTRIBUTOR"),
+                   comment(33, 12, "owner", association="OWNER")]
+        read = self.query(entries, [status(6, "ready")], [])
+
+        def query(path):
+            if path == "collaborators/member/permission":
+                raise RuntimeError("GitHub denied the lookup")
+            if path == "collaborators/contributor/permission":
+                raise TimeoutExpired("gh", 90)
+            if path == "collaborators/owner/permission":
+                return [{}]
+            return read(path)
+
+        cursor = observe_comments(query, REPO, "implementer", login, None, moment(5)).cursor
+        result = observe_comments(query, REPO, "implementer", login, cursor, moment(20))
+        candidates = comment_candidates(SimpleNamespace(events=result.events))
+        self.assertEqual([candidate.message["comment"]["authority"] for candidate in candidates],
+                         ["unverified", "unverified", "unverified"])
+
+    def test_older_reviewer_verdicts_are_not_repeated_as_comment_notices(self):
+        reviews = [
+            {"event": "reviewed", "id": identifier, "submitted_at": at(8 + index), "state": state,
+             "body": "Existing handoff summary without the marker", "user": {"login": login("reviewer")}}
+            for index, (identifier, state) in enumerate(((51, "approved"), (52, "changes_requested"),
+                                                        (53, "commented")))
+        ]
+        read = self.query([], [status(6, "review"), *reviews], [],
+                          updated_pulls=[{"number": 1, "pull_request": {}, "updated_at": at(10)}])
+        cursor = observe_comments(read, REPO, "lead", login, None, moment(5)).cursor
+        result = observe_comments(read, REPO, "lead", login, cursor, moment(20))
+        self.assertEqual([event.id for event in result.events], ["review:53"])
+
+    def test_unmanaged_pull_discussion_does_not_notify_the_lead(self):
+        unmanaged = comment(61, 12, "visitor")
+        unmanaged["html_url"] = f"https://github.com/{REPO}/pull/1#issuecomment-61"
+        read = self.query([unmanaged], [], [])
+        cursor = observe_comments(read, REPO, "lead", login, None, moment(5)).cursor
+        result = observe_comments(read, REPO, "lead", login, cursor, moment(20))
+        self.assertEqual(result.events, ())
 
     def test_read_only_collaborators_remain_external(self):
         entries = [comment(7, 11, "reader", association="COLLABORATOR"),

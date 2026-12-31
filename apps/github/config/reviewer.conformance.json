@@ -239,6 +239,9 @@
               "input": {
                 "issues": [],
                 "issues/comments": [],
+                "collaborators/fixture-visitor/permission": [
+                  {"permission": "read", "role_name": "read"}
+                ],
                 "pulls/comments": [
                   {
                     "id": 105,
@@ -403,6 +406,9 @@
               "input": {
                 "issues": [],
                 "issues/comments": [],
+                "collaborators/fixture-visitor/permission": [
+                  {"permission": "read", "role_name": "read"}
+                ],
                 "pulls/comments": [
                   {
                     "id": 105,

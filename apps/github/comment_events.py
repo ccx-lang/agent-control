@@ -1,7 +1,9 @@
 """Observe GitHub discussion without putting comment text in task notifications."""
 
 from datetime import datetime, timezone
+from json import JSONDecodeError
 import re
+from subprocess import TimeoutExpired
 from urllib.parse import urlencode
 
 from agent_control import Candidate, Event, SourceResult
@@ -97,25 +99,33 @@ def recipients(timeline, moment, position, kind):
     return {"lead", *owners}
 
 
+def repository_authority(login, query):
+    try:
+        rows = query(f"collaborators/{login}/permission")
+    except (OSError, RuntimeError, TimeoutExpired, JSONDecodeError):
+        return "unverified"
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return "unverified"
+    role = rows[0].get("role_name")
+    permission = rows[0].get("permission")
+    if role in ("admin", "maintain") or permission == "admin":
+        return "maintainer"
+    lesser = ("read", "triage", "write", "none")
+    if role in lesser or permission in lesser:
+        return "external"
+    return "unverified"
+
+
 def author_for(item, roles, permissions, query):
     login = (item.get("user") or {}).get("login")
     if not isinstance(login, str) or not LOGIN.fullmatch(login):
-        return "unknown", "external"
-    if role := roles.get(login.casefold()):
+        return "unknown", "unverified"
+    account = login.casefold()
+    if role := roles.get(account):
         return login, role
-    association = item.get("author_association")
-    if association == "OWNER":
-        return login, "maintainer"
-    if association in {"MEMBER", "COLLABORATOR"}:
-        if login not in permissions:
-            try:
-                rows = query(f"collaborators/{login}/permission")
-            except (OSError, RuntimeError):
-                rows = []
-            permissions[login] = bool(rows and rows[0].get("role_name") in {"admin", "maintain"})
-        if permissions[login]:
-            return login, "maintainer"
-    return login, "external"
+    if account not in permissions:
+        permissions[account] = repository_authority(account, query)
+    return login, permissions[account]
 
 
 def event_for(item, number, kind, form, role, repository, timeline, floor, identify, *, publication=None):
