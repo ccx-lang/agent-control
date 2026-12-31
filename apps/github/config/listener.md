@@ -23,12 +23,14 @@ Codex 把 `env AGENT_CONTROL_KEYS="KEY_DIR"` 放在 `codex-monitor` 前。Claude
 
 以下命令中的 `OWNER/REPO`、`ROLE` 和 `STATE` 都用刚核对过的实际值。
 
-- **Codex** 在当前会话里运行 `codex-monitor --watch --name "GitHub 协作 OWNER/REPO ROLE" -- agent-control apps run github role ROLE watch --state "STATE"`。记录监控工具打印的 PID 和日志路径。停止时用它打印的 `kill -TERM PID`。
+- **Codex** 在当前会话里，单独请求批准在沙箱外运行 `codex-monitor --watch --name "GitHub 协作 OWNER/REPO ROLE" -- agent-control apps run github role ROLE watch --state "STATE" --announce-ready`。`codex queue` 需要访问本机 Codex 会话数据库。如果会话权限无法执行该命令，操作人员可从同一检出的普通终端运行它，在 `--` 前加 `--thread` 和目标会话 ID。记录监控工具打印的 PID 和日志路径。
 - **Claude Code** 用 Monitor 运行 `agent-control apps run github role ROLE watch --state "STATE"`。在 `/tasks` 查询或停止对应的 Monitor。[Claude Code Monitor](https://code.claude.com/docs/en/sandboxing#commands-that-bash-sandboxing-covers)
 
-启动后再次用 `status` 确认 `running: true`，随后等待通知。遇到 `controller is already running` 时沿用已启动的监听。配置排错用 `agent-control apps run github role ROLE check`，需要实际查询时再加 `--probe`。
+启动后用 `status` 核对 `running: true` 和控制器 PID。Codex 会话在当前回合最多用 10 秒检查启动输出中标为 `Monitor log` 的转送日志。看到本次 `listener_ready` 对应的 `Queued message` 后结束回合，等待通知。收到后核对它的 PID 与 `status` 一致，再报告可以接收待办。若转送日志出现 `codex queue exited with status`，在本回合说明具体错误、日志位置和恢复方法。若报 `unable to open database file`，停止该监控，再按上述方式在沙箱外启动，沿用同一状态文件。显式指定的 App Server 无法连接时，核对服务和 `--remote` 地址。10 秒内未能确认入队时，在本回合说明投递尚未确认，并给出转送日志的位置。遇到 `controller is already running` 时核对原监听所属会话。配置排错用 `agent-control apps run github role ROLE check`，需要实际查询时再加 `--probe`。
 
-如果状态库已存在并且监听已停止，先用 `agent-control apps run github role ROLE pending --state "STATE"` 核对未完待办。接续或计划重启时沿用这个状态库，在原启动命令末尾加 `--no-recovery`，让控制器运行 `agent-control apps run github role ROLE watch --state "STATE" --no-recovery`，避免给原活动任务重复发启动提示，待发通知仍会发送。从中断后希望再次获得提示时，使用默认启动命令。`recovery` 对应原任务 ID。停用或交接时，原会话收到退出通知后保持停止，由接续会话启动。
+如果状态库已存在并且监听已停止，先用 `agent-control apps run github role ROLE pending --state "STATE"` 核对未完待办。接续或计划重启时沿用这个状态库，控制器可运行 `agent-control apps run github role ROLE watch --state "STATE" --no-recovery`，避免给原活动任务重复发启动提示。待发通知仍会发送。Codex 继续使用本节的监控启动命令，保留其中的 `--announce-ready`，并在末尾加 `--no-recovery`。希望再次获得恢复提示时，使用默认启动命令。`recovery` 对应原任务 ID。停用或交接时，原会话收到退出通知后保持停止，由接续会话启动。
+
+关闭 Codex 终端窗口后，后台监控和监听可能继续运行。先用监控打印的 `kill -TERM PID` 停止它，再关闭会话。遗失监控 PID 时，从 `status` 返回的控制器 PID 用 `ps -ww -p PID -o ppid=,command=` 找出父进程，核对它确实是同一仓库和角色的 `codex-monitor` 后再停止并接管。如果旧监控在 App Server 关闭后仍在重试投递停止消息，对同一监控 PID 再发一次 `SIGTERM`，确认它退出后用原状态文件重启。
 
 没有后台监控时，运行 `agent-control apps run github role ROLE wait --timeout 120 --state "STATE"`。每条命令只运行一次 `wait`，时限不要短于 30 秒或超过会话前台命令的时限。退出状态 3 表示时限内没有通知。已有监听时，用 `pending` 查看待办，`wait` 会与监听争用同一个状态锁。
 

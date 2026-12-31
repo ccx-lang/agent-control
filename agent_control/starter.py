@@ -99,12 +99,21 @@ Send a `document.reviewed` event with the original `data.key`.
 
 From this project directory, run `agent-control control.py status --state ./review.sqlite3` first. Reuse a running listener. Use the existing state path if this project already has one.
 
-- Codex: install [codex-monitor](https://github.com/ccx-lang/codex-monitor#install), then run `codex-monitor --watch --name 'Document reviews' -- agent-control control.py watch --state ./review.sqlite3`.
+- Codex: install [codex-monitor](https://github.com/ccx-lang/codex-monitor#install). Request approval to run this specific monitor command outside the workspace sandbox, so its `codex queue` can access the local Codex session database. Run `codex-monitor --watch --name 'Document reviews' -- agent-control control.py watch --state ./review.sqlite3 --announce-ready`. If approval is unavailable, have the operator run the same command from this project's directory in a regular terminal with `--thread` and the target session ID before the separator.
 - Claude Code: use Monitor to run `agent-control control.py watch --state ./review.sqlite3`.
 
-When resuming this project's work, restart with the same state path. For a planned restart, check `pending` first and add `--no-recovery` to `agent-control`.
+If Codex uses an explicit App Server address, give that address to `codex-monitor --remote` before `--`.
 
-When a JSON notification arrives, follow its `step` reference to the workflow heading.
+Record the monitor PID and log paths. In this turn, check the printed `Monitor log` for up to 10 seconds. Once it shows `Queued message` for this launch's `listener_ready`, end the turn to receive the notification. Report readiness after the notification reaches this session and its PID matches `status`.
+
+If the log shows `codex queue exited with status`, report the underlying error, log path, and recovery in this turn. For `unable to open database file`, stop the monitor and restart it with approval outside the sandbox or from a regular terminal. If the connection to an explicit App Server address fails, verify the server is running and use its correct address with `--remote`. If queueing is still unconfirmed after 10 seconds, report that and give the log path before ending the turn.
+
+The monitor can remain active after closing the Codex terminal. Stop it using the printed PID before closing the session. If its PID was lost, use `status` to identify the controller and check that its parent is the matching monitor before stopping it. Confirm the monitor exited before taking over the same state file.
+
+To resume open tasks, restart `watch` with the same state path and use the recovery notices to look up their original task IDs. If the session already knows its pending work, check `pending` and add `--no-recovery` to `watch`.
+
+When a task notification arrives, follow its `step` reference to the workflow heading.
+With `codex-monitor`, task notices are JSON lines in `stdout` messages. Use `exit` and `stopped` messages to check the monitor's status.
 Read that step's `技能` (`refs`) setting to find the Skill. Reuse the current workflow step
 and Skill if they are in context. Read either section again when it is missing or has changed.
 Use the notice's `task` value as `ID` in `agent-control control.py task ID --state ./review.sqlite3` to read the

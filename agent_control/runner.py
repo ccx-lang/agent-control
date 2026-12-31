@@ -3,6 +3,7 @@
 from concurrent.futures import Future
 from copy import deepcopy
 from json import JSONDecodeError
+import os
 import sqlite3
 import sys
 from threading import Thread
@@ -39,7 +40,11 @@ def import_escalations(store, role, previous_errors=None):
         try:
             if not path.is_file() or path.resolve() == store.path:
                 continue
-            with path.open("rb") as file:
+            try:
+                file = path.open("rb")
+            except FileNotFoundError:
+                continue
+            with file:
                 if file.read(16) != b"SQLite format 3\0":
                     continue
             peer = Store(path)
@@ -213,8 +218,11 @@ class AlertDelivery:
             self.pending = ident, self.workers.submit(self.handler, alert)
 
 
-def run(application, store, stop, *, once=False, timeout=None, interval=60, port=None, out=sys.stdout, recover=True):
+def run(application, store, stop, *, once=False, timeout=None, interval=60, port=None, out=sys.stdout,
+        recover=True, announce_ready=False):
     with store.claim(), listen(port, application.controller, store):
+        if announce_ready:
+            print(json_text({"kind": "listener_ready", "pid": os.getpid()}), file=out, flush=True)
         sources = {key: value for key, value in application.controller.sources.items() if value.collect is not None}
         executor = SourceWorkers()
         try:
