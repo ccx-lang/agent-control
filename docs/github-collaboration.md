@@ -52,6 +52,8 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 在 GitHub 手动以 Not planned 关闭已领取的 Issue，或关闭由实现者 App 创建且带 `status:changes` 的未合并 PR，也会产生同样的待办。实现者确认前，主管可用 `lead cancel` 补写撤回原因。中途上线的实现者可以从保留的标签恢复这条待办。正常完成的 Issue 和已合并的 PR 不产生撤回待办。重新打开 Issue 后可以按流程派发新的工作。
 
+`implementer stop N` 成功后，GitHub 时间线会显示实现者 App 移除了保留的状态标签，这就是停止确认。通用 `comment` 命令会拒绝已关闭的事项。交接需要补充清理说明时，与主管约定把文字写在仍开放的关联事项，并引用原事项。
+
 通知送达取决于监控工具。会话忙时，要等当前回合结束才收到撤回通知。在此期间，`act.py implementer open` 和 `act.py implementer submit` 会拒绝处理已关闭的事项。
 
 ## 运行监听
@@ -82,6 +84,8 @@ Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后
 
 已有监听升级后继续使用原来的 `--state` 路径。GitHub 仓库名以小写参与任务键和信号路径。
 
+等待交接时，先核对 GitHub 标签，再用对应角色和原状态路径运行 `pending` 或 `explain`。有待办但会话没收到消息时，分别核对控制器命令日志和转送日志。GitHub 标签表示事项状态，不能用来确认某个会话仍在线或何时能继续处理。[重启与排错](deployment.md#重启与排错)
+
 ## Webhook 与定时查询
 
 每个角色监听启动时立即查询 GitHub，随后每 60 秒查询一次。需要推送时，按 [可选的 Webhook 配置](github-app-setup.md#可选的-webhook-唤醒) 在本机额外运行 `webhook.py` 和 HTTPS 隧道。接收器验证签名和目标仓库，只更新 `~/.local/state/agent-control/OWNER/REPO/github-webhook.signal`。同一用户的角色监听共用这个文件。
@@ -90,10 +94,18 @@ Claude Code 用 Monitor 运行最后一行的 `agent-control` 命令。没有后
 
 ## 复用到其他仓库
 
-三个角色的离线用例使用固定的合成仓库和 App 身份，可以原样复用。验证命令见[应用层测试指南](application-testing.md#跑通起始项目)。
+首次部署需要框架源码和目标仓库两份检出。按[安装](../README.md#安装)安装框架，再按[本地部署](deployment.md#在-codex-会话接收通知)准备通知工具。如果会话对 GitHub 或包索引的访问被沙箱拒绝，由操作人先在终端准备，或逐次批准明确的克隆和安装命令。角色会话以后从目标检出启动。
 
-1. 复制 [.github/labels.json](../.github/labels.json)、[.github/agent-control](../.github/agent-control/) 和本页。
-2. 将三个 App 安装到目标仓库，换用其他 App 时修改 `apps.json` 的角色项。确认 `origin` 指向目标仓库，再用[检查配置](github-app-setup.md#检查配置)确认安装和私钥有效。
+1. 在目标检出确认 `origin` 的读取与推送地址。将 `framework_checkout` 改成完整框架检出的路径，从选定的框架提交复制配置。在已有同名文件的仓库先核对并合并改动。Skill 按目标仓库的 `AGENTS.md` 工作，并引用 `docs/application-testing.md`。目标仓库缺少测试指南时，复制该文件并核对相对链接，或把 Skill 中的链接改到所用框架版本的公开文档。从会话引用角色指南时，也要使用实际存在的文档路径或公开链接。[协作配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-collaboration.md) · [App 配置](https://github.com/ccx-lang/agent-control/blob/main/docs/github-app-setup.md)
+
+   ```sh
+   git remote get-url origin
+   git remote get-url --push origin
+   framework_checkout=../agent-control
+   git -C "$framework_checkout" archive HEAD .github/labels.json .github/agent-control | tar -xf -
+   ```
+
+2. 将三个 App 安装到目标仓库，换用其他 App 时修改 `apps.json` 的角色项。配置复制完成后，才能在目标检出用[检查配置](github-app-setup.md#检查配置)确认安装和私钥有效。用[角色离线测试](application-testing.md#跑通起始项目)核对每个角色的用例。
 3. 用主管 App 创建标签。以下命令从当前检出的 `origin` 读取并显示目标，使用主管 App 的安装令牌创建标签。该 App 需要 Issues 写权限。
 
 ```sh
@@ -115,3 +127,21 @@ for label in json.loads(Path(".github/labels.json").read_text(encoding="utf-8"))
                    env=app_environment, timeout=30, check=True)
 PY
 ```
+
+4. 按目标仓库的贡献流程将配置发布到默认分支。已经有审核流程的仓库按现有流程送审。需要首次引入协作配置时，由维护者记录初始化提交。三个角色更新到同一份已发布配置后，各自从目标检出[运行监听](#运行监听)。
+
+### 保护默认分支
+
+由仓库管理员决定是否启用 GitHub 规则集。沿用[三角色 App 权限表](github-app-setup.md#各角色的权限)时，可按下面的配置要求所有改动经 PR 进入默认分支。
+
+1. 在仓库 **Settings → Rules → Rulesets** 创建分支规则集，目标选择默认分支，启用 **Require a pull request before merging**，将必需批准数设为 `0`，将规则集设为 **Active**。GitHub 不把当前审核者 App 的批准计入必需批准数。要让现有三个 App 独立跑完流程，还需避免设置必需的 Code Owner 审核或最近一次推送的批准。组织层已有审批要求时，合并仍须满足那些要求。 [GitHub 规则说明](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging) · [演练审核记录](https://github.com/ccx-lang/agent-control-deploy/pull/5#pullrequestreview-6568013858)
+2. 三个角色 App 都不加入此规则的绕过名单。仓库和适用于默认分支的合并规则都要允许 **Squash merge**，这是 `act.py lead merge` 使用的方式。实现者仍向功能分支推送并开 PR，审核者对当前头提交提交审核，主管通过 `act.py lead release` 和 `act.py lead merge` 放行、合并。 [创建 GitHub 规则集](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
+
+| 检查位置 | 实际约束 |
+| --- | --- |
+| GitHub 规则集生效后 | 拦截无绕过权限的身份不经 PR 直接推送默认分支，并执行仓库和组织的其他生效规则 |
+| `act.py` | 放行和合并时核对流程标签及指定审核者 App 对当前头提交的批准。合并还核对审核线程和检查结果 |
+
+这组 GitHub 规则只要求改动经 PR。有合并权限的身份如果直接在 GitHub 页面或使用 API 合并，`act.py` 的审核、标签和检查逻辑不会执行。日常合并应通过主管命令完成。
+
+三角色的实际合并已在未启用分支保护的演练仓库验证。上述规则集依据 GitHub 文档整理，尚未在启用后验证直接推送被拒与主管 App 完成合并。管理员可以在获准的测试仓库用三个现有角色核对这两项。 [演练记录](deployment-trial.md#github-三角色协作复验)

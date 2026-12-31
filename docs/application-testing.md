@@ -10,14 +10,15 @@ python3 -B -m agent_control init "$project"
 python3 -B -m agent_control "$project/control.py" test
 ```
 
-默认读取控制器目录下的 `conformance.json`。测试独立于监听。需要核对不同角色时，给出对应的数据文件。
+`test` 默认读取控制器所在目录里的 `conformance.json`。显式传入用例时，相对路径从当前工作目录解析。应用自己的启动脚本若先切换到应用目录，应按它切换后的目录传参。测试独立于监听。
+
+在装好框架并复制协作配置的目标仓库根目录运行以下命令。每个角色用自己的 `ROLE.conformance.json`，裸 `test` 会查找不存在的 `.github/agent-control/conformance.json`。角色用例使用合成输入和身份，部署时可以直接复用。
 
 ```sh
 (
   set -e
   for role in lead implementer reviewer; do
-    python3 -B -m agent_control \
-      ".github/agent-control/$role.py" test ".github/agent-control/$role.conformance.json"
+    agent-control ".github/agent-control/$role.py" test ".github/agent-control/$role.conformance.json"
   done
 )
 ```
@@ -169,6 +170,12 @@ python3 -B -m agent_control "$query_project/control.py" test
   done
 )
 ```
+
+## 审核和清理工作树
+
+在独立审核工作树对照验收条件选择检查，先从文档指定的目录逐字执行示例命令。仓库或事项要求的检查都要完成。额外检查仍在排队时，在送审或审核说明中准确记录已执行的命令和还未执行的检查。
+
+测试用的虚拟环境和状态文件优先放到工作树外的临时目录。删除审核工作树前，从主检出把 `DIR` 换成审核工作树路径，执行 `git -C DIR status --short --ignored`。逐一核对和移除本次测试创建的文件，再执行 `git worktree remove DIR`。遇到其他改动先保留并确认归属。
 
 ## 用变异测试检查用例
 
