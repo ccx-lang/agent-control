@@ -24,7 +24,7 @@ def run_role(directory, role, arguments):
     from .control import COMMENT_SOURCE, controller_for
 
     def load(_, *, read_workflow=True):
-        controller = controller_for(role, directory / "labels.json")
+        controller = controller_for(role, directory / "labels.json", read_workflow=read_workflow, offline=mode == "test")
         workflow = parse_workflow(directory / controller.workflow, controller) if read_workflow else Workflow((), {})
         if not any(COMMENT_SOURCE in step.needs for step in workflow.steps):
             controller.sources.pop(COMMENT_SOURCE)

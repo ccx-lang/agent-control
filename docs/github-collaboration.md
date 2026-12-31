@@ -88,7 +88,9 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 
 按安装后的 `.agent-control/github/listener.md` 启动、检查或重启。[监听指南](../apps/github/config/listener.md)启动句见[在会话中使用角色](../apps/github/config/app-setup.md#在会话中使用角色)。
 
-监听只读 GitHub。每条通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.agent-control/github/` 中的流程步骤和 Skill。用 `agent-control apps run github role ROLE task ID --state STATE` 核对任务，`ID` 取通知的 `task`，`STATE` 取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
+监听只读 GitHub。事项通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.agent-control/github/` 中的流程步骤和 Skill。主管空闲通知的 `message.repo` 对应负责提醒的仓库，`prompts` 指向本次的提示词。[空闲提醒配置](../apps/github/config/listener.md#主管空闲提醒)
+
+用 `agent-control apps run github role ROLE task ID --state STATE` 核对任务，`ID` 取通知的 `task`，`STATE` 取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
 等待交接时，可用 `pending` 或 `explain` 核对待办。控制器已经写出通知而会话未收到时，核对命令日志与转送日志。GitHub 标签反映事项进度；本机监听状态以 `status` 为准。[重启与排错](deployment.md#重启与排错)
 
@@ -97,6 +99,8 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 给每个仓库准备独立检出，按[复用到其他仓库](#复用到其他仓库)配置 App、角色文件和标签。若多个仓库使用同一套 App，把各 App 安装范围扩展到相应仓库。在同一个会话中，从每个检出各启动一次当前角色的监听，并保存仓库名、检出路径、状态文件和停止 PID 的对应关系。监听名包含仓库和角色，状态文件按仓库分目录。同仓库的不同角色各有一个状态文件，放在同一目录以便上报交接。
 
 两个仓库都有 `#1` 时，先用 `message.repo` 查找该仓库的检出与库，核对待办后再执行 `act.py`。例如，处理 `my-org/project` 通知中的 Issue `#1` 时，从该检出运行 `agent-control apps run github act implementer claim 1 --repo my-org/project`。分别接入新仓库、停止或重启现有监听时，都只处理所选仓库对应的那一项。移除仓库时，停止它的监听并从会话的对应关系中移除，保留状态库供以后恢复。
+
+同一主管的空闲提醒只由一个仓库发出。它检查整个配置范围，其他仓库关闭本地空闲提醒。[多仓库空闲配置](../apps/github/config/listener.md#主管空闲提醒)
 
 ## Webhook 与定时查询
 

@@ -15,12 +15,16 @@ import time
 from agent_control import Candidate, Controller, Outcome, SourceResult
 from agent_control.workflow import parse_workflow
 if __package__:
+    from . import idle
     from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
-    from .github_app import APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, awaiting_stop, closed_issues, environment, login, tool
+    from .github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
+                             awaiting_stop, closed_issues, environment, login, tool)
     from .webhook import read_signal, signal_path
 else:
+    import idle
     from comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
-    from github_app import APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, awaiting_stop, closed_issues, environment, login
+    from github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
+                            awaiting_stop, closed_issues, environment, login)
     from webhook import read_signal, signal_path
 
 
@@ -45,13 +49,16 @@ last_comment_signal = None
 STALL_POLL = {"observed_at": None}
 
 
-def github(path):
+def github(path, *, repository=None, paginate=True):
     command = tool("gh") if __package__ else "gh"
-    result = subprocess.run([command, "api", "--method", "GET", "--paginate", "--slurp", path],
-                            capture_output=True, text=True, timeout=90, env=environment(ROLE))
+    pages = ["--paginate", "--slurp"] if paginate else []
+    env = environment(ROLE) if repository is None else activity_environment(repository)
+    result = subprocess.run([command, "api", "--method", "GET", *pages, path],
+                            capture_output=True, text=True, timeout=90, env=env)
     if result.returncode:
         raise RuntimeError(f"GitHub GET {path}: {result.stderr.strip()[:300]}")
-    return [entry for page in json.loads(result.stdout) for entry in (page if isinstance(page, list) else [page])]
+    rows = json.loads(result.stdout)
+    return [entry for page in rows for entry in (page if isinstance(page, list) else [page])] if paginate else rows
 
 
 def github_time():
@@ -164,6 +171,11 @@ def withdrawn_items(query, repository, implementer):
 
 
 def item_message(item):
+    if "kind" not in item:
+        message = {"repo": item["repo"]}
+        if "repositories" in item:
+            message["unavailable"] = len(item["repositories"])
+        return message
     message = {"repo": item["repo"], item["kind"]: f"#{item['number']}"}
     for field in ("comment", "stall"):
         if field in item:
@@ -350,7 +362,61 @@ def stall_limits(config):
     return {f"status:{phase}": seconds for phase, seconds in values.items()}
 
 
-def controller_for(role, labels):
+def register_lead(controller, directory, read_workflow, offline):
+    controller.condition(stalled_candidates)
+    settings = None
+
+    @controller.condition
+    def idle_candidates(ctx):
+        return idle.candidates(ctx, controller.prompt_refs)
+
+    def collect_idle(cursor, now):
+        def observe(repository, previous):
+            def query(path):
+                paginate = path in {idle.OPEN_ITEMS, idle.OPEN_PULLS} or "/timeline?" in path
+                return github(f"repos/{repository}/{path}", repository=repository, paginate=paginate)
+
+            return idle.observe_repository(query, WORK_OWNERS, previous=previous, lead=login("lead"))
+
+        result = idle.collect_scope(REPO, settings, controller.prompt_refs, observe, cursor, now,
+                                    failure_after=controller.source_failure_after)
+        previous = (cursor or {}).get("failures", {})
+        for repository, failure in result.cursor.get("failures", {}).items():
+            if previous.get(repository) != failure:
+                print(f"{idle.SOURCE}: {repository}: {failure}", file=sys.stderr, flush=True)
+        return result
+
+    def fixture_idle(data, cursor, now):
+        samples = data["repositories"]
+        test_settings = idle.IdleSettings(data.get("interval_seconds", idle.DEFAULT_INTERVAL), tuple(sorted(samples)))
+
+        def observe(repository, previous):
+            def query(path):
+                if "error" in samples[repository]:
+                    raise OSError(samples[repository]["error"])
+                return samples[repository][path]
+
+            return idle.observe_repository(query, WORK_OWNERS, previous=previous, lead="fixture-lead[bot]")
+
+        return idle.collect_scope("example/fixture", test_settings, controller.prompt_refs, observe, cursor, now,
+                                  failure_after=controller.source_failure_after)
+
+    controller.source(idle.SOURCE, collect_idle, every=QUERY_INTERVAL, fresh_for=180, fixture=fixture_idle, accept_push=False)
+    workflow = directory / controller.workflow
+    if not read_workflow or not workflow.is_file():
+        return
+    steps = parse_workflow(workflow, controller).steps
+    if not STALL_LIMITS and any(step.condition == stalled_candidates.__name__ for step in steps):
+        raise ValueError(f"{directory / 'stalls.json'}: missing stall limits; restore stalls.json from the GitHub application configuration")
+    if any(step.condition == idle_candidates.__name__ for step in steps):
+        if not offline:
+            settings = idle.settings_for(directory / "idle.json", REPO)
+        controller.prompt_file = "idle-prompts.md"
+    else:
+        controller.sources.pop(idle.SOURCE)
+
+
+def controller_for(role, labels, *, read_workflow=True, offline=False):
     global ROLE, LABELS, SIGNAL_FILE, STALL_LIMITS, last_query_started, last_signal
     global last_comment_query_started, last_comment_signal
     if role not in APPS:
@@ -370,12 +436,7 @@ def controller_for(role, labels):
     controller.source(COMMENT_SOURCE, collect_comments, every=0.1, fixture=fixture_comments, accept_push=False)
     controller.condition(comment_candidates)
     if role == "lead":
-        controller.condition(stalled_candidates)
-        workflow = directory / controller.workflow
-        if not STALL_LIMITS and workflow.is_file():
-            steps = parse_workflow(workflow, controller).steps
-            if any(step.condition == stalled_candidates.__name__ for step in steps):
-                raise ValueError(f"{stall_file}: missing stall limits; restore stalls.json from the GitHub application configuration")
+        register_lead(controller, directory, read_workflow, offline)
     return controller
 
 

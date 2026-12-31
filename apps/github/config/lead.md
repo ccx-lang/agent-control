@@ -47,3 +47,13 @@
 - refs: @github-skills.md#follow-stalled-work
 
 核对停滞的事项，确认下一步和负责角色。
+
+## 空闲时
+- id: lead-idle
+- needs: github-idle
+- condition: idle_candidates
+- on: lead.idle, lead.idle_unavailable
+- notify_only: true
+- refs: @github-skills.md#handle-idle-prompt
+
+按提示检查项目，或核对本轮空闲查询失败的仓库。
