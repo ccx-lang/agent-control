@@ -217,6 +217,8 @@ class Simulation:
         for index, raw in enumerate(push, 1):
             location = f"{path}.push[{index}]"
             event = event_for(raw, self.controller, location)
+            if not self.controller.sources[event.source].accept_push:
+                raise FixtureFailure(location + ".source", "此来源只接受查询生成的事件")
             if (self.controller.sources[event.source].collect is None and event.source in self.mapped_sources
                     and (event.source, event.type) not in self.application.workflow.known_events):
                 raise FixtureFailure(location + ".type", "为推送事件配置步骤或完成事件，或修正事件名", actual=event.type)

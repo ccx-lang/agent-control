@@ -17,9 +17,11 @@ from urllib.parse import quote
 
 try:
     if __package__:
-        from .github_app import REPO, awaiting_stop, environment, git_environment, login, tool, verify_checkout, withdrawal_label
+        from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, environment, git_environment,
+                                 login, tool, verify_checkout, withdrawal_label)
     else:
-        from github_app import REPO, awaiting_stop, environment, git_environment, login, verify_checkout, withdrawal_label
+        from github_app import (HANDOFF_MARKER, REPO, awaiting_stop, environment, git_environment,
+                                login, verify_checkout, withdrawal_label)
 except ValueError as error:
     if __name__ == "__main__":
         sys.exit(f"act: {error}")
@@ -120,7 +122,7 @@ def inspect(args):
     comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
     result = {
         "item": summary,
-        "comments": [discussion_fields(entry, "body", "created_at") for entry in comments],
+        "comments": [discussion_fields(entry, "id", "body", "created_at") for entry in comments],
     }
     if raw["kind"] == "pull":
         path = f"repos/{REPO}/pulls/{args.number}"
@@ -128,8 +130,8 @@ def inspect(args):
         summary["head"] = detail["head"]["sha"]
         reviews = api(args.role, "GET", f"{path}/reviews?per_page=100")
         inline_comments = api(args.role, "GET", f"{path}/comments?per_page=100")
-        result["reviews"] = [discussion_fields(entry, "body", "state", "commit_id", "submitted_at") for entry in reviews]
-        result["inline_comments"] = [discussion_fields(entry, "body", "path", "line", "original_line", "created_at")
+        result["reviews"] = [discussion_fields(entry, "id", "body", "state", "commit_id", "submitted_at") for entry in reviews]
+        result["inline_comments"] = [discussion_fields(entry, "id", "body", "path", "line", "original_line", "created_at")
                                      for entry in inline_comments]
     return result
 
@@ -140,8 +142,13 @@ def set_status(args, raw, status):
     api(args.role, "PUT", f"repos/{REPO}/issues/{raw['number']}/labels", {"labels": [*labels, *([status] if status else [])]})
 
 
-def comment(args, text, number=None):
-    api(args.role, "POST", f"repos/{REPO}/issues/{number or args.number}/comments", {"body": text})
+def comment(args, text, number=None, *, notify=False):
+    body = text if notify else handoff_text(text)
+    api(args.role, "POST", f"repos/{REPO}/issues/{number or args.number}/comments", {"body": body})
+
+
+def handoff_text(text):
+    return f"{text}\n\n{HANDOFF_MARKER}"
 
 
 def require_approval(args, raw):
@@ -202,15 +209,43 @@ def push(args, base=None):
 
 def create(args):
     raw = api(args.role, "POST", f"repos/{REPO}/issues",
-              {"title": args.title, "body": read_text(args.body_file), "labels": ["status:ready"]})
-    return raw["number"], "status:ready"
+              {"title": args.title, "body": read_text(args.body_file)})
+    return raw["number"], None
+
+
+def issue_queue(args):
+    issues = api(args.role, "GET", f"repos/{REPO}/issues?state=open&per_page=100")
+    active, queued = [], []
+    for issue in sorted(issues, key=lambda row: row["number"]):
+        if "pull_request" in issue:
+            continue
+        status = [label["name"] for label in issue["labels"] if label["name"].startswith("status:")]
+        row = {**discussion_fields(issue, "number", "title"), "statuses": status}
+        (active if status else queued).append(row)
+    return {"repo": REPO, "active": active, "queued": queued}
 
 
 def ready(args):
     raw = item(args, "issue")
     require(raw["status"] is None, f"#{args.number} already has {raw['status']}")
+    require_issue_slot(args)
     set_status(args, raw, "status:ready")
     return args.number, "status:ready"
+
+
+def require_issue_slot(args):
+    active = [row for row in issue_queue(args)["active"] if row["statuses"] != ["status:blocked"]]
+    require(not active, "finish or take back the open Issue(s) first: " +
+            ", ".join(f"#{row['number']}" for row in active))
+
+
+def take_back(args):
+    item(args, "issue", "status:ready")
+    label = quote("status:ready", safe="")
+    remaining = api(args.role, "DELETE", f"repos/{REPO}/issues/{args.number}/labels/{label}") or []
+    require(not any(row["name"].startswith("status:") for row in remaining),
+            f"#{args.number} changed status while taking it back")
+    return args.number, None
 
 
 def claim(args):
@@ -261,9 +296,12 @@ def review(args):
     require(raw["user"]["login"] != login(args.role), "a reviewer cannot review its own pull request")
     require(raw["head"] == args.head, f"the head is now {raw['head']}; review that commit")
     event = "APPROVE" if args.action == "approve" else "REQUEST_CHANGES"
-    body = {"event": event, "commit_id": args.head, "body": read_text(args.body_file)}
+    body = {"event": event, "commit_id": args.head, "body": handoff_text(read_text(args.body_file))}
     if args.action == "request-changes" and args.comments:
-        body["comments"] = json.loads(input_file(args.comments).read_text(encoding="utf-8"))
+        comments = json.loads(input_file(args.comments).read_text(encoding="utf-8"))
+        require(isinstance(comments, list) and all(isinstance(row, dict) and isinstance(row.get("body"), str)
+                                                 for row in comments), "--comments must contain objects with body text")
+        body["comments"] = [{**row, "body": handoff_text(row["body"])} for row in comments]
     api(args.role, "POST", f"repos/{REPO}/pulls/{args.number}/reviews", body)
     return args.number, f"{event}; the lead continues"
 
@@ -333,7 +371,7 @@ def merge(args):
 def add_comment(args):
     raw = item(args, None)
     require(args.role != "reviewer" or raw["kind"] == "pull", "the reviewer comments on pull requests only")
-    comment(args, read_text(args.body_file))
+    comment(args, read_text(args.body_file), notify=True)
     return args.number, raw["status"]
 
 
@@ -349,6 +387,8 @@ def unblock(args):
     raw = item(args, None, "status:blocked")
     allowed = {"issue": {"ready", "in-progress"}, "pull": {"review", "changes"}}[raw["kind"]]
     require(args.to in allowed, f"--to must be {' or '.join(sorted(allowed))} for #{args.number}")
+    if raw["kind"] == "issue":
+        require_issue_slot(args)
     comment(args, read_text(args.body_file))
     set_status(args, raw, f"status:{args.to}")
     return args.number, f"status:{args.to}"
@@ -370,7 +410,7 @@ def cancel(args):
     if raw["state"] == "open" or awaiting_stop(raw):
         comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
         latest = comments[-1] if comments else {}
-        if (latest.get("user") or {}).get("login") != login(args.role) or latest.get("body") != reason:
+        if (latest.get("user") or {}).get("login") != login(args.role) or latest.get("body") not in {reason, handoff_text(reason)}:
             comment(args, reason)
     if raw["state"] == "open":
         closed = api(args.role, "PATCH", path, changes)
@@ -407,7 +447,9 @@ COMMENTS = ("--comments", {"metavar": "FILE", "help": "JSON list of {path, line,
 ACTIONS = {
     "inspect": (("lead", "implementer", "reviewer"), inspect, "read an Issue or pull request and its discussion", ()),
     "state-path": (("lead", "implementer", "reviewer"), state_path, "show the role's usual state file", ()),
-    "create": (("lead",), create, "open an Issue that is ready to claim", (TITLE, BODY)),
+    "create": (("lead",), create, "record an Issue in the queue", (TITLE, BODY)),
+    "queue": (("lead",), issue_queue, "list open and queued Issues in number order", ()),
+    "take-back": (("lead",), take_back, "return an unclaimed Issue to the queue", ()),
     "ready": (("lead",), ready, "make an existing Issue ready to claim", ()),
     "claim": (("implementer",), claim, "claim a ready Issue, or confirm an earlier claim", ()),
     "open": (("implementer",), open_pull, "push the current branch and open a pull request for an Issue",
@@ -436,7 +478,7 @@ def parse(arguments):
     actions = parser.add_subparsers(dest="action", required=True, metavar="ACTION")
     for name, (_, _, text, options) in ACTIONS.items():
         action = actions.add_parser(name, description=text)
-        if name not in {"create", "state-path"}:
+        if name not in {"create", "state-path", "queue"}:
             action.add_argument("number", type=int, help="Issue or pull request")
         action.add_argument("--repo", metavar="OWNER/REPO", help="verify the checkout against the repository in the notice")
         for flag, settings in options:
@@ -459,7 +501,7 @@ def main(arguments=None):
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
         return 1
-    if args.action == "inspect":
+    if args.action in {"inspect", "queue"}:
         print(json.dumps(result, ensure_ascii=False))
         return 0
     if args.action == "state-path":
@@ -467,7 +509,7 @@ def main(arguments=None):
         return 0
     number, status = result
     # GitHub redirects between both forms when a comment, block or unblock was on the other kind.
-    on_issue = args.action in {"create", "ready", "claim", "comment", "block", "unblock", "cancel", "stop"}
+    on_issue = args.action in {"create", "ready", "take-back", "claim", "comment", "block", "unblock", "cancel", "stop"}
     print(json.dumps({"action": args.action, "number": number, "status": status,
                       "url": f"https://github.com/{REPO}/{'issues' if on_issue else 'pull'}/{number}"}))
     return 0

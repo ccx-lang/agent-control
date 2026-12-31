@@ -18,6 +18,8 @@ def receive(controller, store, payload):
     event = Event.parse(payload)
     if event.source not in controller.sources:
         raise ValueError(f"unregistered source: {event.source}")
+    if not controller.sources[event.source].accept_push:
+        raise ValueError(f"source {event.source} does not accept pushed events")
     inserted = store.receive(event)
     return {"received": True, "duplicate": not inserted, "source": event.source, "id": event.id}
 

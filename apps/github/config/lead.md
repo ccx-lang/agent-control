@@ -6,6 +6,8 @@
 
 用 `agent-control apps run github role lead task ID --state STATE` 查询待办。`ID` 取通知的 `task`，`STATE` 沿用该仓库监听的状态文件。确认待办的 `data.repo` 与通知一致，再按 Skill 执行。
 
+按 [派发待办](github-skills.md#create-issue) 逐项开放 Issue。受阻事项释放名额，恢复前先核对当前开放项。
+
 ## 处理审核结论
 - id: receive-review
 - needs: github
@@ -26,3 +28,13 @@
 - refs: @github-skills.md#resolve-block
 
 处理这项受阻的 Issue 或 PR。
+
+## 查看新评论
+- id: read-comment
+- needs: github-comments
+- condition: comment_candidates
+- on: github.comment
+- notify_only: true
+- refs: @github-skills.md#read-comment
+
+核对评论的位置和作者，按当前角色处理。继续原有工作。

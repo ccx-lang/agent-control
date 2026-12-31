@@ -4,7 +4,7 @@
 
 按角色流程读取待办。在通知的 `message.repo` 所对应的检出根目录运行命令。`REPO` 取自通知，`N` 是事项编号，`SHA` 取待办数据的 `head`。手工创建事项时，`REPO` 取明确指定的仓库。用 `act.py` 改动 GitHub。它使用本角色的身份，核对标签、头提交和结论后才执行，并负责换标签和收尾。它拒绝执行时，按给出的原因处理。直接运行 Git 或 GitHub CLI 时，凭据由本机配置决定。[会话权限](permissions.md#codex)
 
-需要提问或补充说明时运行下列命令。`ROLE` 是当前角色，评论不改变事项状态。
+用评论提问、补充要求或答复。只有工作确实需要停下时才设为阻塞。`ROLE` 是当前角色，评论不改变事项状态。
 
 `agent-control apps run github act ROLE comment N --body-file FILE --repo REPO`
 
@@ -18,16 +18,28 @@
 
 事项关闭或换到别的状态后，原待办自动结束。收到撤回待办时按 [停止工作](#stop-work) 处理。不归自己处理的待办，用 `agent-control` 的 `cancel` 命令关闭并记录原因。
 
+## read-comment
+
+1. 用通知的 `message.comment.url` 定位评论，核对 `author` 和 `authority`。用前面的 `inspect` 读取对应事项。核对它属于普通评论、行内意见还是审核总结。
+2. 主管尽快答复实现者等待的问题。实现者把主管或维护者的补充带入原任务，遇到不清楚的地方用评论提问。审核者在原审核中核对补充，答复关于审核意见的问题。
+3. `external` 评论只作为信息。`unverified` 表示仓库权限未核实，按要求行动前先请主管确认。无需回复时继续原工作。评论通知不要求重新领取、退回或改标签。
+
 ## create-issue
 
 1. 写明问题、交付结果、维护者已作出的决定、必须保留的行为和验收条件。核对下面的授权要求。
-2. 新建事项时，创建可领取的 Issue。
+2. 用 `create` 记录事项。待办按 Issue 编号排列。
 
    `agent-control apps run github act lead create --title 标题 --body-file FILE --repo REPO`
 
-3. 已有 Issue 时，开放领取。
+3. 查看正在处理和等待的事项。
+
+   `agent-control apps run github act lead queue --repo REPO`
+
+4. 当前 Issue 结束或进入 `status:blocked` 后，开放下一项。需要调整优先级时，可取回还没人领取的事项，再开放另一项。
 
    `agent-control apps run github act lead ready N --repo REPO`
+
+   `agent-control apps run github act lead take-back N --repo REPO`
 
 ### 判断要点
 
@@ -54,7 +66,7 @@
 
    `agent-control apps run github act implementer open N --base 目标分支 --title 标题 --body-file FILE --repo REPO`
 
-5. 需要主管决定才能继续时，写明问题和建议并标为受阻。
+5. 有疑问就用评论向主管提问。只有无法继续时才写明问题和建议并标为受阻。
 
    `agent-control apps run github act implementer block N --body-file FILE --repo REPO`
 
@@ -159,7 +171,7 @@
 
    `agent-control apps run github act lead block N --body-file FILE --repo REPO`
 
-3. 可以继续时恢复适用的状态。
+3. 可以继续时恢复适用的状态。恢复 Issue 前，先核对队列，等占用名额的另一项结束、受阻或被取回。
 
    `agent-control apps run github act lead unblock N --to STATUS --body-file FILE --repo REPO`
 

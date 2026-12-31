@@ -142,6 +142,6 @@ done
    ngrok http 8080 --url https://YOUR-DOMAIN
    ```
 
-3. 在为本机选定的 App 上启用 Webhook。把 **Webhook URL** 设为 `https://YOUR-DOMAIN/webhook`，**Content type** 设为 `application/json`。在本机编辑器打开刚生成的 `webhook.secret`，复制十六进制字符串本身并粘贴到 App 的 **Secret** 字段。主管或实现者 App 订阅 **Issues**、**Pull request**、**Pull request review**。审核者 App 订阅 **Pull request** 和 **Pull request review** 即可。保存后在 **Recent deliveries** 检查 `ping` 是否返回 `204`。 [创建 Webhook](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks) · [验证投递签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+3. 在为本机选定的 App 上启用 Webhook。把 **Webhook URL** 设为 `https://YOUR-DOMAIN/webhook`，**Content type** 设为 `application/json`。在本机编辑器打开刚生成的 `webhook.secret`，复制十六进制字符串本身并粘贴到 App 的 **Secret** 字段。主管或实现者 App 订阅 **Issues**、**Pull request**、**Pull request review**。为评论唤醒启用 **Issue comment** 和 **Pull request review comment**。审核者 App 同时订阅 **Pull request** 和 **Pull request review**。保存后在 **Recent deliveries** 检查 `ping` 是否返回 `204`。 [创建 Webhook](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks) · [验证投递签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
 接收器绑定 `127.0.0.1:8080`，限制请求体为 1 MiB、读取时间为 5 秒。有效投递通过本地信号唤醒同一用户、同一仓库的角色监听。GitHub 不会自动重投失败的投递，监听仍按 60 秒查询兜底。 [失败投递处理](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
