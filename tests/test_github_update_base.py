@@ -17,15 +17,20 @@ from test_github_draft_release import DraftGitHub
 class UpdateGitHub(DraftGitHub):
     def pull(self, base="main"):
         result = super().pull(base)
-        result["base"]["sha"] = self.base_head
+        # The pull request keeps the base SHA from when GitHub last synchronized it.
+        result["base"]["sha"] = self.old_base
         result["base"]["repo"] = {"full_name": REPO}
         if hasattr(self, "head_ref"):
             result["head"]["ref"] = self.head_ref
         return result
 
     def api(self, role, method, path, body=None):
+        if method == "GET" and path == f"{BASE}/git/ref/heads/main":
+            return {"ref": "refs/heads/main", "object": {"sha": self.base_head}}
         if method == "GET" and path == f"{BASE}/compare/{self.base_head}...{self.head}":
             return {"behind_by": int(self.behind), "merge_base_commit": {"sha": self.old_base}}
+        if method == "GET" and path == f"{BASE}/compare/{self.old_base}...{self.head}":
+            return {"behind_by": 0, "merge_base_commit": {"sha": self.old_base}}
         return super().api(role, method, path, body)
 
     def graphql(self, role, body):
@@ -120,9 +125,9 @@ class UpdateBaseTest(unittest.TestCase):
         self.action("reviewer", "approve", 2, "--head", self.initial_head, text="Reviewed", drafts=draft)
         self.action("lead", "release", 2, drafts=draft)
 
-    def advance_base(self, *, conflict=False):
+    def advance_base(self, *, conflict=False, filename="upstream.txt"):
         self.git("switch", "-q", "main")
-        self.hub.base_head = self.commit("topic.txt" if conflict else "upstream.txt", "Upstream work\n")
+        self.hub.base_head = self.commit("topic.txt" if conflict else filename, "Upstream work\n")
         self.git("push", "-q", str(self.remote), "main")
         self.git("switch", "-q", "feat/topic")
         self.hub.behind = True
@@ -137,6 +142,7 @@ class UpdateBaseTest(unittest.TestCase):
     def test_behind_clean_update_reports_unchanged_content_and_needs_fresh_approval(self):
         self.open_reviewed()
         self.advance_base()
+        self.assertNotEqual(self.hub.pull()["base"]["sha"], self.hub.base_head)
         self.action("lead", "merge", 2, text="Merge", error="behind main")
         self.request_update()
         self.git("rebase", "main")
@@ -225,6 +231,17 @@ class UpdateBaseTest(unittest.TestCase):
         self.action("implementer", "submit-update", 2, text="Rebased")
         self.assertEqual(len(self.pushes), pushes)
         self.assertEqual(self.hub.status(2), ["status:review"])
+
+    def test_submit_rejects_a_rebase_onto_a_target_that_advanced_again(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.git("rebase", "main")
+        self.advance_base(filename="second-upstream.txt")
+        pushes = len(self.pushes)
+        self.action("implementer", "submit-update", 2, text="Rebased", error="fetch and rebase onto the current main")
+        self.assertEqual(self.hub.head, self.initial_head)
+        self.assertEqual(len(self.pushes), pushes)
 
 
 if __name__ == "__main__":

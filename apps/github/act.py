@@ -106,7 +106,7 @@ def pull(args, *statuses):
     detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
     return {**raw, "head": detail["head"]["sha"], "branch": detail["head"]["ref"],
             "head_repo": (detail["head"].get("repo") or {}).get("full_name"),
-            "base": detail["base"]["ref"], "base_head": detail["base"].get("sha"),
+            "base": detail["base"]["ref"],
             "draft": detail.get("draft", False), "node_id": detail.get("node_id")}
 
 
@@ -386,7 +386,15 @@ def require_update_branch(args, raw):
     default = api(args.role, "GET", f"repos/{REPO}")["default_branch"]
     require((raw["head_repo"] or "").casefold() == REPO.casefold(), "the PR branch must belong to this repository")
     require(raw["branch"] and raw["branch"] not in {raw["base"], default}, "the PR must use a feature branch")
-    require(COMMIT_SHA.fullmatch(raw["base_head"] or ""), "GitHub did not report the target branch commit")
+
+
+def target_head(args, base):
+    # The PR's base SHA can still point at an older commit after the branch advances.
+    ref = api(args.role, "GET", f"repos/{REPO}/git/ref/heads/{quote(base, safe='')}")
+    head = (ref.get("object") or {}).get("sha")
+    require(ref.get("ref") == f"refs/heads/{base}" and isinstance(head, str) and COMMIT_SHA.fullmatch(head),
+            f"GitHub did not report the current commit of {base}")
+    return head
 
 
 def authorized_update(args, raw):
@@ -419,7 +427,8 @@ def request_update(args):
         require(authorized_update(args, raw)["head"] == args.head, "the authorized head has changed")
         return args.number, "status:changes"
     require_approval(args, raw)
-    comparison = api(args.role, "GET", f"repos/{REPO}/compare/{raw['base_head']}...{raw['head']}")
+    base_head = target_head(args, raw["base"])
+    comparison = api(args.role, "GET", f"repos/{REPO}/compare/{base_head}...{raw['head']}")
     require(comparison["behind_by"] > 0, f"the PR already contains {raw['base']}")
     old_base = comparison["merge_base_commit"]["sha"]
     require(COMMIT_SHA.fullmatch(old_base), "GitHub did not report the common ancestor")
@@ -440,9 +449,10 @@ def submit_update(args):
     branch = git("branch", "--show-current")
     require(branch == raw["branch"], f"finish the rebase on feature branch {raw['branch']} before submitting")
     head = git("rev-parse", "HEAD")
-    before, old_base, base_head = request["head"], request["old_base"], raw["base_head"]
+    before, old_base = request["head"], request["old_base"]
     require(raw["head"] in {before, head}, "the remote branch advanced; inspect the new commits and ask the lead to review again")
     require(head != before, "rebase the approved head before submitting the update")
+    base_head = target_head(args, raw["base"])
     require(git("--no-replace-objects", "merge-base", base_head, head) == base_head,
             f"fetch and rebase onto the current {raw['base']}")
     text = read_text(args.body_file)
