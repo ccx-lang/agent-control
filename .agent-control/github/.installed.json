@@ -1,13 +1,13 @@
 {
   "files": {
-    "README.md": "1e158f4caf963db46c296b4180121acb69812808122d91b733554cf91ac9dc5d",
-    "app-setup.md": "6999f4203ea2e57d0839b8dae82bad921bc6641370ee2e8381aa0fe87c24ec3d",
+    "README.md": "13815534d4aa91fc15478a6989b5b1e521b0ebced085db99604a5e74d3fec536",
+    "app-setup.md": "386d8615f55194f07ebbce73b20291a73b012a1a6956a599f4df32d95c965844",
     "apps.json": "252893010a52f4a44ba6797765af30e39181717f572c6f77ccd6384fc103d7ee",
     "claude-code-example.json": "970cb63258b80fdd8b2a27a383c6ebd158b320d1e19c2d15124f0e910430ea52",
     "codex-example.rules": "dde2d832b9bc0218ade6cb0ed87cd15621dca2cb7be11e398c1bf49241f1d80f",
     "drafts.json": "1977f9d8b96d7005d5ebbbed13acc512a9c169577701794a8c1019a241e75a8f",
     "events.json": "024f6f21f5de77fda20aee93476f8e5c656b7accd82262963432a32ee9432dd8",
-    "github-skills.md": "58d9051b3d0e2fa470cae0faca9373ea2a85613f59e0fd239feb6f6384007f16",
+    "github-skills.md": "f834a03df221da5d3afe0388b874c95df0ca439b8e0faba04f9da1135c399738",
     "idle-prompts.md": "cc2603622fff343b3387db4ca8f6c9481f588e3fd03975f378982c466eac0fdf",
     "idle.json": "1195644f0317e0689eedc3ee906d7d6196a326da5f2c77a07eb87e89c7ccc062",
     "implementer.conformance.json": "627cc19ebc4b43174385994d85e6ef13781dfe909adfc38aaa65c5c4e6ecf29e",
@@ -15,12 +15,12 @@
     "labels.json": "d37fb7496f34b7a9672c33e9922b317d5dbc90e1b50b95d43bd68f920460d96f",
     "lead.conformance.json": "024a5d29d6fab9a96e261eb36b166c14d2fbd153cc9fb297198b507783bdd238",
     "lead.md": "f25c92a9f36f3835b2801dfd04bc861e858b37ee53349010b26cfb34a6b50dbf",
-    "listener.md": "4ad356f600af3190de3165fa973c66917fefa1b6504b15416d1380a88f538ab7",
+    "listener.md": "60b98889fc4d8a6cffbbfb911198f788b8c77050d66adc7dbbfe4baf44d15a1e",
     "permissions.md": "4df3986944593eb93ad07dacc750f366f8c04fb3ad052babdff2eb2d9a1e8109",
     "reviewer.conformance.json": "963cf42088bcb3edaa697de4387f2d796782fa690cd4192ff2e5afc2e0ce79b1",
     "reviewer.md": "f990e27c36c82e7cc66472cbb941a2788495919cbad6d66d46b1e16b1194bde4",
     "stalls.json": "ee8bb9c0d5c49390ac42e83c38c5c0a28dd227a8348f26b5dd3df36bf4cb2b1f"
   },
   "name": "github",
-  "version": "1.9.0"
+  "version": "1.9.1"
 }

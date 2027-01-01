@@ -10,6 +10,8 @@
 - 每个角色一个 App，共三个，依次按[第一次创建](#第一次创建-app)完成。App 已经有了，只想多用一个仓库时，直接看[给已有的 App 增加仓库](#给已有的-app-增加仓库)。
 - 下文的 `ORG` 是组织名。App 建在个人账号下时，从个人的 **Settings** 进入同名菜单。
 
+用 `lead merge` 执行 squash 合并时，目标分支上合并提交的作者显示为创建 PR 的 App。接入前核对项目的署名要求。
+
 ### 检查工具
 
 角色入口调用 Git、GitHub CLI（`gh`）和 OpenSSL。把它们装在系统或 Homebrew 的标准目录里。GitHub CLI 的个人登录由用户自行决定，角色命令用对应 App 的身份。 [Git](https://git-scm.com/install/) · [GitHub CLI](https://cli.github.com/) · [OpenSSL](https://openssl-library.org/source/)
@@ -135,7 +137,7 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 
 ## 草稿放行
 
-项目需要在主管放行后才运行完整 CI 时，在检出根目录的 `.agent-control/github/drafts.json` 设置 `enabled` 为 `true`。默认值为 `false`。各角色使用相同配置。更新旧安装用 `agent-control apps update github`，原状态库接续使用。
+项目需要在主管放行后才运行完整 CI 时，在检出根目录的 `.agent-control/github/drafts.json` 设置 `enabled` 为 `true`。默认值为 `false`。各角色使用相同配置。主管监听启动时读取此文件，改动后按[启动与重启](listener.md#启动与重启)用原状态库重启主管监听。角色操作命令每次运行时读取。
 
 ```json
 {"enabled": true, "start_timeout_seconds": 600}
@@ -150,6 +152,8 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 必需检查以放行后新触发的运行作为依据，其中通过和跳过都算通过。重跑草稿阶段的工作流仍属于旧运行。必需检查未报告时，退回后重新放行，或推送新提交后重新送审。仍在运行的检查组可能还有任务尚未创建。达到 `start_timeout_seconds` 时，缺失的检查在没有运行中的工作后通知主管。
 
 每个 PR 放行后至少要有一项检查实际报告。工作流按路径过滤时，若改动未命中任何路径，可能没有运行报告，合并会持续判为缺失。配置至少一项覆盖所有放行 PR 的检查。
+
+一直等不到检查时，从目标检出运行 `gh pr view N --json mergeable,isDraft,statusCheckRollup`，也可查看 PR 页面的合并区。把 `N` 换成 PR 编号。若 `mergeable` 为 `UNKNOWN`，等 GitHub 算出结果再核对。目标分支有冲突时，`mergeable` 为 `CONFLICTING`，GitHub Actions 的 `pull_request` 工作流不会触发，可能一直没有检查结果。主管让实现者在功能分支解决冲突后重新送审，按新头审核、放行，再核对新一轮检查。符合[同步条件](github-skills.md#update-base)时用同步流程。 [GitHub 工作流排错](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows#triggering-event-conditions)
 
 目标分支要求 PR 保持最新时，主管按角色流程申请同步。下一次送审仍在草稿上，审核者确认新头后由主管放行。普通模式使用相同的角色命令和新头审核。 [同步目标分支](github-skills.md#update-base)
 
@@ -190,10 +194,10 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
    (umask 077; set -C; mkdir -p "$key_dir" && openssl rand -hex 32 > "$key_dir/webhook.secret")
    ```
 
-2. 在两个终端分别启动接收器与 HTTPS 隧道。把 `YOUR-DOMAIN` 换成实际隧道域名。从同一项目的检出启动接收器和角色监听。
+2. 在两个终端分别启动接收器与 HTTPS 隧道。把 `YOUR-DOMAIN` 换成实际隧道域名。从同一项目的检出启动接收器和角色监听。默认端口为 `8080`。沿用其他端口时，把两条命令中的 `8080` 都换成同一个端口。
 
    ```sh
-   agent-control apps run github webhook
+   agent-control apps run github webhook --port 8080
    ```
 
    ```sh
@@ -202,4 +206,4 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 
 3. 在为本机选定的 App 上启用 Webhook。把 **Webhook URL** 设为 `https://YOUR-DOMAIN/webhook`，**Content type** 设为 `application/json`。在本机编辑器打开刚生成的 `webhook.secret`，复制十六进制字符串本身并粘贴到 App 的 **Secret** 字段。主管或实现者 App 订阅 **Issues**、**Pull request**、**Pull request review**。为评论唤醒启用 **Issue comment** 和 **Pull request review comment**。审核者 App 同时订阅 **Pull request** 和 **Pull request review**。保存后在 **Recent deliveries** 检查 `ping` 是否返回 `204`。 [创建 Webhook](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks) · [验证投递签名](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
-接收器绑定 `127.0.0.1:8080`，限制请求体为 1 MiB、读取时间为 5 秒。有效投递通过本地信号唤醒同一用户、同一仓库的角色监听。GitHub 不会自动重投失败的投递，监听仍按 60 秒查询兜底。 [失败投递处理](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
+接收器绑定 `127.0.0.1` 的所选端口，限制请求体为 1 MiB、读取时间为 5 秒。有效投递通过本地信号唤醒同一用户、同一仓库的角色监听。GitHub 不会自动重投失败的投递，监听仍按 60 秒查询兜底。 [失败投递处理](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)

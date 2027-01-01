@@ -10,7 +10,7 @@ agent-control apps run github setup-check
 
 在 `apps.json` 填写自己的三角色 GitHub App 的 slug 和 Client ID，将 App 安装到目标仓库，并放置对应私钥。按[GitHub App 配置](app-setup.md)核对权限和仓库安装范围。私钥和 Webhook 密钥由部署者管理。默认目录为 `~/.config/github-app-priv-key/`，既有部署可以通过 `AGENT_CONTROL_KEYS` 继续使用原目录。
 
-角色流程和 Skill 位于本目录。主管用 `create` 将 Issue 放入队列，用 `ready` 开放下一项。讨论通知使用原有监听，新配置第一次运行时开始跟踪评论。打开目标仓库的 Agent 会话，按[运行监听](listener.md)启动自己的角色。计划接续旧会话时，沿用同一状态文件。
+角色流程和 Skill 位于本目录。主管用 `create` 将 Issue 放入队列，用 `ready` 开放下一项。打开目标仓库的 Agent 会话，按[运行监听](listener.md)启动自己的角色。接手现有部署时按[迁移步骤](#从旧配置迁移)选择状态文件。
 
 ## 安装后的版本管理
 
@@ -28,6 +28,14 @@ agent-control apps run github setup-check
 ```
 
 私钥和 Webhook 密钥保存在仓库外。按 [已打开会话的密钥目录](listener.md#已打开会话的密钥目录)设置运行环境。
+
+## 项目规则与模板
+
+目标仓库的 `AGENTS.md` 规定该项目的目标分支、送审前检查和审核要求，项目规则优先于通用模板。要改变各角色何时做什么，修改本目录的 `lead.md`、`implementer.md`、`reviewer.md` 和 `events.json`。处理做法放在 `github-skills.md`，也可引用本项目已有的 Skill。
+
+已有角色文档可以保留，在本目录的角色流程中合入其规则或链接到它们。接续已有状态库时保留活跃流程的步骤编号、标题和引用。仓库普通标签继续使用。在 `labels.json` 保留应用要求的六个 `status:` 名称和含义，可采用仓库现有的颜色及描述。接入时先由主管核对旧状态标签如何对应这些状态。[标签设置](app-setup.md#创建仓库标签)
+
+首次安装遇到已有的同名文件时，先备份到其他目录，再生成带有 `.installed.json` 的普通配置文件并合入项目内容。已有安装记录时用 `apps update github`，项目和模板同时改过的文件按[更新 GitHub 应用](#更新-github-应用)合并。
 
 ## 安装及权限检查
 
@@ -57,10 +65,57 @@ Codex 会话需要公开的 [codex-monitor](https://github.com/ccx-lang/codex-mo
 
 ## 从旧配置迁移
 
-1. 记下原监听的角色、状态库绝对路径和启动所在的会话，用原命令的 `pending` 核对未完成待办。Codex 部署同时核对原监控的转送日志。若在新会话接手，把未完成待办交给新会话。
-2. 升级工具包，运行 `agent-control apps list` 确认应用版本。首次切换时从目标检出根目录运行 `agent-control apps install github`，把旧配置中实际改过的流程、Skill、事件表、App 身份及标签合并到安装目录。保留步骤编号、标题及引用文件名。若现有安装目录是符号链接，先移到本机备份位置，再用安装命令生成普通文件和 `.installed.json`。已经有安装记录的项目用 `agent-control apps update github` 更新。
-3. 沿用原私钥与 Webhook 密钥，按[密钥目录说明](listener.md#已打开会话的密钥目录)设置环境。运行 `agent-control apps run github setup-check --role ROLE`，用实际角色替换 `ROLE`。已有 Webhook 接收器按[可选的 Webhook 唤醒](app-setup.md#可选的-webhook-唤醒)换成安装版命令，沿用原密钥、端口和转送地址。
-4. 按[启动与重启](listener.md#启动与重启)停止原监听，确认 `agent-control apps run github role ROLE status --state STATE` 返回 `running: false`。用安装版 `watch --state STATE --no-recovery` 接续，`STATE` 使用原状态库的绝对路径。原待办和查询进度留在状态库，待发通知照常投递，已通知的待办跳过启动恢复提示。核对就绪状态和 `pending` 后，再整理已备份的旧配置。
+1. 清点开放的 Issue、PR、当前头提交和未完成工作，记录原工具版本、启动命令、角色、会话、状态文件和 Webhook 设置。用原工具核对未完成待办。切换会话时同时核对原监控的转送日志。
+2. 停止同一目标仓库的全部旧监听及相应 Webhook 接收器，确认退出后[备份配置和状态](#备份状态)，再准备新部署。同一仓库始终只运行一种协作工具。
+3. 在目标检出运行 `agent-control apps install github`，按[项目规则与模板](#项目规则与模板)合入已有流程、标签和 App 配置。旧协作目录或链接形式的安装目录先移到备份位置。已有安装记录时按[更新 GitHub 应用](#更新-github-应用)处理。继续使用原有 App 时沿用密钥。接续 Webhook 时按[接收器说明](app-setup.md#可选的-webhook-唤醒)配置原端口和转送地址。
+4. 按下方选择状态文件。从目标检出运行 `agent-control apps run github setup-check`，各角色按[启动与重启](listener.md#启动与重启)确认就绪并用 `pending` 核对待办。
+
+### 备份状态
+
+将配置和状态备份到仓库外。原工具有自己的备份方法时按它的说明处理。备份 SQLite 时，可在新建的备份目录执行 `sqlite3 "$STATE" '.backup lead.sqlite3'`。将 `STATE` 设为原库的绝对路径，每个角色使用各自的备份文件名。
+
+### 从早期 agent-control 接续
+
+使用原角色状态库的绝对路径。相同角色和原流程的待办与查询进度留在库中。应用按[计划重启的方式](listener.md#启动与重启)使用 `--no-recovery` 接续，待发通知照常发送。
+
+### 从其他工具接手
+
+- 为每个角色使用新的状态库，单独归档原工具的状态。主管按清点记录重新确认未完成工作，在 GitHub 逐项核对状态标签，再按队列派发。原工具的任务 ID 和执行进度需要人工交接。旧 Issue 的领取记录属于原账号，继续交给新实现者时按新流程领取。
+- 其他账号开的 PR 无法通过实现者 App 的 `submit` 或 `submit-update` 接续。可在切换前用旧工具收尾，或切换后由原作者和维护者手工处理。若要纳入新流程，把原改动带到新的功能分支，由实现者 App 开替代 PR，链接原 PR 和讨论，再由当前审核者 App 审核。主管核对替代关系后安排收尾。
+- 新库以评论源首次成功查询的时间为起点。用 `act ROLE inspect N` 查看对应事项的讨论和审核，人工交接首次成功查询前仍未处理的评论。
+
+## 安装指定版本
+
+使用 uv 安装，先将命令中的 `COMMIT` 改为要部署的完整 Git 提交号。替换运行中的版本前按[更新步骤](#更新-github-应用)停监听。
+
+```sh
+uv tool install --reinstall 'git+https://github.com/ccx-lang/agent-control@COMMIT'
+agent-control --version
+agent-control apps list
+"$(uv tool dir)/agent-control/bin/python" -c 'from importlib.metadata import distribution; print(distribution("agent-control").read_text("direct_url.json"))'
+```
+
+`agent-control --version` 显示框架版本，`apps list` 显示工具包内的 GitHub 应用版本，项目 `.agent-control/github/.installed.json` 记录当前模板版本。从 Git 安装时，最后一条命令输出的 `vcs_info.commit_id` 是实际安装的提交。版本号相同的提交也用它区分。切换或回退前记录该提交。 [uv 命令说明](https://docs.astral.sh/uv/reference/cli/#uv-tool-install)
+
+## 更新 GitHub 应用
+
+1. 记下当前工具提交、每个受影响仓库的角色、状态路径及 `pending`。按[启动与重启](listener.md#启动与重启)停止所有使用该工具环境的监听及相应 Webhook 接收器。确认退出后[备份配置和状态](#备份状态)，配置备份中包含 `.installed.json`。
+2. 按[安装指定版本](#安装指定版本)切换工具包，并核对工具版本。从各目标检出运行 `agent-control apps update github`。如果工具按未固定提交的来源安装，也可用 `uv tool upgrade agent-control`。
+3. 如有冲突，导出新版模板并把需要的内容合入项目文件，再明确确认合并。以下以 `github-skills.md` 为例，多文件分别指定 `--accept-merged`。运行 `agent-control apps run github setup-check` 和 `agent-control apps run github test` 做启动前检查。
+
+   ```sh
+   agent-control apps template github github-skills.md > github-skills.incoming.md
+   # 将需要的内容合入 .agent-control/github/github-skills.md 后执行
+   agent-control apps update github --accept-merged github-skills.md
+   ```
+
+4. 启动相应 Webhook 接收器，用原绝对状态路径按[计划重启](listener.md#启动与重启)接续监听，核对就绪状态和未完成待办。
+
+## 回到原部署
+
+先记录新部署尚未完成的工作，停止该仓库的新监听和 Webhook 接收器，确认退出并保留新配置与状态。回到早期 agent-control 时，若多个仓库共用这个工具环境，先按[更新步骤](#更新-github-应用)停止该环境的监听及接收器。用[安装指定版本](#安装指定版本)重装原提交，并使用与它配套的配置和 `.installed.json` 备份。模板更新命令只支持向前更新。恢复从旧工具切换前的部署时，用原工具版本、配置、状态和启动命令。
+
+恢复原状态库或切换前的一致性备份。新工具运行期间发布的评论、标签、PR 和提交仍在 GitHub。按当前远端状态核对交接清单，启动原接收器和监听，用原工具确认未完成待办。将新库保留下来供后续重新接续。
 
 ## 使用内容过滤器的仓库
 
