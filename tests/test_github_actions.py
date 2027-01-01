@@ -50,7 +50,7 @@ class FakeGitHub:
                               "created_at": "2026-12-31T00:00:02Z", **fields})
 
     def api(self, role, method, path, body=None):
-        path = path.split("?")[0]
+        path, _, query = path.partition("?")
         if path == "graphql":
             return self.graphql(role, body)
         if method != "GET":
@@ -59,12 +59,15 @@ class FakeGitHub:
         if (method, path) == ("GET", ""):
             return {"default_branch": "main"}
         if (method, path) == ("GET", "/issues"):
-            return [item for item in self.items.values() if item["state"] == "open"]
+            return [item for item in self.items.values() if item["state"] == "open" or "state=all" in query]
         if (method, path) == ("GET", "/issues/2/timeline"):
             return self.timeline
         if (method, path) == ("POST", "/issues"):
-            self.items[3] = {**self.items[1], "number": 3, "labels": [{"name": name} for name in body.get("labels", [])]}
-            return self.items[3]
+            number = max(self.items.keys() | {2}) + 1
+            self.items[number] = {"number": number, "state": "open", "title": body["title"], "body": body["body"],
+                                  "user": {"login": bot(role)}, "labels": []}
+            self.comments[number] = []
+            return self.items[number]
         if (method, path) == ("GET", "/pulls"):
             return [self.pull()] if 2 in self.items and self.items[2]["state"] == "open" else []
         if (method, path) == ("POST", "/pulls"):
@@ -102,7 +105,7 @@ class FakeGitHub:
             if method == "GET":
                 return self.reviews
             state = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[body["event"]]
-            return self.review(role, state, body["commit_id"])
+            return self.review(role, state, body["commit_id"], body["body"])
         if path == "/pulls/2/merge":
             assert body["sha"] == self.head
             self.merged = True
@@ -123,15 +126,18 @@ class FakeGitHub:
         return {**self.items[2], "merged": self.merged, "base": {"ref": base},
                 "head": {"sha": self.head, "ref": "feat/topic", "repo": {"full_name": REPO.title()}}}
 
-    def review(self, role, state, commit):
+    def review(self, role, state, commit, body=None):
         entry = {"id": len(self.reviews) + 500, "user": {"login": bot(role) if role in {"lead", "reviewer"} else role},
                  "state": state, "commit_id": commit, "submitted_at": "2026-12-31T00:00:02Z"}
+        if body is not None:
+            entry["body"] = body
         self.reviews.append(entry)
         self.event("reviewed", **{**entry, "state": state.lower()})
 
     def graphql(self, role, body):
         if "mutation" in body["query"]:
             next(entry for entry in self.threads if entry["id"] == body["variables"]["id"])["isResolved"] = True
+            self.writes.append((role, "POST", "graphql", body))
             return None
         return {"data": {"repository": {"pullRequest": {"reviewThreads": {
             "pageInfo": {"hasNextPage": self.more_threads}, "nodes": self.threads}}}}}
@@ -166,6 +172,7 @@ class GitHubActionTest(unittest.TestCase):
         self.real_run = self.module.run
         for module, name, value in ((act, "REPO", REPO), (act, "api", self.hub.api), (act, "run", self.hub.run),
                                     (act, "git", self.git), (act, "verify_checkout", lambda directory: None),
+                                    (act, "state_path", lambda args: checkout / f"{args.role}.sqlite3"),
                                     (act, "environment", lambda role: {"GH_TOKEN": role}),
                                     (subprocess, "run", self.push)):
             patcher = patch.object(module, name, value)
@@ -524,7 +531,9 @@ class GitHubActionTest(unittest.TestCase):
         self.act("lead", "cancel", 1)
 
         self.assertEqual(self.hub.status(1), ["status:in-progress"])
-        self.assertEqual(self.hub.comments[1][-1], {"user": {"login": bot("lead")}, "body": self.module.handoff_text("撤回原因\n\n说明")})
+        note = self.hub.comments[1][-1]
+        self.assertEqual(note["user"], {"login": bot("lead")})
+        self.assertEqual(self.module.without_marker(note["body"]), self.module.handoff_text("撤回原因\n\n说明"))
         self.assertEqual(len(self.hub.comments[1]), 2)
 
     def test_cancel_returned_pull_closes_it_and_keeps_label_until_stop(self):
@@ -589,9 +598,118 @@ class GitHubActionTest(unittest.TestCase):
 
     def test_comment_keeps_the_status(self):
         self.act("implementer", "comment", 1)
-        self.assertEqual(self.hub.comments[1][-1]["body"], "说明")
+        self.assertEqual(self.module.without_marker(self.hub.comments[1][-1]["body"]), "说明")
         self.assertEqual(self.hub.status(1), ["status:ready"])
         self.act("reviewer", "comment", 1, refused="on pull requests only")
+
+    def test_retries_role_actions_after_losing_each_write_response(self):
+        def clear_label():
+            self.hub.items[1]["labels"] = [{"name": "bug"}]
+
+        def returned():
+            self.opened()
+            self.act("lead", "return", 2)
+            self.hub.local = "b" * 40
+
+        def blocked():
+            self.act("implementer", "block", 1)
+
+        def withdrawn():
+            self.act("implementer", "claim", 1, body=False)
+            self.act("lead", "cancel", 1)
+
+        def releasable():
+            self.approved()
+            self.hub.thread(PROJECT["reviewer"]["slug"])
+
+        cases = [
+            (None, ("lead", "create", "--title", "Another issue"), True),
+            (clear_label, ("lead", "ready", 1), False),
+            (None, ("lead", "take-back", 1), False),
+            (None, ("implementer", "claim", 1), False),
+            (lambda: self.act("implementer", "claim", 1, body=False),
+             ("implementer", "open", 1, "--base", "main", "--title", "feat: Topic"), True),
+            (returned, ("implementer", "submit", 2), True),
+            (self.opened, ("reviewer", "approve", 2, "--head", "a" * 40), True),
+            (self.opened, ("reviewer", "request-changes", 2, "--head", "a" * 40), True),
+            (None, ("lead", "comment", 1), True),
+            (self.opened, ("lead", "return", 2), True),
+            (releasable, ("lead", "release", 2), False),
+            (lambda: (self.approved(), self.act("lead", "release", 2, body=False)), ("lead", "merge", 2), True),
+            (None, ("implementer", "block", 1), True),
+            (blocked, ("lead", "unblock", 1, "--to", "ready"), True),
+            (None, ("lead", "cancel", 1), True),
+            (withdrawn, ("implementer", "stop", 1), True),
+        ]
+
+        def prepare(setup):
+            self.hub.__init__()
+            self.hub.local = self.hub.head
+            if setup is not None:
+                setup()
+
+        def observed():
+            return ({n: (row["state"], self.hub.status(n)) for n, row in self.hub.items.items()},
+                    {n: len(comments) for n, comments in self.hub.comments.items()},
+                    len(self.hub.reviews), self.hub.merged, self.hub.head, self.hub.branches.copy(),
+                    [thread["isResolved"] for thread in self.hub.threads],
+                    sum((method, path) == ("PUT", f"{BASE}/pulls/2/merge")
+                        for _, method, path, _ in self.hub.writes))
+
+        real_api = self.hub.api
+        for setup, command, body in cases:
+            prepare(setup)
+            offset = len(self.hub.writes)
+            expected = self.act(*command, body=body)
+            write_count = len(self.hub.writes) - offset
+            expected_state = observed()
+            for index in range(1, write_count + 1):
+                with self.subTest(action=command[1], after_write=index):
+                    prepare(setup)
+                    reached = len(self.hub.writes) + index
+
+                    def lose_response():
+                        if len(self.hub.writes) == reached:
+                            raise OSError("network interrupted after write")
+
+                    def api(role, method, path, payload=None):
+                        before = len(self.hub.writes)
+                        result = real_api(role, method, path, payload)
+                        if len(self.hub.writes) != before:
+                            lose_response()
+                        return result
+
+                    def push(*args, **kwargs):
+                        result = self.push(*args, **kwargs)
+                        lose_response()
+                        return result
+
+                    arguments = list(map(str, command))
+                    if body:
+                        arguments += ["--body-file", str(self.text)]
+                    with patch.object(self.module, "api", api), patch("subprocess.run", push), redirect_stderr(StringIO()) as err:
+                        self.assertEqual(self.module.main(arguments), 1)
+                    self.assertIn("network interrupted after write", err.getvalue())
+                    self.assertEqual(self.act(*command, body=body), expected)
+                    self.assertEqual(observed(), expected_state)
+
+    def test_same_comment_can_be_sent_again_after_a_successful_retry(self):
+        command = ("lead", "comment", "1")
+        api = self.hub.api
+
+        def lose_response(role, method, path, body=None):
+            result = api(role, method, path, body)
+            if method == "POST":
+                raise OSError("response lost")
+            return result
+
+        with patch.object(self.module, "api", lose_response), redirect_stderr(StringIO()) as err:
+            self.assertEqual(self.module.main([*command, "--body-file", str(self.text)]), 1)
+        self.assertIn("response lost", err.getvalue())
+        self.act(*command)
+        self.assertEqual(len(self.hub.comments[1]), 1)
+        self.act(*command)
+        self.assertEqual(len(self.hub.comments[1]), 2)
 
     def test_empty_text_is_refused(self):
         self.text.write_text(" \n", encoding="utf-8")

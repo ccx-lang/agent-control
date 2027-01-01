@@ -656,12 +656,15 @@ class GitHubConfigurationTest(unittest.TestCase):
         hub.items[1].update(issue(1, "bug", "status:ready"))
         def api(role, method, path, body=None):
             if (role, method, path) == ("lead", "PATCH", f"repos/{DEFAULT_REPO}/issues/1"):
-                act.claim(act.parse(["implementer", "claim", "1"]))
+                self.assertEqual(act.main(["implementer", "claim", "1"]), 0)
             return deepcopy(hub.api(role, method, path, body))
 
-        with patch.multiple(act, api=api, REPO=DEFAULT_REPO), patch.object(github_app, "APPS", PROJECT, create=True), \
-                patch.object(sys, "stdin", StringIO("撤回")):
-            act.cancel(act.parse(["lead", "cancel", "1", "--body-file", "-"]))
+        with TemporaryDirectory() as directory, patch.multiple(act, api=api, REPO=DEFAULT_REPO,
+                verify_checkout=lambda checkout: None,
+                state_path=lambda args: Path(directory) / f"{args.role}.sqlite3"), \
+                patch.object(github_app, "APPS", PROJECT, create=True), patch.object(sys, "stdin", StringIO("撤回")), \
+                redirect_stdout(StringIO()):
+            self.assertEqual(act.main(["lead", "cancel", "1", "--body-file", "-"]), 0)
 
         timeline = [label_event(1, "status:in-progress"),
                     {"event": "closed", "id": 2, "created_at": "2026-12-29T18:00:02Z"}]

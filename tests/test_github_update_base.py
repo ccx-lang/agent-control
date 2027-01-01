@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -69,6 +70,7 @@ class UpdateBaseTest(unittest.TestCase):
         self.act = act
         for module, name, substitute in (
             (act, "REPO", REPO), (act, "api", self.hub.api), (act, "login", bot),
+            (act, "state_path", lambda args: self.root / f"{args.role}.sqlite3"),
             (act, "environment", lambda role: {}), (act, "verify_checkout", lambda project: None),
             (act, "run", self.hub.run), (subprocess, "run", self.transport),
             (draft_release, "reader", lambda repository, role: self.hub.read),
@@ -173,6 +175,28 @@ class UpdateBaseTest(unittest.TestCase):
         self.advance_base()
         self.request_update()
         self.assertFalse(self.hub.items[2]["draft"])
+
+    def test_submit_update_recovers_after_review_label_response_is_lost(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.git("rebase", "main")
+        upstream = self.hub.base_head
+        real_api = self.hub.api
+
+        def lose_response(role, method, endpoint, body=None):
+            result = real_api(role, method, endpoint, body)
+            if (method, endpoint) == ("PUT", f"{BASE}/issues/2/labels"):
+                raise OSError("review label response lost")
+            return result
+
+        with patch.object(self.act, "api", lose_response):
+            self.action("implementer", "submit-update", 2, text="Rebased", error="review label response lost")
+        writes = self.hub.writes[:]
+        result = json.loads(self.action("implementer", "submit-update", 2, text="Rebased"))
+        self.assertEqual(result["status"], "status:review")
+        self.assertEqual(self.hub.writes, writes)
+        self.assertEqual(self.hub.base_head, upstream)
 
     def test_update_before_release_requires_reviewer_approval_of_current_round_and_head(self):
         self.open_for_review(draft=True)
@@ -337,13 +361,21 @@ class UpdateBaseTest(unittest.TestCase):
         self.assertEqual(len(self.hub.comments[2]), 1)
         self.git("rebase", "main")
         rebased = self.git("rev-parse", "HEAD")
-        with patch.object(self.act, "comment_once", side_effect=self.act.Refused("connection lost")):
+        real_api = self.hub.api
+
+        def fail_before_comment(role, method, path, body=None):
+            if (method, path) == ("POST", f"{BASE}/issues/2/comments"):
+                raise OSError("connection lost")
+            return real_api(role, method, path, body)
+
+        with patch.object(self.act, "api", fail_before_comment):
             self.action("implementer", "submit-update", 2, text="Rebased", error="connection lost")
         self.assertEqual(self.hub.head, rebased)
         self.assertEqual(self.hub.status(2), ["status:changes"])
         pushes = len(self.pushes)
         self.action("implementer", "submit-update", 2, text="Rebased")
         self.assertEqual(len(self.pushes), pushes)
+        self.assertEqual(len(self.hub.comments[2]), 2)
         self.assertEqual(self.hub.status(2), ["status:review"])
 
     def test_submit_rejects_a_rebase_onto_a_target_that_advanced_again(self):

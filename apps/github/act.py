@@ -17,6 +17,7 @@ import time
 from urllib.parse import quote
 
 from . import draft_release
+from .action_retry import action_attempt, without_marker
 from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
                          login, review_boundary, tool, verify_checkout, withdrawal_label)
 
@@ -125,15 +126,73 @@ def inspect(args):
     return result
 
 
-def set_status(args, raw, status):
+def status_labels(raw):
+    return [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
+
+
+def expect_status(args, raw, status, result):
+    head = raw.get("head")
+    args.attempt.save(final={"number": raw["number"], "state": raw["state"],
+                             "before": status_labels(raw), "status": status,
+                             "head": head["sha"] if isinstance(head, dict) else head,
+                             "merged": args.action == "merge", "result": result})
+
+
+def confirmed_result(args):
+    post = args.attempt.record.get("final_post")
+    if post and published(args, post["path"]):
+        return args.number, post["result"]
+    final = args.attempt.record.get("final")
+    if not final:
+        return None
+    number = final["number"]
+    raw = api(args.role, "GET", f"repos/{REPO}/issues/{number}")
+    statuses = status_labels(raw)
+    expected = [final["status"]] if final["status"] else []
+    require(raw["state"] == final["state"] and statuses in (expected, final["before"]),
+            f"#{number} changed after {args.action}; inspect it and follow its current status")
+    if final["head"] or final["merged"]:
+        pull_request = api(args.role, "GET", f"repos/{REPO}/pulls/{number}")
+        require((not final["head"] or pull_request["head"]["sha"] == final["head"])
+                and (not final["merged"] or pull_request["merged"]),
+                f"#{number} changed after {args.action}; inspect the current head before continuing")
+    return (number, final["result"]) if statuses == expected else None
+
+
+def set_status(args, raw, status, *, finish=True, result=None):
+    if finish:
+        expect_status(args, raw, status, result if result is not None else status)
     # One request replaces the label, so that no listener sees two status labels or none.
     labels = [label["name"] for label in raw["labels"] if not label["name"].startswith("status:")]
     api(args.role, "PUT", f"repos/{REPO}/issues/{raw['number']}/labels", {"labels": [*labels, *([status] if status else [])]})
 
 
-def comment(args, text, number=None, *, notify=False):
+def published(args, path):
+    marker = args.attempt.marker
+    return next((entry for entry in api(args.role, "GET", path)
+                 if (entry.get("user") or {}).get("login") == login(args.role)
+                 and marker in (entry.get("body") or "").splitlines()), None)
+
+
+def publish(args, path, fields, *, lookup=None, final=None):
+    lookup = lookup or f"{path}?per_page=100"
+    if args.attempt.resuming:
+        if entry := published(args, lookup):
+            return entry
+    if final is None:
+        args.attempt.save()
+    else:
+        args.attempt.save(final_post={"path": lookup, "result": final[0]})
+    suffix = f"\n\n{HANDOFF_MARKER}"
+    text = fields["body"].removesuffix(suffix) + f"\n\n{args.attempt.marker}"
+    if fields["body"].endswith(suffix):
+        text += suffix
+    return api(args.role, "POST", path, {**fields, "body": text})
+
+
+def comment(args, text, number=None, *, notify=False, final=None):
     body = text if notify else handoff_text(text)
-    api(args.role, "POST", f"repos/{REPO}/issues/{number or args.number}/comments", {"body": body})
+    publish(args, f"repos/{REPO}/issues/{number or args.number}/comments", {"body": body}, final=final)
 
 
 def handoff_text(text):
@@ -210,8 +269,9 @@ def push(args, base=None, *, update=None):
 
 
 def create(args):
-    raw = api(args.role, "POST", f"repos/{REPO}/issues",
-              {"title": args.title, "body": read_text(args.body_file)})
+    path = f"repos/{REPO}/issues"
+    raw = publish(args, path, {"title": args.title, "body": args.text},
+                  lookup=f"{path}?state=all&creator={quote(login(args.role), safe='')}&per_page=100")
     return raw["number"], None
 
 
@@ -242,7 +302,8 @@ def require_issue_slot(args):
 
 
 def take_back(args):
-    item(args, "issue", "status:ready")
+    raw = item(args, "issue", "status:ready")
+    expect_status(args, raw, None, None)
     label = quote("status:ready", safe="")
     remaining = api(args.role, "DELETE", f"repos/{REPO}/issues/{args.number}/labels/{label}") or []
     require(not any(row["name"].startswith("status:") for row in remaining),
@@ -279,16 +340,8 @@ def set_draft(args, raw, draft):
     require(result.get("headRefOid") == expected, "the PR head changed during the draft change")
 
 
-def comment_once(args, text, number=None):
-    comments = api(args.role, "GET", f"repos/{REPO}/issues/{number or args.number}/comments?per_page=100")
-    if not any(entry.get("body") == handoff_text(text) and (entry.get("user") or {}).get("login") == login(args.role)
-               for entry in comments):
-        comment(args, text, number)
-
-
 def open_pull(args):
     item(args, "issue", "status:in-progress")
-    body = read_text(args.body_file)
     branch = git("branch", "--show-current")
     require(branch, "switch to a feature branch; HEAD is detached")
     owner = REPO.split("/")[0]
@@ -307,7 +360,7 @@ def open_pull(args):
             require(raw["base"]["ref"] == args.base, "the PR targets a different base branch")
             set_draft(args, raw, True)
     push(args, args.base)
-    fields = {"title": args.title, "head": branch, "base": args.base, "body": f"Closes #{args.number}\n\n{body}"}
+    fields = {"title": args.title, "head": branch, "base": args.base, "body": f"Closes #{args.number}\n\n{args.text}"}
     if args.release_timeout:
         fields["draft"] = True
     raw = existing[0] if existing else api(args.role, "POST", f"repos/{REPO}/pulls", fields)
@@ -320,7 +373,6 @@ def submit(args):
     raw = pull(args, *statuses)
     require(raw["user"]["login"] == login(args.role), f"#{args.number} was not opened by {login(args.role)}")
     require(git("branch", "--show-current") == raw["branch"], f"switch to {raw['branch']}, the branch of #{args.number}")
-    text = read_text(args.body_file)
     if args.release_timeout:
         if raw["status"] == "status:review":
             require(raw["head"] == git("rev-parse", "HEAD"), "the PR is under review; wait for a return before pushing")
@@ -328,8 +380,8 @@ def submit(args):
             return args.number, "status:review"
         set_draft(args, raw, True)
     _, head = push(args)
-    (comment_once if args.release_timeout else comment)(args, f"头提交：{head}\n\n{text}")
-    set_status(args, raw, "status:review")
+    comment(args, f"头提交：{head}\n\n{args.text}")
+    set_status(args, {**raw, "head": head}, "status:review")
     return args.number, "status:review"
 
 
@@ -339,14 +391,12 @@ def review(args):
     require(not args.release_timeout or raw["draft"], "the PR must be a draft during review; ask the lead to return it")
     require(raw["head"] == args.head, f"the head is now {raw['head']}; review that commit")
     event = "APPROVE" if args.action == "approve" else "REQUEST_CHANGES"
-    body = {"event": event, "commit_id": args.head, "body": handoff_text(read_text(args.body_file))}
-    if args.action == "request-changes" and args.comments:
-        comments = json.loads(input_file(args.comments).read_text(encoding="utf-8"))
-        require(isinstance(comments, list) and all(isinstance(row, dict) and isinstance(row.get("body"), str)
-                                                 for row in comments), "--comments must contain objects with body text")
-        body["comments"] = [{**row, "body": handoff_text(row["body"])} for row in comments]
-    api(args.role, "POST", f"repos/{REPO}/pulls/{args.number}/reviews", body)
-    return args.number, f"{event}; the lead continues"
+    body = {"event": event, "commit_id": args.head, "body": handoff_text(args.text)}
+    if args.inline is not None:
+        body["comments"] = [{**row, "body": handoff_text(row["body"])} for row in args.inline]
+    status = f"{event}; the lead continues"
+    publish(args, f"repos/{REPO}/pulls/{args.number}/reviews", body, final=(status,))
+    return args.number, status
 
 
 def send_back(args):
@@ -354,14 +404,11 @@ def send_back(args):
     if args.release_timeout:
         statuses += ("status:changes",)
     raw = pull(args, *statuses)
-    text = read_text(args.body_file)
     if args.release_timeout:
         set_draft(args, raw, True)
         if raw["status"] == "status:changes":
             return args.number, "status:changes"
-        comment_once(args, text)
-    else:
-        comment(args, text)
+    comment(args, args.text)
     set_status(args, raw, "status:changes")
     return args.number, "status:changes"
 
@@ -427,8 +474,8 @@ def request_update(args):
                "approval": approval}
     if args.release_timeout:
         set_draft(args, raw, True)
-    comment_once(args, f"请将已审核的提交 `{raw['head']}` 同步到目标分支 `{raw['base']}`，并用 `submit-update` 送审。"
-                 f"\n\n{UPDATE_REQUEST}{json.dumps(request, separators=(',', ':'))} -->")
+    comment(args, f"请将已审核的提交 `{raw['head']}` 同步到目标分支 `{raw['base']}`，并用 `submit-update` 送审。"
+            f"\n\n{UPDATE_REQUEST}{json.dumps(request, separators=(',', ':'))} -->")
     set_status(args, raw, "status:changes")
     return args.number, "status:changes"
 
@@ -447,7 +494,6 @@ def submit_update(args):
     base_head = target_head(args, raw["base"])
     require(git("--no-replace-objects", "merge-base", base_head, head) == base_head,
             f"fetch and rebase onto the current {raw['base']}")
-    text = read_text(args.body_file)
     diff = ("--no-replace-objects", "diff-tree", "--no-commit-id", "--raw", "--no-abbrev", "--no-renames", "-r", "-z")
     old_changes = git(*diff, old_base, before, "--", binary=True)
     new_changes = git(*diff, base_head, head, "--", binary=True)
@@ -466,9 +512,9 @@ def submit_update(args):
     approval = request.get("approval")
     previous_review = (f"\n- [原批准](https://github.com/{REPO}/pull/{args.number}#pullrequestreview-{approval})"
                        if approval else "")
-    comment_once(args, f"目标分支同步送审。{result}\n\n"
-                 f"- 原头提交 `{before}`，比较基准 `{old_base}`\n"
-                 f"- 新头提交 `{head}`，比较基准 `{base_head}`{previous_review}\n\n{text}")
+    comment(args, f"目标分支同步送审。{result}\n\n"
+            f"- 原头提交 `{before}`，比较基准 `{old_base}`\n"
+            f"- 新头提交 `{head}`，比较基准 `{base_head}`{previous_review}\n\n{args.text}")
     set_status(args, current, "status:review")
     return args.number, "status:review"
 
@@ -494,9 +540,9 @@ def release(args):
     if args.release_timeout and draft_release.preparation(timeline, login("lead"), raw["head"], raw["base"]) is None:
         read = draft_release.reader(REPO, args.role)
         checks = draft_release.commit_checks(read, raw["head"])
-        comment_once(args, draft_release.release_comment(raw["head"], raw["base"], cycle, checks))
+        comment(args, draft_release.release_comment(raw["head"], raw["base"], cycle, checks))
     if raw["status"] != "status:approved":
-        set_status(args, raw, "status:approved")
+        set_status(args, raw, "status:approved", finish=not args.release_timeout)
     if args.release_timeout:
         current = pull(args, "status:approved")
         require((current["head"], current["base"]) == (raw["head"], raw["base"]),
@@ -516,7 +562,6 @@ def require_checks(args, head):
 
 
 def merge(args):
-    text = read_text(args.body_file)
     detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
     if detail["merged"]:
         # The label goes last, so it marks a merge whose cleanup was interrupted.
@@ -542,12 +587,13 @@ def merge(args):
         else:
             require_checks(args, raw["head"])
         merged = api(args.role, "PUT", f"repos/{REPO}/pulls/{args.number}/merge", {
-            "merge_method": "squash", "sha": raw["head"], "commit_message": text,
+            "merge_method": "squash", "sha": raw["head"], "commit_message": args.text,
             "commit_title": f"{raw['title']} (#{args.number})"})
         require(not args.release_timeout or (merged or {}).get("merged") is True, "GitHub did not merge the PR")
-    for number in closed_issues(detail["body"]):
+    for number in dict.fromkeys(closed_issues(detail["body"])):
         issue = api(args.role, "GET", f"repos/{REPO}/issues/{number}")
-        set_status(args, issue, None)
+        if status_labels(issue):
+            set_status(args, issue, None, finish=False)
         if issue["state"] == "open":
             comment(args, f"已由 #{args.number} 完成，合并到 `{detail['base']['ref']}`。", number)
             api(args.role, "PATCH", f"repos/{REPO}/issues/{number}", {"state": "closed", "state_reason": "completed"})
@@ -558,21 +604,21 @@ def merge(args):
         branches = api(args.role, "GET", f"repos/{REPO}/git/matching-refs/heads/{quote(head['ref'])}")
         if any(ref["ref"] == f"refs/heads/{head['ref']}" and ref["object"]["sha"] == head["sha"] for ref in branches):
             api(args.role, "DELETE", f"repos/{REPO}/git/refs/heads/{quote(head['ref'])}")
-    set_status(args, detail, None)
+    set_status(args, {**detail, "state": "closed"}, None, result="merged")
     return args.number, "merged"
 
 
 def add_comment(args):
     raw = item(args, None)
     require(args.role != "reviewer" or raw["kind"] == "pull", "the reviewer comments on pull requests only")
-    comment(args, read_text(args.body_file), notify=True)
+    comment(args, args.text, notify=True, final=(raw["status"],))
     return args.number, raw["status"]
 
 
 def block(args):
     raw = item(args, None)
     require(raw["status"] not in {None, "status:blocked"}, f"#{args.number} has {raw['status'] or 'no status label'}")
-    comment(args, f"受阻，原状态 `{raw['status']}`。\n\n{read_text(args.body_file)}")
+    comment(args, f"受阻，原状态 `{raw['status']}`。\n\n{args.text}")
     set_status(args, raw, "status:blocked")
     return args.number, "status:blocked"
 
@@ -585,14 +631,14 @@ def unblock(args):
         require_issue_slot(args)
     elif args.release_timeout:
         set_draft(args, pull(args, "status:blocked"), True)
-    comment(args, read_text(args.body_file))
+    comment(args, args.text)
     set_status(args, raw, f"status:{args.to}")
     return args.number, f"status:{args.to}"
 
 
 def cancel(args):
     raw = item(args, None, allow_closed=True)
-    reason = f"撤回原因\n\n{read_text(args.body_file)}"
+    reason = f"撤回原因\n\n{args.text}"
     changes = {"state": "closed"}
     path = f"repos/{REPO}/issues/{args.number}"
     pull_request = raw["kind"] == "pull"
@@ -606,18 +652,20 @@ def cancel(args):
     if raw["state"] == "open" or awaiting_stop(raw):
         comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
         latest = comments[-1] if comments else {}
-        if (latest.get("user") or {}).get("login") != login(args.role) or latest.get("body") not in {reason, handoff_text(reason)}:
+        if ((latest.get("user") or {}).get("login") != login(args.role)
+                or without_marker(latest.get("body")) not in {reason, handoff_text(reason)}):
             comment(args, reason)
     if raw["state"] == "open":
         closed = api(args.role, "PATCH", path, changes)
         require(not pull_request or closed.get("merged") is False, f"#{args.number} is already merged")
         raw["labels"] = closed["labels"]
-    statuses = [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
+        raw["state"] = "closed"
+    statuses = status_labels(raw)
     keep = withdrawal_label(raw)
     if keep not in statuses:
         keep = None
     if statuses != ([keep] if keep else []):
-        set_status(args, raw, keep)
+        set_status(args, raw, keep, result="closed")
     return args.number, "closed"
 
 
@@ -628,17 +676,17 @@ def stop(args):
         detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
         pending = detail["state"] == "closed" and detail.get("merged") is False
     require(pending, f"#{args.number} is not awaiting acknowledgment of a withdrawal")
-    if args.body_file is not None:
-        note = f"停止确认\n\n{read_text(args.body_file)}"
+    if args.text is not None:
+        note = f"停止确认\n\n{args.text}"
         comments = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/comments?per_page=100")
         closed_at = raw.get("closed_at") or ""
         account = login(args.role)
-        posted = any(entry.get("body") == handoff_text(note)
+        posted = any(without_marker(entry.get("body")) == handoff_text(note)
                      and (entry.get("user") or {}).get("login") == account
                      and (entry.get("created_at") or "") >= closed_at for entry in comments)
         if not posted:
             comment(args, note)
-    set_status(args, raw, None)
+    set_status(args, raw, None, result="stopped")
     return args.number, "stopped"
 
 
@@ -699,6 +747,29 @@ def parse(arguments):
     return args
 
 
+def perform(args):
+    action = ACTIONS[args.action][1]
+    if args.action in {"inspect", "queue", "state-path"}:
+        return action(args)
+    body = getattr(args, "body_file", None)
+    args.text = read_text(body) if body is not None else None
+    args.inline = None
+    if comments := getattr(args, "comments", None):
+        args.inline = json.loads(input_file(comments).read_text(encoding="utf-8"))
+        require(isinstance(args.inline, list) and all(isinstance(row, dict) and isinstance(row.get("body"), str)
+                                                     for row in args.inline),
+                "--comments must contain objects with body text")
+    signature = {name: value for name, value in vars(args).items() if name not in {"body_file", "comments", "repo"}}
+    signature["app"] = login(args.role)
+    if args.action in {"open", "submit", "submit-update"}:
+        signature["checkout"] = (git("branch", "--show-current"), git("rev-parse", "HEAD"))
+    with action_attempt(state_path(args), signature) as attempt:
+        args.attempt = attempt
+        result = confirmed_result(args) or action(args)
+        attempt.finish()
+        return result
+
+
 def main(arguments=None, *, release_timeout=None):
     args = parse(arguments)
     args.release_timeout = release_timeout
@@ -707,7 +778,7 @@ def main(arguments=None, *, release_timeout=None):
         if args.repo is not None and args.repo.casefold() != REPO:
             raise Refused(f"--repo names {args.repo}, but this checkout is {REPO}; run from the checkout named in the notice")
         print(f"GitHub repository: {REPO} ({args.role})", file=sys.stderr, flush=True)
-        result = ACTIONS[args.action][1](args)
+        result = perform(args)
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"act: {args.action} stopped: {error}", file=sys.stderr)
         return 1
