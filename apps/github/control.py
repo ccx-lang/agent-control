@@ -15,7 +15,7 @@ from agent_control.workflow import parse_workflow
 from . import draft_release, idle
 from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
 from .github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
-                         awaiting_stop, closed_issues, environment, login, review_boundary, tool)
+                         awaiting_stop, closed_issues, environment, login, pull_author_role, review_boundary, tool)
 from .poll_reads import PollReads, RateLimited, ReadError
 from .webhook import read_signal, signal_path
 
@@ -100,10 +100,11 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
     item = {"repo": repository, "number": raw["number"], "kind": kind, "status": status,
             "title": raw["title"], "url": raw["html_url"]}
     if kind == "pull":
-        item.update(head=raw["head"]["sha"], base=raw["base"]["ref"], draft=raw["draft"])
+        item.update(head=raw["head"]["sha"], base=raw["base"]["ref"], draft=raw["draft"],
+                    author_role=pull_author_role(raw, account))
     if statuses and (not status or (status in LABELS and kind not in LABELS[status])):
         item["problem"] = "GitHub item has incompatible or multiple status labels"
-    elif status and (status != "status:changes" or author(raw) == account("implementer")):
+    elif status and (status != "status:changes" or item.get("author_role")):
         if status == "status:review" and ROLE == "reviewer" and author(raw) == account("reviewer"):
             return item
         timeline = query(f"issues/{item['number']}/timeline?per_page=100")
@@ -116,7 +117,7 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
             item["review"] = verdict(timeline, event, item["head"], account("reviewer"))
         if STALL_LIMITS and status in WORK_OWNERS:
             position = next(index for index, entry in enumerate(timeline) if entry is event)
-            owner = WORK_OWNERS[status]
+            owner = item["author_role"] if status == "status:changes" else WORK_OWNERS[status]
             if (timeout is not None and ROLE == "lead" and kind == "pull"
                     and status in {"status:review", "status:changes"} and not item["draft"]):
                 owner = "lead"
@@ -202,6 +203,8 @@ def item_event(item):
         return None
     if item.get("review"):
         return "pull.reviewed"
+    if item["status"] == "status:changes" and item.get("author_role") == "lead":
+        return "pull.lead-changes"
     return f"{item['kind']}.{item['status'].removeprefix('status:')}"
 
 
@@ -261,7 +264,7 @@ def task_status(task, snapshot):
     return Outcome()
 
 
-def stall_clocks(snapshot, pulls, cursor, now, prior_poll, implementer):
+def stall_clocks(snapshot, pulls, cursor, now, prior_poll):
     cursor = cursor or {}
     previous_at = cursor.get("observed_at")
     interval = now - previous_at if previous_at is not None and previous_at == prior_poll else 0
@@ -270,8 +273,8 @@ def stall_clocks(snapshot, pulls, cursor, now, prior_poll, implementer):
     previous = cursor.get("stall_clocks", {})
     clocks = {}
     pull_statuses = set(WORK_OWNERS) | {"status:blocked"}
-    linked = {str(number) for raw in pulls if author(raw) == implementer
-              and snapshot[str(raw["number"])]["data"]["status"] in pull_statuses
+    linked = {str(number) for raw in pulls
+              if (item := snapshot[str(raw["number"])]["data"])["author_role"] and item["status"] in pull_statuses
               for number in closed_issues(raw.get("body"))}
     for number, observation in snapshot.items():
         item = observation["data"]
@@ -356,7 +359,7 @@ def observe(query, repository, account, cursor, clock, prior_poll, *, timeout=No
         snapshot.update((str(item["number"]), observation(item))
                         for item in withdrawn_items(query, repository, account("implementer")))
     if STALL_LIMITS:
-        updates.update(stall_clocks(snapshot, pulls, cursor, now, prior_poll, account("implementer")))
+        updates.update(stall_clocks(snapshot, pulls, cursor, now, prior_poll))
     if updates:
         return SourceResult(snapshot=snapshot, cursor=updates)
     return SourceResult(snapshot=snapshot)

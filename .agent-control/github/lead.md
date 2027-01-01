@@ -8,6 +8,15 @@
 
 按 [派发待办](github-skills.md#create-issue) 逐项开放 Issue。受阻事项释放名额，恢复前先核对当前开放项。
 
+项目允许主管开 PR 时，按[主管开 PR](github-skills.md#open-lead-pr)送审。
+
+## 修改自己的 PR
+- id: revise-own-pr
+- needs: github
+- refs: @github-skills.md#revise-lead-pr
+
+按退回要求修正由主管 App 创建的 PR，或按授权同步目标分支，再交给审核者。
+
 ## 处理审核结论
 - id: receive-review
 - needs: github

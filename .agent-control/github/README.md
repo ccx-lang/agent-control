@@ -33,6 +33,8 @@ agent-control apps run github --preview setup-check
 
 目标仓库的 `AGENTS.md` 规定该项目的目标分支、送审前检查和审核要求，项目规则优先于通用模板。要改变各角色何时做什么，修改本目录的 `lead.md`、`implementer.md`、`reviewer.md` 和 `events.json`。处理做法放在 `github-skills.md`。项目已有的 Skill 若供正式角色使用，将相应文件放入发布目录，流程引用使用该目录内的相对路径。
 
+项目允许主管开 PR 时，按[主管开 PR](github-skills.md#open-lead-pr)执行。由项目规则规定主管可以改动的文件范围。主管的 PR 同样由独立审核者审核。
+
 已有角色文档可以保留，在本目录的角色流程中合入其规则或链接到它们。接续已有状态库时保留活跃流程的步骤编号、标题和引用。仓库普通标签继续使用。在 `labels.json` 保留应用要求的六个 `status:` 名称和含义，可采用仓库现有的颜色及描述。接入时先由主管核对旧状态标签如何对应这些状态。[标签设置](app-setup.md#创建仓库标签)
 
 首次安装遇到已有的同名文件时，先备份到其他目录，再生成带有 `.installed.json` 的普通配置文件并合入项目内容。已有安装记录时用 `apps update github`，项目和模板同时改过的文件按[更新 GitHub 应用](#更新-github-应用)合并。

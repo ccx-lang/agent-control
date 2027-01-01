@@ -366,7 +366,8 @@ class GitHubConfigurationTest(unittest.TestCase):
 
     def test_every_role_step_delivers_a_workflow_reference_and_application_message(self):
         scenarios = {
-            "lead": [("pull", "pull.reviewed"), ("pull", "pull.approved"), ("issue", "issue.blocked")],
+            "lead": [("pull", "pull.reviewed"), ("pull", "pull.approved"), ("issue", "issue.blocked"),
+                     ("pull", "pull.lead-changes")],
             "implementer": [("issue", "issue.ready"), ("pull", "pull.changes"), ("issue", "item.withdrawn")],
             "reviewer": [("pull", "pull.review")],
         }
@@ -383,6 +384,8 @@ class GitHubConfigurationTest(unittest.TestCase):
                             "status": f"status:{status}"}
                     if event == "pull.reviewed":
                         data.update(status="status:review", review={"id": 1})
+                    if event == "pull.lead-changes":
+                        data.update(status="status:changes", author_role="lead")
                     if event == "item.withdrawn":
                         data.update(status="status:in-progress", withdrawn=True)
                     snapshot[key] = collect.__globals__["observation"](data)
@@ -810,6 +813,39 @@ class GitHubConfigurationTest(unittest.TestCase):
         work = self.new_work(self.check(app, collect, github))
         self.assertEqual(work.keys(), {1, 2, 6})
         self.assertEqual({task["data"]["repo"] for task in work.values()}, {repo})
+
+    def test_each_author_role_gets_only_its_own_returned_pull(self):
+        github = GitHubFixture(
+            pulls=(pull(6, "status:changes"), pull(7, "status:changes", author=bot("lead")),
+                   pull(8, "status:changes", author="someone-else")),
+            histories={number: [label_event(number, "status:changes")] for number in (6, 7, 8)},
+        )
+        for role, expected in (("lead", {7: "revise-own-pr"}), ("implementer", {6: "revise-pr"}), ("reviewer", {})):
+            with self.subTest(role=role):
+                app, collect = self.load(role=role)
+                self.store = Store(self.store.path.with_name(f"{role}.sqlite3"))
+                self.store.initialize()
+                work = self.new_work(self.check(app, collect, github))
+                self.assertEqual({number: task["step"] for number, task in work.items()}, expected)
+
+    def test_lead_owned_pull_stall_counts_progress_from_the_lead(self):
+        app, collect = self.load()
+        history = [label_event(1, "status:changes")]
+        github = GitHubFixture(pulls=[pull(7, "status:changes", author=bot("lead"))], histories={7: history})
+
+        def stalls(at):
+            decision = self.check(app, collect, github, now=at)
+            return [task["data"]["number"] for notice in decision.notices
+                    if (task := decision.tasks[notice["task"]])["step"] == "work-stalled"]
+
+        with patch.dict(collect.__globals__, {"STALL_LIMITS": {"status:changes": 60}}):
+            self.assertEqual(stalls(0), [])
+            history.append({"event": "commented", "id": 2, "user": {"login": bot("lead")}})
+            self.assertEqual(stalls(30), [])
+            history.append({"event": "commented", "id": 3, "user": {"login": bot("implementer")}})
+            self.assertEqual(stalls(60), [])
+            self.assertEqual(stalls(90), [7])
+            self.assertEqual(stalls(91), [])
 
     def test_claiming_a_ready_issue_continues_the_same_task(self):
         app, collect = self.load(role="implementer")

@@ -480,9 +480,9 @@ class ReleaseTrackingTest(unittest.TestCase):
     def test_stall_resumes_only_when_a_release_needs_the_lead(self):
         for state in ("waiting", "running", "unavailable", "failed", "missing", "draft", "untracked", "unexpected-ready"):
             with self.subTest(state=state), patch.object(self.control, "STALL_LIMITS", {"status:approved": 5}):
-                started = self.control.stall_clocks(self.snapshot(state), [], None, 100, None, "implementer")
+                started = self.control.stall_clocks(self.snapshot(state), [], None, 100, None)
                 later = self.snapshot(state)
-                self.control.stall_clocks(later, [], started, 106, 100, "implementer")
+                self.control.stall_clocks(later, [], started, 106, 100)
                 expected = state in {"failed", "missing", "draft", "untracked", "unexpected-ready"}
                 self.assertEqual("stall_clock" in later["2"]["data"], expected)
 

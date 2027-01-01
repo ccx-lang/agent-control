@@ -133,7 +133,7 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 
 ## 项目的送审检查
 
-安装版角色命令使用 GitHub App 令牌推送，并停用项目的 Git 钩子，避免检出中的代码在带有 App 凭据的环境中运行。实现者在自己的会话中按[送审前检查](github-skills.md#送审前检查)运行项目规定的检查。
+安装版角色命令使用 GitHub App 令牌推送，并停用项目的 Git 钩子，避免检出中的代码在带有 App 凭据的环境中运行。PR 作者在自己的会话中按[送审前检查](github-skills.md#送审前检查)运行项目规定的检查。
 
 建议将必须遵守的项目检查同时放进 CI，并设为目标分支的必需检查。能在 PR 草稿阶段运行的检查，尽早在开启或更新草稿时触发。触发方式见[草稿放行](#草稿放行)。
 
@@ -155,7 +155,7 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 
 每个 PR 放行后至少要有一项检查实际报告。工作流按路径过滤时，若改动未命中任何路径，可能没有运行报告，合并会持续判为缺失。配置至少一项覆盖所有放行 PR 的检查。
 
-一直等不到检查时，从目标检出运行 `gh pr view N --json mergeable,isDraft,statusCheckRollup`，也可查看 PR 页面的合并区。把 `N` 换成 PR 编号。若 `mergeable` 为 `UNKNOWN`，等 GitHub 算出结果再核对。目标分支有冲突时，`mergeable` 为 `CONFLICTING`，GitHub Actions 的 `pull_request` 工作流不会触发，可能一直没有检查结果。主管让实现者在功能分支解决冲突后重新送审，按新头审核、放行，再核对新一轮检查。符合[同步条件](github-skills.md#update-base)时用同步流程。 [GitHub 工作流排错](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows#triggering-event-conditions)
+一直等不到检查时，从目标检出运行 `gh pr view N --json mergeable,isDraft,statusCheckRollup`，也可查看 PR 页面的合并区。把 `N` 换成 PR 编号。若 `mergeable` 为 `UNKNOWN`，等 GitHub 算出结果再核对。目标分支有冲突时，`mergeable` 为 `CONFLICTING`，GitHub Actions 的 `pull_request` 工作流不会触发，可能一直没有检查结果。由 PR 作者在功能分支解决冲突后重新送审，按新头审核、放行，再核对新一轮检查。符合[同步条件](github-skills.md#update-base)时用同步流程。 [GitHub 工作流排错](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows#triggering-event-conditions)
 
 目标分支要求 PR 保持最新时，主管按角色流程申请同步。下一次送审仍在草稿上，审核者确认新头后由主管放行。普通模式使用相同的角色命令和新头审核。 [同步目标分支](github-skills.md#update-base)
 

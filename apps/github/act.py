@@ -138,7 +138,7 @@ FINAL_LABELS = {
 
 
 def retry_scope(args):
-    if args.action == "create":
+    if getattr(args, "number", None) is None:
         return []
     try:
         target = item(args, None, allow_closed=True)
@@ -394,26 +394,32 @@ def set_draft(args, raw, draft):
 
 
 def open_pull(args):
-    item(args, "issue", "status:in-progress")
+    if args.role == "implementer":
+        item(args, "issue", "status:in-progress")
+    elif args.number is not None:
+        item(args, "issue")
     branch = git("branch", "--show-current")
     require(branch, "switch to a feature branch; HEAD is detached")
     owner = REPO.split("/")[0]
+    body = args.text if args.number is None else f"Closes #{args.number}\n\n{args.text}"
     existing = api(args.role, "GET", f"repos/{REPO}/pulls?state=open&head={owner}:{quote(branch)}&per_page=100")
     for raw in existing:
-        statuses = [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
-        require(raw["user"]["login"] == login(args.role) and args.number in closed_issues(raw["body"]),
+        statuses = status_labels(raw)
+        same_work = (raw["title"] == args.title and raw["body"] == body if args.number is None
+                     else args.number in closed_issues(raw["body"]))
+        require(raw["user"]["login"] == login(args.role) and same_work,
                 f"{branch} already has pull request #{raw['number']}")
+        if args.role == "lead" or args.release_timeout:
+            require(raw["base"]["ref"] == args.base, "the PR targets a different base branch")
         # An unlabeled pull request remains after an interrupted open.
         if args.release_timeout and statuses == ["status:review"] and raw["head"]["sha"] == git("rev-parse", "HEAD"):
-            require(raw["base"]["ref"] == args.base, "the PR targets a different base branch")
             set_draft(args, raw, True)
             return raw["number"], "status:review"
         require(not statuses, f"{branch} already has pull request #{raw['number']}")
         if args.release_timeout:
-            require(raw["base"]["ref"] == args.base, "the PR targets a different base branch")
             set_draft(args, raw, True)
     push(args, args.base)
-    fields = {"title": args.title, "head": branch, "base": args.base, "body": f"Closes #{args.number}\n\n{args.text}"}
+    fields = {"title": args.title, "head": branch, "base": args.base, "body": body}
     if args.release_timeout:
         fields["draft"] = True
     raw = existing[0] if existing else api(args.role, "POST", f"repos/{REPO}/pulls", fields)
@@ -762,15 +768,16 @@ ACTIONS = {
     "take-back": (("lead",), take_back, "return an unclaimed Issue to the queue", ()),
     "ready": (("lead",), ready, "make an existing Issue ready to claim", ()),
     "claim": (("implementer",), claim, "claim a ready Issue, or confirm an earlier claim", ()),
-    "open": (("implementer",), open_pull, "push the current branch and open a pull request for an Issue",
-             (("--base", {"required": True, "metavar": "BRANCH", "help": "the branch that the Issue names"}), TITLE, BODY)),
-    "submit": (("implementer",), submit, "push the revision of a returned pull request and ask for review", (BODY,)),
-    "submit-update": (("implementer",), submit_update, "push a rebased branch for an authorized target update", (BODY,)),
+    "open": (("lead", "implementer"), open_pull, "push the current branch and open a pull request",
+             (("--base", {"required": True, "metavar": "BRANCH", "help": "target branch for the pull request"}), TITLE, BODY)),
+    "submit": (("lead", "implementer"), submit, "push the revision of a returned pull request and ask for review", (BODY,)),
+    "submit-update": (("lead", "implementer"), submit_update,
+                      "push a rebased branch for an authorized target update", (BODY,)),
     "approve": (("reviewer",), review, "approve the reviewed commit", (HEAD, BODY)),
     "request-changes": (("reviewer",), review, "ask for changes to the reviewed commit", (HEAD, BODY, COMMENTS)),
     "comment": (("lead", "implementer", "reviewer"), add_comment,
                 "comment on an open item without changing its status", (BODY,)),
-    "return": (("lead",), send_back, "return a pull request to the implementer", (BODY,)),
+    "return": (("lead",), send_back, "return a pull request to its author", (BODY,)),
     "request-update": (("lead",), request_update, "ask to rebase an approved PR onto the target branch", (HEAD,)),
     "release": (("lead",), release, "release an approved pull request for merging", ()),
     "merge": (("lead",), merge, "merge a released pull request and clean up", (BODY,)),
@@ -791,7 +798,9 @@ def parse(arguments):
     actions = parser.add_subparsers(dest="action", required=True, metavar="ACTION")
     for name, (_, _, text, options) in ACTIONS.items():
         action = actions.add_parser(name, description=text)
-        if name not in {"create", "state-path", "queue"}:
+        if name == "open":
+            action.add_argument("number", type=int, nargs="?", help="Issue number (required for the implementer)")
+        elif name not in {"create", "state-path", "queue"}:
             action.add_argument("number", type=int, help="Issue or pull request")
         action.add_argument("--repo", metavar="OWNER/REPO", help="verify the checkout against the repository in the notice")
         for flag, settings in options:
@@ -800,6 +809,8 @@ def parse(arguments):
     roles = ACTIONS[args.action][0]
     if args.role not in roles:
         parser.error(f"{args.action} is done by the {' or '.join(roles)}, not the {args.role}")
+    if args.role == "implementer" and args.action == "open" and args.number is None:
+        parser.error("implementer open requires the number of the claimed Issue")
     return args
 
 

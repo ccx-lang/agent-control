@@ -23,13 +23,15 @@ App 的创建、权限和私钥见 [GitHub App 配置](../.agent-control/github/
 
 | 角色 | 登录名 | 职责 |
 | --- | --- | --- |
-| 主管 `lead` | `ccx-agent-lead[bot]` | 写 Issue、放行或退回、处理阻塞、合并 |
+| 主管 `lead` | `ccx-agent-lead[bot]` | 写 Issue、在项目许可时提交自己的 PR、放行或退回、处理阻塞、合并 |
 | 实现者 `implementer` | `ccx-agent-implementer[bot]` | 领取 Issue、推送分支、开 PR、处理退回 |
 | 审核者 `reviewer` | `ccx-agent-reviewer[bot]` | 审核 PR，用 Approve 或 Request changes 给结论 |
 
 GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽略，所以分派只看标签。每个仓库的每个角色只运行一个监听。审核可以交给常驻会话，也可以在主管会话接收审核通知后按 PR 派出。 [按 PR 派出审核者](../.agent-control/github/listener.md#按-pr-派出审核者) · [一个会话管理多个仓库](#一个会话管理多个仓库)
 
-监听只认审核者 App 在本轮 `status:review` 之后、针对当前头提交给出的结论。其他账号的审核不会触发放行，实现者也只收到自己 App 所开 PR 的退回。
+监听只认独立的审核者 App 在本轮 `status:review` 之后、针对当前头提交给出的结论。主管和实现者各自接收本角色 App 所开 PR 的退回和同步待办。
+
+项目决定是否允许主管开 PR，以及可改动的文件范围。例如，项目可规定主管只改 Markdown。主管可以直接写 PR，也可以关联已有 Issue。关联 Issue 的 PR 合并后按常规关闭 Issue。两种 PR 都走同一套独立审核、放行和合并流程。[主管开 PR 的命令](../.agent-control/github/github-skills.md#open-lead-pr)
 
 ## 控制标签
 
@@ -39,8 +41,8 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 | --- | --- | --- | --- |
 | `status:ready` | Issue | 主管 | 实现者，可以领取 |
 | `status:in-progress` | Issue | 实现者 | 实现者，重启后接着做同一个待办 |
-| `status:review` | PR | 实现者 | 审核者；给出结论后通知主管 |
-| `status:changes` | PR | 主管 | 实现者 |
+| `status:review` | PR | PR 作者 | 审核者，给出结论后通知主管 |
+| `status:changes` | PR | 主管 | PR 作者 |
 | `status:approved` | PR | 主管 | 主管，核对合并条件 |
 | `status:blocked` | Issue、PR | 主管或实现者 | 主管 |
 
@@ -58,7 +60,7 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 
 ## 草稿放行
 
-默认打开可评审 PR。启用草稿放行时，实现者打开草稿，审核和修订都在草稿上完成。主管放行后，GitHub 将它设为可评审，完整 CI 随之开始。主管收到本轮结果通知再操作。退回已放行的 PR 会先恢复草稿状态。保存并同步各角色使用的应用配置。[配置方式](../.agent-control/github/app-setup.md#草稿放行)
+默认打开可评审 PR。启用草稿放行时，PR 作者打开草稿，审核和修订都在草稿上完成。主管放行后，GitHub 将它设为可评审，完整 CI 随之开始。主管收到本轮结果通知再操作。退回已放行的 PR 会先恢复草稿状态。保存并同步各角色使用的应用配置。[配置方式](../.agent-control/github/app-setup.md#草稿放行)
 
 ## 停滞提醒
 
@@ -76,7 +78,7 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 
 首次成功观察建立计时起点。只累计同一次监听中间隔不超过 90 秒的连续成功观察。查询失败、观察间隔过长和重启之间的时间跳过，已累计的时间随快照保存。如果每轮成功查询之间都超过 90 秒，停滞计时一直暂停。通知的 `since` 是本段计时起点的 UTC 时间。进入新阶段、PR 头提交变化或负责角色留下新评论时重新计时。答复后满一个时限仍无新进展，主管会再次收到提醒。每段连续停滞只提醒一次。
 
-实现者 App 为 Issue 开出相关 PR 后，跟进 PR 所在阶段。PR 暂停时，关联 Issue 也退出停滞计时。审核结论出现后交给主管现有的审核流程。
+主管或实现者的 PR 关联了 Issue 时，跟进 PR 所在阶段。PR 暂停时，关联 Issue 也退出停滞计时。退回后，PR 作者的答复会重新开始修订阶段的计时。审核结论出现后交给主管现有的审核流程。
 
 收到 `@lead.md#跟进停滞事项` 后核对责任人和下一步。[主管处理步骤](../.agent-control/github/github-skills.md#follow-stalled-work) 角色等答复时可直接在开放事项下用 `comment` 写明问题。主管收到普通评论通知，事项继续保持当前状态。
 
