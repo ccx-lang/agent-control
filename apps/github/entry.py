@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from agent_control import __version__, cli
 from agent_control.applications import configuration_root, read_metadata
 from agent_control.deployment import (Deployment, GitPublication, git, installed_runtime, matches_runtime,
-                                      run_published_role, runtime_command, validate_references)
+                                      run_published_role, running_launcher, runtime_command, validate_references)
 from agent_control.store import Store
 from agent_control.workflow import Application, Workflow, parse_workflow
 
@@ -146,7 +146,7 @@ def run(argv):
     if role is not None and deployment.role_pointer(role).is_symlink():
         selected = deployment.role_status(role)
         launcher = deployment.launcher(selected)
-        if launcher and not matches_runtime(selected, installed_runtime(version)):
+        if launcher and not running_launcher(launcher) and not matches_runtime(selected, installed_runtime(version)):
             os.execv(str(launcher), (str(launcher), *COMMAND[1:], *argv))
     watch = args.mode == "role" and (not args.arguments or args.arguments[0] == "watch"
                                      or args.arguments[0].startswith("-"))

@@ -86,6 +86,10 @@ def runtime_command():
     return ("agent-control",)
 
 
+def running_launcher(launcher):
+    return launcher.resolve().parent.parent == Path(sys.prefix).resolve()
+
+
 def uv_directories():
     environment = Path(sys.prefix)
     launcher = Path(runtime_command()[0])
@@ -224,13 +228,25 @@ class GitPublication:
                 files[path] = git(directory, "cat-file", "blob", blob.decode())
         return branch, commit, files, skipped
 
-    def program_identity(self, commit):
+    def program_identity(self, commit, branch=None):
         if not COMMIT.fullmatch(commit):
             raise ValueError("program identity requires a complete commit identifier")
         with TemporaryDirectory(prefix="agent-control-program-") as directory:
             git(directory, "init", "--bare", "--template=")
-            git(directory, "fetch", "--depth=1", "--no-tags", "--", self.remote, commit)
-            tree = git(directory, "ls-tree", "-rz", "FETCH_HEAD", "--",
+            try:
+                git(directory, "fetch", "--depth=1", "--no-tags", "--", self.remote, commit)
+            except PublicationUnavailable:
+                # Some Git servers only serve advertised refs, even for their reachable commits.
+                if branch is None:
+                    branch, _ = self.default_head(directory)
+                ref = f"refs/heads/{branch}"
+                git(directory, "check-ref-format", ref)
+                git(directory, "fetch", "--no-tags", "--", self.remote, ref)
+                try:
+                    git(directory, "cat-file", "-e", f"{commit}^{{commit}}")
+                except ValueError:
+                    return None
+            tree = git(directory, "ls-tree", "-rz", commit, "--",
                        "agent_control", "apps", "pyproject.toml", "setup.cfg", "setup.py", "MANIFEST.in")
             inputs = []
             for entry in filter(None, tree.split(b"\0")):
@@ -263,12 +279,36 @@ def publication_record(app, source, branch, commit, directory):
             raise ValueError("a publication runtime pin must name the repository supplying the configuration")
         revision = commit
         if identity_for := getattr(source, "program_identity", None):
-            identity = identity_for(commit)
+            identity = identity_for(commit, branch)
     if not url or not isinstance(revision, str) or not COMMIT.fullmatch(revision):
         raise ValueError(f"published {app} runtime must name an HTTPS Git repository and a complete commit")
     return {"app": app, "target": source.target, "branch": branch, "commit": commit,
             "framework": framework, "app_version": record["version"], "runtime_url": url,
             "runtime_commit": revision, **({"program_identity": identity} if identity else {})}
+
+
+def use_equivalent_runtime(record, source, running):
+    revision = running.get("runtime_commit")
+    if (not record.get("program_identity") or not isinstance(revision, str) or not COMMIT.fullmatch(revision)
+            or record["framework"] != running["framework"] or record["runtime_url"] != running["runtime_url"]):
+        return
+    if revision != record["runtime_commit"]:
+        identity = running.get("program_identity") or source.program_identity(revision, record["branch"])
+        if identity != record["program_identity"]:
+            return
+        record["runtime_commit"] = revision
+    if record["app_version"] != running["app_version"]:
+        record["configuration_version"] = record["app_version"]
+        record["app_version"] = running["app_version"]
+
+
+def runtime_mismatch(record, running):
+    return RuntimeMismatch(
+        f"{record['app']} deployment {record['commit']} needs framework {record['framework']} "
+        f"and app {record['app_version']} from {record['runtime_commit']}; "
+        f"running framework {running['framework']} and app {running['app_version']} "
+        f"from {running['runtime_commit'] or 'an unpinned install'}. "
+        f"Stop roles using this tool environment, then run {install_command(record)}")
 
 
 class Deployment:
@@ -413,13 +453,27 @@ class Deployment:
             os.close(fd)
 
     @contextmanager
+    def candidate(self):
+        with ExitStack() as lifetime:
+            with self.changing():
+                temporary = TemporaryDirectory(prefix=".candidate-", dir=self.root)
+                try:
+                    lease = os.open(temporary.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                except OSError:
+                    temporary.cleanup()
+                    raise
+                lifetime.callback(os.close, lease)
+                lifetime.callback(temporary.cleanup)
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield Path(temporary.name)
+
+    @contextmanager
     def prepare(self, source, branch, expected_commit=None, *, previous=None):
         branch, commit, files, skipped = source.read(self.app, branch)
         if expected_commit is not None and commit != expected_commit:
             raise PublicationUnavailable(f"{branch} publishes {commit}, but --expect-commit names {expected_commit}; "
                                          "use the intended published branch and confirm its current commit")
-        with TemporaryDirectory(prefix=".candidate-", dir=self.root) as directory:
-            stage = Path(directory)
+        with self.candidate() as stage:
             total = 0
             for name, contents in files.items():
                 if not config_file(name):
@@ -432,18 +486,10 @@ class Deployment:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(contents)
             record = publication_record(self.app, source, branch, commit, stage)
-            if (previous and record.get("program_identity") and record["framework"] == previous["framework"]
-                    and record["runtime_url"] == previous["runtime_url"]):
-                identity = previous.get("program_identity")
-                if identity is None:
-                    identity = source.program_identity(previous["runtime_commit"])
-                if identity == record["program_identity"]:
-                    record["runtime_commit"] = previous["runtime_commit"]
-                    if record["app_version"] != previous["app_version"]:
-                        record["configuration_version"] = record["app_version"]
-                        record["app_version"] = previous["app_version"]
-            if previous and previous.get("launcher") and all(previous[field] == record[field] for field in RUNTIME_FIELDS):
-                record["launcher"] = previous["launcher"]
+            if previous:
+                use_equivalent_runtime(record, source, previous)
+                if previous.get("launcher") and matches_runtime(record, {field: previous[field] for field in RUNTIME_FIELDS}):
+                    record["launcher"] = previous["launcher"]
             (stage / DEPLOYMENT_RECORD).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
             yield stage, record, sorted(skipped)
 
@@ -474,6 +520,27 @@ class Deployment:
             previous.remove(max(previous, key=lambda path: path.stat().st_mtime_ns))
         for path in previous:
             rmtree(path)
+        self.prune_candidates()
+
+    def prune_candidates(self):
+        for stage in self.root.glob(".candidate-*"):
+            if not stage.is_dir() or stage.is_symlink():
+                continue
+            try:
+                lease = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue
+            try:
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                try:
+                    rmtree(stage)
+                except FileNotFoundError:
+                    pass
+            finally:
+                os.close(lease)
 
     def prune_tools(self):
         running = Path(sys.prefix).resolve()
@@ -498,7 +565,7 @@ class Deployment:
                 os.close(lease)
 
     def apply(self, stage, record, role):
-        with self.changing():
+        with self.locked(), self.changing():
             current = self.status()
             if record.get("launcher"):
                 self.launcher(record)
@@ -517,34 +584,32 @@ class Deployment:
     def deploy(self, source, branch=None, *, expected_commit=None):
         if expected_commit is not None and not COMMIT.fullmatch(expected_commit):
             raise ValueError("--expect-commit requires a complete published commit identifier")
-        with self.locked(install=True), self.changing():
+        with self.locked(install=True):
             if branch is None and self.configuration.is_symlink():
                 branch = self.status()["branch"]
             with self.prepare(source, branch, expected_commit) as (stage, record, skipped):
-                self.activate(stage)
-            for pointer in self.root.glob("role-*"):
-                if pointer.is_symlink():
-                    pointer.unlink()
-            self.prune()
-            self.prune_tools()
+                with self.changing():
+                    self.activate(stage)
+                    for pointer in self.root.glob("role-*"):
+                        if pointer.is_symlink():
+                            pointer.unlink()
+                    self.prune()
+                    self.prune_tools()
             return {**record, "configuration": str(self.configuration), "skipped": skipped}
 
     @contextmanager
     def use(self, application_version, *, role=None, pin=False):
         with self.locked():
             with self.changing():
+                if pin:
+                    self.prune_candidates()
                 if role is not None and (pin or self.role_pointer(role).is_symlink()):
                     record = self.role_status(role)
                 else:
                     record = self.status()
                 running = installed_runtime(application_version)
                 if not matches_runtime(record, running):
-                    raise RuntimeMismatch(
-                        f"{self.app} deployment {record['commit']} needs framework {record['framework']} "
-                        f"and app {record['app_version']} from {record['runtime_commit']}; "
-                        f"running framework {running['framework']} and app {running['app_version']} "
-                        f"from {running['runtime_commit'] or 'an unpinned install'}. "
-                        f"Stop roles using this tool environment, then run {install_command(record)}")
+                    raise runtime_mismatch(record, running)
                 if pin:
                     self.point(self.role_pointer(role), Path(record["configuration"]))
             yield record
@@ -767,12 +832,17 @@ def run_published_role(deployment, source, role, version, validate, invoke, stor
         except RuntimeMismatch:
             current = deployment.role_status(role)
             branch, commit = source.latest(current["branch"])
-            if branch != current["branch"] or commit == current["commit"]:
+            if branch != current["branch"]:
                 raise
-            with deployment.prepare(source, branch, commit, previous=current) as (stage, record, _):
-                if not matches_runtime(record, installed_runtime(version)):
-                    raise
+            with deployment.prepare(source, branch, commit) as (stage, record, _):
+                running = installed_runtime(version)
+                use_equivalent_runtime(record, source, running)
+                if not matches_runtime(record, running):
+                    raise runtime_mismatch(record, running) from None
+                if (launcher := deployment.launcher(current)) and running_launcher(launcher):
+                    record["launcher"] = current["launcher"]
                 validate(stage)
+                (stage / DEPLOYMENT_RECORD).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
                 with store.claim():
                     deployment.apply(stage, record, role)
             continue

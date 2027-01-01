@@ -317,6 +317,135 @@ class PublishedDeploymentTest(unittest.TestCase):
             _, task, _, _ = Store(self.root / "wait.sqlite3").deployment_update()
             self.assertEqual((task["id"], task["state"]), (notice["task"], "done"))
 
+    def test_blocked_business_task_still_requires_acknowledging_an_update(self):
+        deployed = self.deploy()
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO, issues=[issue(2, "status:ready")], histories={2: [label_event(2, "status:ready")]})
+        state = str(self.root / "wait.sqlite3")
+        args = ("run", "github", "role", "implementer")
+        runtime = deployment.Deployment("github", REPO)
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                patch.object(entry, "validate_publication"), patch.object(control, "github_time", return_value=0), \
+                patch.object(control, "github", side_effect=fixture) as query:
+            code, out, err = self.invoke(*args, "wait", "--timeout", "2", "--state", state)
+            self.assertEqual(code, 0, out + err)
+            business = json.loads(out)
+            self.assertEqual(business["event"], "issue.ready")
+
+            query.side_effect = RuntimeError("GitHub query unavailable")
+            code, out, err = self.invoke(*args, "wait", "--timeout", "0", "--state", state)
+            self.assertEqual((code, out), (3, ""), err)
+            saved = Store(state).tasks()[0]
+            self.assertEqual(saved["id"], business["task"])
+            self.assertTrue(saved["blocked"])
+
+            guide = self.config / "github-skills.md"
+            guide.write_text(guide.read_text() + "\n# New rules while GitHub is unavailable\n")
+            self.git("add", ".agent-control/github/github-skills.md")
+            self.git("commit", "-qm", "Publish skill during query outage")
+            self.git("push", "-q", str(self.remote), "main")
+            code, out, err = self.invoke(*args, "wait", "--timeout", "2", "--state", state)
+            self.assertEqual(code, 0, out + err)
+            notice = json.loads(out)
+            self.assertEqual(notice["kind"], "deployment_update")
+            self.assertEqual(runtime.role_status("implementer")["commit"], deployed["commit"])
+            code, out, err = self.invoke(*args, "update-ready", notice["task"], "--state", state)
+            self.assertEqual(code, 0, out + err)
+            with patch.object(entry.os, "execvp") as restart:
+                code, out, err = self.invoke(*args, "wait", "--timeout", "2", "--state", state)
+            self.assertIsNone(code, err)
+            restart.assert_called_once()
+            self.assertFalse(out)
+            self.assertEqual(runtime.role_status("implementer")["commit"], self.git("rev-parse", "HEAD"))
+            code, out, err = self.invoke(*args, "wait", "--timeout", "2", "--state", state)
+            self.assertEqual((code, out), (3, ""), err)
+            self.assertEqual(Store(state).tasks()[0]["id"], business["task"])
+
+    def test_manually_installed_program_is_accepted_after_a_docs_only_release(self):
+        from agent_control import deployment
+        publication = deployment.GitPublication(REPO, URL, self.remote.as_uri())
+        self.patch(patch.object(entry, "publication", return_value=publication))
+        package = self.checkout / "agent_control"
+        package.mkdir()
+        program = package / "cli.py"
+        program.write_text("# old program")
+        self.write_config(".installed.json", {
+            "name": "github", "version": self.version, "files": {},
+            "runtime": {"framework": __version__, "url": URL, "commit": "publication"},
+        })
+        self.git("add", ".agent-control/github/.installed.json", "agent_control")
+        self.git("commit", "-qm", "Publish the old program")
+        self.git("push", "-q", str(self.remote), "main")
+        old_runtime = self.git("rev-parse", "HEAD")
+        self.deploy()
+        deployed = deployment.Deployment("github", REPO)
+        tool = deployed.root / "runtime-previous"
+        environment = tool / "tools" / "agent-control"
+        internal = environment / "bin" / "agent-control"
+        internal.parent.mkdir(parents=True)
+        internal.touch()
+        launcher = tool / "bin" / "agent-control"
+        launcher.parent.mkdir()
+        launcher.symlink_to(internal)
+        with deployed.prepare(publication, "main") as (stage, record, _):
+            record["launcher"] = launcher.relative_to(deployed.root).as_posix()
+            (stage / ".deployment.json").write_text(json.dumps(record))
+            deployed.apply(stage, record, "implementer")
+        program.write_text("# new program")
+        self.git("add", "agent_control/cli.py")
+        self.git("commit", "-qm", "Publish the new program")
+        self.git("push", "-q", str(self.remote), "main")
+        new_runtime = self.git("rev-parse", "HEAD")
+
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO)
+        state = str(self.root / "wait.sqlite3")
+        args = ("run", "github", "role", "implementer", "wait", "--state", state)
+        with patch.object(entry, "validate_publication"), patch.object(sys, "prefix", str(environment)), \
+                patch.object(entry.os, "execv", side_effect=AssertionError("restarted the current program")), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
+                patch.object(deployment, "installed_source", return_value=(URL, old_runtime)) as installed:
+            code, out, err = self.invoke(*args, "--timeout", "2")
+            self.assertEqual(code, 0, out + err)
+            notice = json.loads(out)
+            self.assertEqual(notice["message"]["runtime_commit"], new_runtime)
+            (self.checkout / "notes.md").write_text("More documentation")
+            self.git("add", "notes.md")
+            self.git("commit", "-qm", "Publish documentation while the program is installing")
+            self.git("push", "-q", str(self.remote), "main")
+            latest = self.git("rev-parse", "HEAD")
+
+            installed.return_value = URL, self.published
+            code, out, err = self.invoke(*args, "--timeout", "0")
+            self.assertEqual((code, out), (2, ""), err)
+            self.assertIn(f"git+{URL}@{latest}", err)
+            self.assertNotIn(f"git+{URL}@{old_runtime}", err)
+
+            installed.return_value = URL, new_runtime
+            code, out, err = self.invoke(*args, "--timeout", "0")
+            self.assertEqual((code, out), (3, ""), err)
+            active = deployment.Deployment("github", REPO).role_status("implementer")
+            self.assertEqual((active["commit"], active["runtime_commit"]), (latest, new_runtime))
+            self.assertEqual(deployed.launcher(active), launcher)
+            _, task, _, _ = Store(state).deployment_update()
+            self.assertEqual((task["id"], task["state"]), (notice["task"], "done"))
+
+    def test_role_start_reclaims_only_abandoned_candidate_directories(self):
+        self.deploy()
+        from agent_control import deployment
+        runtime = deployment.Deployment("github", REPO)
+        abandoned = runtime.root / ".candidate-abandoned"
+        abandoned.mkdir()
+        (abandoned / "unfinished").touch()
+        with runtime.prepare(self.publication(self.checkout), "main") as (stage, _, _), \
+                patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                runtime.use(self.version, role="lead", pin=True):
+            self.assertTrue((stage / "lead.md").is_file())
+            self.assertFalse(abandoned.exists())
+
     def test_repeated_install_failure_does_not_starve_wait_business_notices(self):
         self.deploy()
         self.write_config(".installed.json", {

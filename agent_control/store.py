@@ -224,13 +224,25 @@ class Store:
                 "ON CONFLICT(singleton) DO UPDATE SET running=excluded.running",
                 (json_text(record),),
             )
-            row = database.execute("SELECT record FROM deployment_update WHERE revision=?", (record["commit"],)).fetchone()
-            if row:
-                completed = json.loads(row[0])
-                completed["state"] = "done"
-                completed["configuration"] = record["configuration"]
-                database.execute("UPDATE deployment_update SET revision=NULL,record=?,written=1,ready=0",
-                                 (json_text(completed),))
+            row = database.execute("SELECT revision,record FROM deployment_update WHERE revision IS NOT NULL").fetchone()
+            if row is None:
+                return
+            revision, contents = row
+            completed = json.loads(contents)
+            update = completed["data"]
+            # A later documentation release can run the program from the original update notice.
+            installed_for_update = (update.get("action") == "program" and update.get("current") != record["commit"]
+                                    and update.get("branch") == record["branch"]
+                                    and update.get("runtime_url") == record["runtime_url"]
+                                    and update.get("runtime_commit") == record["runtime_commit"])
+            if revision != record["commit"] and not installed_for_update:
+                return
+            completed["state"] = "done"
+            completed["configuration"] = record["configuration"]
+            update.pop("error", None)
+            update.pop("retry_at", None)
+            database.execute("UPDATE deployment_update SET revision=NULL,record=?,written=1,ready=0",
+                             (json_text(completed),))
 
     def save_deployment_update(self, task):
         with self.connect() as database:

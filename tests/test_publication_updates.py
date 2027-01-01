@@ -236,6 +236,38 @@ class VersionUpdatesTest(unittest.TestCase):
             deployment.prune_tools()
         self.assertFalse(in_flight.exists())
 
+    def test_completed_update_clears_the_last_install_failure(self):
+        deployment, store = self.role("reader")
+        self.publisher.current, self.publisher.rule = "2" * 40, b"Second edition"
+        with store.claim():
+            store.save_deployment_update({
+                "id": "same-update", "kind": "deployment_update", "state": "active",
+                "data": {"branch": "published", "commit": self.publisher.current, "action": "configuration",
+                         "error": "previous installation failed", "retry_at": 0, "files": ["rules.md"]},
+            })
+            store.mark_deployment_update("same-update")
+        complete, stop = Event(), Event()
+        save = store.running_deployment
+
+        def record_running(record):
+            save(record)
+            if record["commit"] == self.publisher.current:
+                complete.set()
+
+        self.enter_patch(store, "running_deployment", record_running)
+        thread = Thread(target=self.listen, args=(deployment, store, StringIO(), stop, "reader"),
+                        kwargs={"follow": True})
+        thread.start()
+        try:
+            self.assertTrue(complete.wait(5))
+        finally:
+            stop.set()
+            thread.join(5)
+        _, task, written, _ = store.deployment_update()
+        self.assertEqual((task["id"], task["state"], written), ("same-update", "done", True))
+        self.assertNotIn("error", task["data"])
+        self.assertNotIn("retry_at", task["data"])
+
     @staticmethod
     def signal_delivery(mark, done):
         def wrapped(*args, **kwargs):

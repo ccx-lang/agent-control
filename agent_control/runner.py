@@ -324,7 +324,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
             ) and once:
                 break
         if updates is not None:
-            idle = not any(task["state"] == "active" and not task["blocked"] for task in tasks.values())
+            idle = not any(task["state"] == "active" for task in tasks.values())
             if updates.advance(store, executor, tick, min(interval, 60), out, idle=idle, once=once,
                                command=application.command):
                 if once and not updates.printed:

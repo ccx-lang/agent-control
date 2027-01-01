@@ -91,7 +91,7 @@
 
 随包应用通过 `entry.publication(project)` 返回发布源。来源声明稳定的 `target` 和 Git 源 `url`。用 `latest(branch=None)` 查询默认发布分支，传入分支时查询指定的正式发布分支，返回 `(branch, commit)`。用 `read(app, branch)` 返回 `(branch, commit, files, skipped)`，其中 `files` 将相对文件名映射到字节，`skipped` 列出略过的文件。提交标识使用完整的 40 位或 64 位小写十六进制。暂时无法访问发布时抛出 `PublicationUnavailable`。框架会重试查询，业务通知照常写出。
 
-Git 来源按部署记录中的分支查询。使用 `publication` 运行声明的应用，可以实现 `program_identity(commit)`，返回程序输入的稳定指纹。框架在程序来源、框架版本和程序指纹一致时沿用已有安装。Git 来源比较运行代码及打包输入，略过文档、配置模板和应用清单中的说明及版本字段。模板版本有变化时，部署状态的 `configuration_version` 会记录发布的模板版本，`app_version` 记录仍在运行的程序版本。应用指定固定运行提交时，以该精确提交为准。配置内容和有效安装均相同时只更新发布记录。
+Git 来源按部署记录中的分支查询。使用 `publication` 运行声明的应用，可以实现 `program_identity(commit, branch)`，返回程序输入的稳定指纹。无法从发布分支验证提交时可返回 `None`。框架在程序来源、框架版本和程序指纹一致时沿用已有安装。角色按通知手动安装后，如果发布分支已推进，启动时用最新发布记录校验已安装程序。程序等价时接续，版本确实不符时提示安装最新发布要求的提交。Git 来源比较运行代码及打包输入，略过文档、配置模板和应用清单中的说明及版本字段。模板版本有变化时，部署状态的 `configuration_version` 会记录发布的模板版本，`app_version` 记录仍在运行的程序版本。应用指定固定运行提交时，以该精确提交为准。配置内容和有效安装均相同时只更新发布记录。
 
 正式入口用 `run_published_role(deployment, source, role, version, validate, invoke, store)` 管理切换。`validate(directory)` 只读检查候选配置和引用。`invoke(record, updates, resumed)` 从 `record["configuration"]` 加载角色，沿用同一个 `store`，并把 `updates` 传给 `run`。首次调用按原参数选择 `watch` 或一次性的 `wait`。后续在 `resumed` 为真时，`watch` 继续运行并关闭重复恢复提示。`wait` 传入 `once=True`，有时限时传入初次调用的单调时钟 `deadline`，恢复调用沿用剩余时间。
 
