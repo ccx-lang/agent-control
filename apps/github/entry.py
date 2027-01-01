@@ -63,8 +63,9 @@ def run(argv):
         return run_role(directory, args.role, args.arguments)
     if args.mode == "act":
         from .act import main as act
+        from .draft_release import start_timeout
 
-        return act(args.arguments)
+        return act(args.arguments, release_timeout=start_timeout(directory))
     from .webhook import main as receive_webhook
 
     return receive_webhook(["--port", str(args.port)])

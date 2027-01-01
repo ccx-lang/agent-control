@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 
 from agent_control.applications import configuration_root
 
-from . import github_app
+from . import draft_release, github_app
 
 
 GUIDE = "https://github.com/ccx-lang/agent-control/blob/main/apps/github/config/app-setup.md"
@@ -367,6 +367,16 @@ def check(project, roles):
     tools = check_tools(report)
     checkout, repository = check_repository(report, project, tools.get("git"))
     directory = configuration_root("github", checkout)
+    try:
+        draft_timeout = draft_release.start_timeout(directory)
+    except ValueError:
+        report.add("MISSING", "drafts.json", "Set enabled to a boolean and start_timeout_seconds to a positive integer.",
+                   "草稿放行")
+    else:
+        if draft_timeout is not None:
+            report.add("READY", "draft release settings", f"Report absent CI evidence after {draft_timeout} seconds.")
+            report.add("OPTIONAL", "workflow trigger verification", "Verify that the full CI runs on ready_for_review "
+                       "and that the lead App can read checks and commit statuses.", "草稿放行")
     apps = read_config(report, directory, "apps.json", dict, "填写角色配置")
     if apps is not None and apps.keys() - set(github_app.ROLES):
         report.add("MISSING", "apps.json", "Only lead, implementer and reviewer are accepted as role names.",

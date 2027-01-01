@@ -13,10 +13,12 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from urllib.parse import quote
 
 try:
     if __package__:
+        from . import draft_release
         from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
                                  login, tool, verify_checkout, withdrawal_label)
     else:
@@ -99,7 +101,9 @@ def item(args, kind, *statuses, allow_closed=False):
 def pull(args, *statuses):
     raw = item(args, "pull", *statuses)
     detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
-    return {**raw, "head": detail["head"]["sha"], "branch": detail["head"]["ref"]}
+    return {**raw, "head": detail["head"]["sha"], "branch": detail["head"]["ref"],
+            "base": detail["base"]["ref"], "merge_sha": detail.get("merge_commit_sha"),
+            "draft": detail.get("draft", False), "node_id": detail.get("node_id")}
 
 
 def discussion_fields(raw, *fields):
@@ -146,12 +150,14 @@ def handoff_text(text):
     return f"{text}\n\n{HANDOFF_MARKER}"
 
 
-def require_approval(args, raw):
+def require_approval(args, raw, *, since=None):
     reviews = [review for review in api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}/reviews?per_page=100")
                if (review.get("user") or {}).get("login") == login("reviewer") and review["commit_id"] == raw["head"]
                and review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}]
     require(reviews and reviews[-1]["state"] == "APPROVED",
             f"{login('reviewer')} has not approved the current head {raw['head'][:10]}")
+    require(since is None or (reviews[-1].get("submitted_at") or "") >= since,
+            "the current review round needs a new approval")
 
 
 def open_threads(args):
@@ -256,6 +262,29 @@ def claim(args):
     return args.number, "status:in-progress"
 
 
+def set_draft(args, raw, draft):
+    if raw.get("draft") is draft:
+        return
+    mutation = "convertPullRequestToDraft" if draft else "markPullRequestReadyForReview"
+    input_type = "ConvertPullRequestToDraftInput" if draft else "MarkPullRequestReadyForReviewInput"
+    answer = api(args.role, "POST", "graphql", {
+        "query": f"mutation($input:{input_type}!){{{mutation}(input:$input){{pullRequest{{isDraft headRefOid}}}}}}",
+        "variables": {"input": {"pullRequestId": raw["node_id"]}},
+    })
+    result = (((answer or {}).get("data") or {}).get(mutation) or {}).get("pullRequest") or {}
+    require(result.get("isDraft") is draft, "GitHub did not confirm the draft change; check the PR and try again")
+    head = raw["head"]
+    expected = head["sha"] if isinstance(head, dict) else head
+    require(result.get("headRefOid") == expected, "the PR head changed during the draft change")
+
+
+def comment_once(args, text, number=None):
+    comments = api(args.role, "GET", f"repos/{REPO}/issues/{number or args.number}/comments?per_page=100")
+    if not any(entry.get("body") == handoff_text(text) and (entry.get("user") or {}).get("login") == login(args.role)
+               for entry in comments):
+        comment(args, text, number)
+
+
 def open_pull(args):
     item(args, "issue", "status:in-progress")
     body = read_text(args.body_file)
@@ -264,24 +293,41 @@ def open_pull(args):
     owner = REPO.split("/")[0]
     existing = api(args.role, "GET", f"repos/{REPO}/pulls?state=open&head={owner}:{quote(branch)}&per_page=100")
     for raw in existing:
-        # A pull request without a status label was left by an interrupted run.
-        require(raw["user"]["login"] == login(args.role) and args.number in closed_issues(raw["body"])
-                and not any(label["name"].startswith("status:") for label in raw["labels"]),
+        statuses = [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
+        require(raw["user"]["login"] == login(args.role) and args.number in closed_issues(raw["body"]),
                 f"{branch} already has pull request #{raw['number']}")
+        # An unlabeled pull request remains after an interrupted open.
+        if args.release_timeout and statuses == ["status:review"] and raw["head"]["sha"] == git("rev-parse", "HEAD"):
+            require(raw["base"]["ref"] == args.base, "the PR targets a different base branch")
+            set_draft(args, raw, True)
+            return raw["number"], "status:review"
+        require(not statuses, f"{branch} already has pull request #{raw['number']}")
+        if args.release_timeout:
+            require(raw["base"]["ref"] == args.base, "the PR targets a different base branch")
+            set_draft(args, raw, True)
     push(args, args.base)
-    raw = existing[0] if existing else api(args.role, "POST", f"repos/{REPO}/pulls", {
-        "title": args.title, "head": branch, "base": args.base, "body": f"Closes #{args.number}\n\n{body}"})
+    fields = {"title": args.title, "head": branch, "base": args.base, "body": f"Closes #{args.number}\n\n{body}"}
+    if args.release_timeout:
+        fields["draft"] = True
+    raw = existing[0] if existing else api(args.role, "POST", f"repos/{REPO}/pulls", fields)
     set_status(args, raw, "status:review")
     return raw["number"], "status:review"
 
 
 def submit(args):
-    raw = pull(args, "status:changes")
+    statuses = ("status:changes", "status:review") if args.release_timeout else ("status:changes",)
+    raw = pull(args, *statuses)
     require(raw["user"]["login"] == login(args.role), f"#{args.number} was not opened by {login(args.role)}")
     require(git("branch", "--show-current") == raw["branch"], f"switch to {raw['branch']}, the branch of #{args.number}")
     text = read_text(args.body_file)
+    if args.release_timeout:
+        if raw["status"] == "status:review":
+            require(raw["head"] == git("rev-parse", "HEAD"), "the PR is under review; wait for a return before pushing")
+            set_draft(args, raw, True)
+            return args.number, "status:review"
+        set_draft(args, raw, True)
     _, head = push(args)
-    comment(args, f"头提交：{head}\n\n{text}")
+    (comment_once if args.release_timeout else comment)(args, f"头提交：{head}\n\n{text}")
     set_status(args, raw, "status:review")
     return args.number, "status:review"
 
@@ -289,6 +335,7 @@ def submit(args):
 def review(args):
     raw = pull(args, "status:review")
     require(raw["user"]["login"] != login(args.role), "a reviewer cannot review its own pull request")
+    require(not args.release_timeout or raw["draft"], "the PR must be a draft during review; ask the lead to return it")
     require(raw["head"] == args.head, f"the head is now {raw['head']}; review that commit")
     event = "APPROVE" if args.action == "approve" else "REQUEST_CHANGES"
     body = {"event": event, "commit_id": args.head, "body": handoff_text(read_text(args.body_file))}
@@ -302,21 +349,58 @@ def review(args):
 
 
 def send_back(args):
-    raw = pull(args, "status:review", "status:approved")
-    comment(args, read_text(args.body_file))
+    statuses = ("status:review", "status:approved")
+    if args.release_timeout:
+        statuses += ("status:changes",)
+    raw = pull(args, *statuses)
+    text = read_text(args.body_file)
+    if args.release_timeout:
+        set_draft(args, raw, True)
+        if raw["status"] == "status:changes":
+            return args.number, "status:changes"
+        comment_once(args, text)
+    else:
+        comment(args, text)
     set_status(args, raw, "status:changes")
     return args.number, "status:changes"
 
 
+def timeline_for(args):
+    return api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/timeline?per_page=100")
+
+
 def release(args):
-    raw = pull(args, "status:review")
-    require_approval(args, raw)
+    statuses = ("status:review", "status:approved") if args.release_timeout else ("status:review",)
+    raw = pull(args, *statuses)
+    since = None
+    if args.release_timeout:
+        timeline = timeline_for(args)
+        if raw["status"] == "status:approved" and not raw["draft"]:
+            require(draft_release.released(timeline, login("lead"), raw["head"], raw["base"]) is not None,
+                    "no release recorded for the current head; return the PR before releasing it again")
+            return args.number, "status:approved"
+        require(raw["draft"], "the PR is already ready; return it to draft before releasing")
+        cycle = draft_release.review_round(timeline)
+        require(cycle is not None, "GitHub has not reported the review label yet; retry")
+        label = next(row for row in timeline if row.get("event") == "labeled" and row["id"] == cycle)
+        since = label["created_at"]
+    require_approval(args, raw, since=since)
     # The approval confirms the reviewer's own threads. Threads of other people stay open.
     for thread, by_reviewer, _ in open_threads(args):
         if by_reviewer:
             api(args.role, "POST", "graphql", {"variables": {"id": thread}, "query":
                 "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"})
-    set_status(args, raw, "status:approved")
+    if args.release_timeout and draft_release.preparation(timeline, login("lead"), raw["head"], raw["base"]) is None:
+        read = draft_release.reader(REPO, args.role)
+        checks = draft_release.pull_checks(read, raw["head"], raw["merge_sha"])
+        comment_once(args, draft_release.release_comment(raw["head"], raw["base"], cycle, checks))
+    if raw["status"] != "status:approved":
+        set_status(args, raw, "status:approved")
+    if args.release_timeout:
+        current = pull(args, "status:approved")
+        require((current["head"], current["base"]) == (raw["head"], raw["base"]),
+                "the PR changed while it was being released; return it for review")
+        set_draft(args, current, False)
     return args.number, "status:approved"
 
 
@@ -342,10 +426,19 @@ def merge(args):
         require_approval(args, raw)
         blocking = [url for _, _, url in open_threads(args)]
         require(not blocking, f"unresolved review threads: {', '.join(blocking)}")
-        require_checks(args, raw["head"])
-        api(args.role, "PUT", f"repos/{REPO}/pulls/{args.number}/merge", {
+        if args.release_timeout:
+            require(not raw["draft"], "the PR is still a draft; release it before merging")
+            gate = draft_release.inspect_release(raw, timeline_for(args), login("lead"),
+                                                 draft_release.reader(REPO, args.role), time.time(), args.release_timeout)
+            details = gate.get("missing", []) + gate.get("running", []) + gate.get("failed", [])
+            suffix = f" ({', '.join(details)})" if details else ""
+            require(gate["state"] == "passed", f"release checks have not passed: {gate['state']}{suffix}")
+        else:
+            require_checks(args, raw["head"])
+        merged = api(args.role, "PUT", f"repos/{REPO}/pulls/{args.number}/merge", {
             "merge_method": "squash", "sha": raw["head"], "commit_message": text,
             "commit_title": f"{raw['title']} (#{args.number})"})
+        require(not args.release_timeout or (merged or {}).get("merged") is True, "GitHub did not merge the PR")
     for number in closed_issues(detail["body"]):
         issue = api(args.role, "GET", f"repos/{REPO}/issues/{number}")
         set_status(args, issue, None)
@@ -384,6 +477,8 @@ def unblock(args):
     require(args.to in allowed, f"--to must be {' or '.join(sorted(allowed))} for #{args.number}")
     if raw["kind"] == "issue":
         require_issue_slot(args)
+    elif args.release_timeout:
+        set_draft(args, pull(args, "status:blocked"), True)
     comment(args, read_text(args.body_file))
     set_status(args, raw, f"status:{args.to}")
     return args.number, f"status:{args.to}"
@@ -496,8 +591,9 @@ def parse(arguments):
     return args
 
 
-def main(arguments=None):
+def main(arguments=None, *, release_timeout=None):
     args = parse(arguments)
+    args.release_timeout = release_timeout
     try:
         verify_checkout(Path.cwd())
         if args.repo is not None and args.repo.casefold() != REPO:

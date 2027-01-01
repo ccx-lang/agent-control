@@ -6,6 +6,8 @@
 
 用 `agent-control apps run github role reviewer task ID --state STATE` 查询待办。`ID` 取通知的 `task`，`STATE` 沿用该仓库监听的状态文件。确认待办的 `data.repo` 与通知一致，再按 Skill 执行。
 
+启用[草稿放行](app-setup.md#草稿放行)时，收到待办后照常审核草稿，保持草稿状态直到主管放行。
+
 ## 审核 PR
 - id: review-pr
 - needs: github
