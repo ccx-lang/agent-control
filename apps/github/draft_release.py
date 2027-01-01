@@ -11,7 +11,6 @@ from . import github_app
 COMMENT_PREFIX = "<!-- agent-control:draft-release "
 COMMENT_END = " -->"
 PASSED = {"success", "neutral", "skipped"}
-WAITING = {"waiting", "running", "unavailable"}
 
 
 def start_timeout(directory):
@@ -48,7 +47,8 @@ def reader(repository, role):
 
 def pages(get, path, field=None):
     for page in range(1, 11):
-        response = get(f"{path}?per_page=100&page={page}")
+        separator = "&" if "?" in path else "?"
+        response = get(f"{path}{separator}per_page=100&page={page}")
         entries = response if field is None else response[field]
         if not isinstance(entries, list):
             raise ValueError("GitHub did not return a list of checks or rules")
@@ -94,57 +94,64 @@ def epoch(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if value else None
 
 
-def commit_checks(get, head):
-    suites = {row["id"]: epoch(row.get("created_at")) for row in pages(get, f"commits/{head}/check-suites", "check_suites")}
-    runs = pages(get, f"commits/{head}/check-runs", "check_runs")
+def observed_after_release(entry, existing, since):
+    created = entry.get("created_at")
+    return (entry["id"] not in existing and entry.get("suite") not in existing
+            and (since is None or created is None or created >= since))
+
+
+def commit_checks(get, head, existing, since):
+    checks = []
+    for suite in pages(get, f"commits/{head}/check-suites", "check_suites"):
+        number = suite["id"]
+        record = {"id": f"suite:{number}", "state": "suite", "status": suite["status"],
+                  "created_at": epoch(suite.get("created_at"))}
+        if not observed_after_release(record, existing, since):
+            continue
+        checks.append(record)
+        # GitHub's latest view replaces reruns within this suite. Querying
+        # suites individually keeps same-named jobs from different workflows.
+        for run in pages(get, f"check-suites/{number}/check-runs?filter=latest", "check_runs"):
+            state = "running" if run["status"] != "completed" else "passed" if run["conclusion"] in PASSED else "failed"
+            checks.append({"id": f"run:{run['id']}", "name": run["name"], "state": state,
+                           "app": (run.get("app") or {}).get("id"), "suite": record["id"],
+                           "created_at": record["created_at"] or epoch(run.get("started_at"))})
     statuses = pages(get, f"commits/{head}/statuses")
-    checks = [{"id": f"suite:{number}", "state": "suite"} for number in suites]
-    for run in latest(runs, lambda entry: (entry["name"], (entry.get("app") or {}).get("id"))):
-        state = "running" if run["status"] != "completed" else "passed" if run["conclusion"] in PASSED else "failed"
-        suite = (run.get("check_suite") or {}).get("id")
-        checks.append({"id": f"run:{run['id']}", "name": run["name"], "state": state,
-                       "app": (run.get("app") or {}).get("id"), "suite": f"suite:{suite}" if suite else None,
-                       "created_at": suites.get(suite) or epoch(run.get("started_at"))})
-    for status in latest(statuses, lambda entry: entry["context"]):
+    for status in latest(statuses, lambda entry: (entry["context"], (entry.get("creator") or {}).get("id"))):
         state = "passed" if status["state"] == "success" else "running" if status["state"] == "pending" else "failed"
         checks.append({"id": f"status:{status['id']}", "name": status["context"], "state": state, "app": None,
                        "created_at": epoch(status.get("created_at"))})
     return checks
 
 
-def check_identity(entry):
-    return entry["id"].split(":")[0], entry.get("name"), entry.get("app")
-
-
-def pull_checks(get, head, merge_sha):
-    at_head = commit_checks(get, head)
-    at_merge = commit_checks(get, merge_sha) if merge_sha and merge_sha != head else []
-    # GitHub can attach required evidence to the latest test merge.
-    merged = {check_identity(entry) for entry in at_merge if entry["state"] != "suite"}
-    return [entry for entry in at_head if check_identity(entry) not in merged] + at_merge
+def pull_checks(get, head, merge_sha, *, existing=frozenset(), since=None):
+    at_head = commit_checks(get, head, existing, since)
+    at_merge = commit_checks(get, merge_sha, existing, since) if merge_sha and merge_sha != head else []
+    # Both SHAs can have current check results. Only identical records
+    # returned by both GitHub lookups can be collapsed.
+    return list({entry["id"]: entry for entry in at_head + at_merge}.values())
 
 
 def assess(checks, existing, required, expired, *, since=None):
-    fresh = [entry for entry in checks if entry["state"] != "suite" and entry["id"] not in existing
-             and entry.get("suite") not in existing
-             and (since is None or entry.get("created_at") is None or entry["created_at"] >= since)]
+    current = [entry for entry in checks if observed_after_release(entry, existing, since)]
+    fresh = [entry for entry in current if entry["state"] != "suite"]
+    suites_with_checks = {entry.get("suite") for entry in fresh}
+    active_suite = any(entry["state"] == "suite" and (
+        entry["status"] == "in_progress" or
+        (entry["status"] != "completed" and entry["id"] in suites_with_checks)
+    ) for entry in current)
     completed = {(entry["name"], entry["app"]) for entry in fresh if entry["state"] == "passed"}
     any_app = {name for name, _ in completed}
     missing = sorted({name for name, app in required
                       if (name not in any_app if app is None else (name, app) not in completed)})
-    running = sorted({entry["name"] for entry in checks if entry["state"] == "running"})
-    failed = sorted({entry["name"] for entry in checks if entry["state"] == "failed"})
-    fresh_states = {entry["state"] for entry in fresh}
-    if "running" in fresh_states:
-        state = "running"
-    elif "failed" in fresh_states:
-        state = "failed"
-    elif missing or not fresh:
-        state = "missing" if expired else "waiting"
-    elif running:
+    running = sorted({entry["name"] for entry in fresh if entry["state"] == "running"})
+    failed = sorted({entry["name"] for entry in fresh if entry["state"] == "failed"})
+    if active_suite or running:
         state = "running"
     elif failed:
         state = "failed"
+    elif missing or not fresh:
+        state = "missing" if expired else "waiting"
     else:
         state = "passed"
     return {"state": state, "missing": missing, "running": running, "failed": failed}
@@ -206,8 +213,9 @@ def inspect_release(item, timeline, lead, read, now, timeout):
     release = released(timeline, lead, item["head"], item["base"])
     if release is None:
         return {"state": "untracked"}
-    checks = pull_checks(read, item["head"], item.get("merge_sha"))
+    existing = set(release["existing"])
+    since = release["since"]
+    checks = pull_checks(read, item["head"], item.get("merge_sha"), existing=existing, since=since)
     required = branch_requirements(read, item["base"])
-    return {**assess(checks, set(release["existing"]), required, now - release["since"] >= timeout,
-                     since=release["since"]),
+    return {**assess(checks, existing, required, now - since >= timeout, since=since),
             "ready_id": release["ready_id"], "since": release["since"]}

@@ -136,9 +136,9 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 
 主管仍需要权限表中的 **Checks** 和 **Commit statuses** 读取权限。应用读取目标分支的规则集与经典保护要求。使用 `agent-control apps run github setup-check` 核对配置，并由维护者确认工作流包含 `pull_request` 的 `ready_for_review` 活动。
 
-工作流可以在 `opened`、`synchronize` 和 `ready_for_review` 都触发，让轻量任务总是运行。完整任务的 `if` 设为 `${{ !github.event.pull_request.draft }}`，并将完整检查的名称设为目标分支的必需检查。这样可以观察草稿期间跳过完整任务，放行后才实际执行。任务名称要稳定。 [GitHub 工作流触发器](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) · [GitHub 必需检查](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
+工作流可以在 `opened`、`synchronize` 和 `ready_for_review` 都触发，让轻量任务总是运行。完整任务的 `if` 设为 `${{ !github.event.pull_request.draft }}`，并将完整检查的名称设为目标分支的必需检查。这样可以观察草稿期间跳过完整任务，放行后才实际执行。任务名称要稳定。目标分支要求的每项检查都须在 `ready_for_review` 时重新报告。只在推送时报告的必需检查会被视为本轮缺失并阻止合并。 [GitHub 工作流触发器](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) · [GitHub 必需检查](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
 
-主管放行后，应用按本次放行和当前头提交核对新检查。旧的已跳过检查不能替代新结果。已开始的长检查继续等待；到 `start_timeout_seconds` 仍缺少新检查且没有检查运行时，主管收到提示。运行中、失败或有必需检查未报告时，合并命令会拒绝。收到状态不一致提示时，主管核对 PR 与标签，按原操作重试，或退回草稿后重新审核和放行。
+主管放行后，应用按本次放行和当前头提交核对新检查。旧的已跳过检查不能替代新结果。仍在运行的检查或已有运行迹象的检查组继续等待，后续任务可能尚未创建。到 `start_timeout_seconds` 仍无所需检查且没有运行中的工作时，主管收到提示。出现失败、缺失或草稿状态不一致后，主管迟迟没有处理会收到停滞提醒。短暂的查询失败会保留已有待办，恢复后继续。运行中、失败或有必需检查未报告时，合并命令会拒绝。收到状态不一致提示时，主管核对 PR 与标签，按原操作重试，或退回草稿后重新审核和放行。
 
 ## 在会话中使用角色
 

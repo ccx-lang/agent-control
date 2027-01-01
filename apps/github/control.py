@@ -47,6 +47,7 @@ last_signal = None
 last_comment_query_started = None
 last_comment_signal = None
 DRAFT_TIMEOUT = None
+RELEASE_WAITING = {"waiting", "running", "unavailable"}
 STALL_POLL = {"observed_at": None}
 
 
@@ -130,7 +131,11 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
             item["review"] = verdict(timeline, event, item["head"], account("reviewer"))
         if STALL_LIMITS and status in WORK_OWNERS:
             position = next(index for index, entry in enumerate(timeline) if entry is event)
-            worker = account(WORK_OWNERS[status])
+            owner = WORK_OWNERS[status]
+            if (timeout is not None and ROLE == "lead" and kind == "pull"
+                    and status in {"status:review", "status:changes"} and not item["draft"]):
+                owner = "lead"
+            worker = account(owner)
             comment_id = next((entry["id"] for entry in reversed(timeline[position + 1:])
                                if entry.get("event") == "commented" and author(entry) == worker
                                and entry.get("id") is not None), None)
@@ -241,6 +246,11 @@ def task_status(task, snapshot):
     elif current["status"] == "status:blocked" and previous["status"] != "status:blocked":
         return Outcome("hold", "GitHub item is blocked")
     elif event == "pull.release_check" and observed.get("key") != task["key"]:
+        release = current.get("release_check", {})
+        if current.get("key") == previous["key"] and release.get("state") in RELEASE_WAITING:
+            previous_release = previous["release_check"].get("ready_id")
+            if release.get("ready_id") in (None, previous_release):
+                return Outcome("unknown", "GitHub release checks are pending or temporarily unavailable")
         return Outcome("done", "GitHub release check state changed")
     elif current.get("key") == previous["key"]:
         if event == "pull.reviewed":
@@ -270,16 +280,21 @@ def stall_clocks(snapshot, pulls, cursor, now, prior_poll, implementer):
     for number, observation in snapshot.items():
         item = observation["data"]
         revision = item.pop("work_revision", None)
-        if "problem" in item and number in previous:
+        release = item.get("release_check")
+        release_state = release["state"] if release else None
+        if ("problem" in item or release_state == "unavailable") and number in previous:
             clocks[number] = previous[number]
             continue
-        release = item.get("release_check")
-        if release and release["state"] != "passed":
+        if release_state in RELEASE_WAITING:
             continue
-        if revision is None or item.get("review") or (item["status"] == "status:in-progress" and number in linked):
+        if revision is None or (item.get("review") and not release):
+            continue
+        if item["status"] == "status:in-progress" and number in linked:
             continue
         label, comment = revision
         phase = [item["key"], item["status"], label]
+        if release:
+            phase.extend((release.get("ready_id"), release_state))
         old = previous.get(number)
         since, elapsed = now, 0
         if old and old.get("phase") == phase and old["comment"] == comment:
