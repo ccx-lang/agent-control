@@ -119,11 +119,15 @@ class UpdateBaseTest(unittest.TestCase):
         else:
             return output.getvalue()
 
-    def open_reviewed(self, *, draft=False):
+    def open_for_review(self, *, draft=False):
         self.action("implementer", "claim", 1, drafts=draft)
         self.action("implementer", "open", 1, "--base", "main", "--title", "Topic", text="Feature", drafts=draft)
+
+    def open_reviewed(self, *, draft=False, release=True):
+        self.open_for_review(draft=draft)
         self.action("reviewer", "approve", 2, "--head", self.initial_head, text="Reviewed", drafts=draft)
-        self.action("lead", "release", 2, drafts=draft)
+        if release:
+            self.action("lead", "release", 2, drafts=draft)
 
     def advance_base(self, *, conflict=False, filename="upstream.txt"):
         self.git("switch", "-q", "main")
@@ -138,6 +142,69 @@ class UpdateBaseTest(unittest.TestCase):
 
     def assert_base_unchanged(self):
         self.assertEqual(self.git(f"--git-dir={self.remote}", "rev-parse", "refs/heads/main"), self.hub.base_head)
+
+    def test_update_before_release_keeps_draft_until_new_head_is_approved(self):
+        self.open_reviewed(draft=True, release=False)
+        self.advance_base()
+        self.request_update(drafts=True)
+        self.assertTrue(self.hub.items[2]["draft"])
+        self.git("rebase", "main")
+        rebased = self.git("rev-parse", "HEAD")
+        self.action("implementer", "submit-update", 2, text="Rebased and checked", drafts=True)
+        self.assertTrue(self.hub.items[2]["draft"])
+        self.assertEqual(self.hub.status(2), ["status:review"])
+
+        self.action("lead", "release", 2, drafts=True, error="has not approved the current head")
+        self.assertFalse(any(event["event"] == "ready_for_review" for event in self.hub.timeline))
+        self.action("reviewer", "approve", 2, "--head", rebased, text="Reviewed new head", drafts=True)
+        self.hub.check_run(1, "Full check", "skipped")
+        self.action("lead", "release", 2, drafts=True)
+        self.action("lead", "release", 2, drafts=True)
+        self.assertFalse(self.hub.items[2]["draft"])
+        self.assertEqual(sum(event["event"] == "ready_for_review" for event in self.hub.timeline), 1)
+        self.action("lead", "merge", 2, text="Merge", drafts=True, error="release checks have not passed")
+        self.hub.check_run(2, "Light check", "success")
+        self.hub.check_run(3, "Full check", "success")
+        self.action("lead", "merge", 2, text="Merge", drafts=True)
+        self.assertTrue(self.hub.merged)
+
+    def test_update_before_release_works_without_draft_mode(self):
+        self.open_reviewed(release=False)
+        self.advance_base()
+        self.request_update()
+        self.assertFalse(self.hub.items[2]["draft"])
+
+    def test_update_before_release_requires_reviewer_approval_of_current_round_and_head(self):
+        self.open_for_review(draft=True)
+        self.advance_base()
+        self.hub.review("maintainer", "APPROVED", self.initial_head)
+        original_writes = self.hub.writes[:]
+        self.action("lead", "request-update", 2, "--head", self.initial_head, drafts=True,
+                    error="has not approved the current head")
+        self.assertEqual(self.hub.writes, original_writes)
+
+        self.action("reviewer", "approve", 2, "--head", self.initial_head, text="Reviewed old head", drafts=True)
+        original_writes = self.hub.writes[:]
+        self.hub.head = self.commit("topic.txt", "Changed after review\n")
+        self.hub.event("head_ref_force_pushed", commit_id=self.hub.head)
+        self.action("lead", "request-update", 2, "--head", self.hub.head, drafts=True,
+                    error="has not approved the current head")
+        # GitHub can move the old review to the new commit without a new approval.
+        self.hub.reviews[-1]["commit_id"] = self.hub.head
+        next(event for event in reversed(self.hub.timeline) if event["event"] == "reviewed")["commit_id"] = self.hub.head
+        self.action("lead", "request-update", 2, "--head", self.hub.head, drafts=True,
+                    error="the current review round needs a new approval")
+        self.assertEqual(self.hub.writes, original_writes)
+        self.assertEqual(self.hub.status(2), ["status:review"])
+        self.assertTrue(self.hub.items[2]["draft"])
+
+    def test_update_before_release_refuses_a_pr_that_is_already_up_to_date(self):
+        self.open_reviewed(draft=True, release=False)
+        original_writes = self.hub.writes[:]
+        self.action("lead", "request-update", 2, "--head", self.initial_head, drafts=True,
+                    error="the PR already contains main")
+        self.assertEqual(self.hub.writes, original_writes)
+        self.assertEqual(self.hub.status(2), ["status:review"])
 
     def test_behind_clean_update_reports_unchanged_content_and_needs_fresh_approval(self):
         self.open_reviewed()
@@ -176,6 +243,7 @@ class UpdateBaseTest(unittest.TestCase):
 
     def test_conflict_is_resolved_and_the_handoff_points_to_the_changed_patch(self):
         self.open_reviewed(draft=True)
+        self.assertFalse(self.hub.items[2]["draft"])
         self.advance_base(conflict=True)
         self.request_update(drafts=True)
         self.assertTrue(self.hub.items[2]["draft"])
