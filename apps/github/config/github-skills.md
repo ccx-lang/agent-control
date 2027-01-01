@@ -26,7 +26,7 @@
 
 ## create-issue
 
-1. 写明问题、交付结果、维护者已作出的决定、必须保留的行为和验收条件。核对下面的授权要求。
+1. 一个 Issue 对应一个能独立验证和合并的 PR。较大的工作拆成多个 Issue，写明先后依赖。逐项写明问题、交付结果、维护者已作出的决定、必须保留的行为和验收条件，并核对下面的授权要求。
 2. 用 `create` 记录事项。待办按 Issue 编号排列。
 
    `agent-control apps run github act lead create --title 标题 --body-file FILE --repo REPO`
@@ -35,11 +35,13 @@
 
    `agent-control apps run github act lead queue --repo REPO`
 
-4. 当前 Issue 结束或进入 `status:blocked` 后，开放下一项。需要调整优先级时，可取回还没人领取的事项，再开放另一项。
+4. 当前 Issue 结束或进入 `status:blocked` 后，按依赖顺序开放下一个已满足前置条件的事项。需要调整优先级时，可取回还没人领取的事项，再开放另一项。
 
    `agent-control apps run github act lead ready N --repo REPO`
 
    `agent-control apps run github act lead take-back N --repo REPO`
+
+需要总览时，用上面的 `create` 另建一个 Issue。标题以「总览」开头，正文注明「仅用于跟踪，不派发」，并列出各项 Issue 的链接。总览保持无 `status:` 标签，主管从 `queue` 中选择下一项时跳过它。误开放且还没人领取时，用上面的 `take-back` 取回。各项完成后，由维护者在 GitHub 将总览关闭为已完成。 [关闭 Issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/closing-an-issue)
 
 ### 判断要点
 
@@ -74,6 +76,7 @@
 
 - Issue 没有指定目标分支时用 `main`。
 - 改动限于 Issue 的范围。范围或验收条件有问题时用受阻流程。
+- 发现工作太大，无法在一个 PR 中独立验证和合并时，用 `comment` 提议拆分。需要停下来等决定时，按上面的受阻流程处理。由主管按[创建和派发 Issue](#create-issue)安排拆分，再按新分工送审。
 - PR 正文写改动、原因和验证结果。脚本负责关联 Issue。
 
 ### 送审前检查
