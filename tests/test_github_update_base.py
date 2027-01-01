@@ -209,6 +209,36 @@ class UpdateBaseTest(unittest.TestCase):
         self.assertEqual(self.hub.head, self.hub.base_head)
         self.assertEqual(self.hub.status(2), ["status:changes"])
 
+    def test_submit_identifies_a_remote_head_that_advanced_before_it_started(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.git("rebase", "main")
+        other_head = self.hub.base_head
+        self.git(f"--git-dir={self.remote}", "update-ref", "refs/heads/feat/topic", other_head)
+        self.hub.head = other_head
+        pushes = len(self.pushes)
+        written = self.hub.writes[:]
+
+        self.action("implementer", "submit-update", 2, text="Rebased", error="the remote branch advanced")
+        self.assertEqual(len(self.pushes), pushes)
+        self.assertEqual(self.hub.writes, written)
+        self.assertEqual(self.hub.head, other_head)
+
+    def test_another_review_round_cannot_reuse_an_old_update_request(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.action("implementer", "submit", 2, text="Ordinary review of the same head")
+        self.assertEqual(self.hub.status(2), ["status:review"])
+        self.hub.api("lead", "PUT", f"{BASE}/issues/2/labels", {"labels": ["status:changes"]})
+        self.git("rebase", "main")
+        pushes = len(self.pushes)
+
+        self.action("implementer", "submit-update", 2, text="Rebased", error="no active update authorization")
+        self.assertEqual(self.hub.head, self.initial_head)
+        self.assertEqual(len(self.pushes), pushes)
+
     def test_regular_return_cannot_authorize_a_rewrite(self):
         self.open_reviewed()
         self.advance_base()

@@ -785,6 +785,26 @@ class GitHubConfigurationTest(unittest.TestCase):
         withdrawn = self.check(app, collect, github, now=3)
         self.assertEqual(withdrawn.tasks[result["id"]]["state"], "cancelled")
 
+    def test_rewritten_head_clears_the_verdict_retargeted_by_github(self):
+        app, collect = self.load()
+        pr = pull(1, "status:review")
+        approval = review_event(11)
+        timeline = [label_event(10, "status:review"), approval]
+        github = GitHubFixture(pulls=[pr], histories={1: timeline})
+        original = self.new_work(self.check(app, collect, github))[1]
+        self.assertEqual(original["data"]["review"]["id"], 11)
+
+        pr["head"]["sha"] = "rebased"
+        approval["commit_id"] = "rebased"
+        timeline.append({"event": "head_ref_force_pushed", "id": 12, "commit_id": "rebased"})
+        rewritten = self.check(app, collect, github, now=1)
+        self.assertEqual(self.new_work(rewritten), {})
+        self.assertEqual(rewritten.tasks[original["id"]]["state"], "cancelled")
+
+        timeline.append(review_event(13, head="rebased"))
+        confirmed = self.new_work(self.check(app, collect, github, now=2))[1]
+        self.assertEqual(confirmed["data"]["review"]["id"], 13)
+
     def test_new_head_or_reapplied_label_starts_another_review(self):
         app, collect = self.load(role="reviewer")
         label = "status:review"
