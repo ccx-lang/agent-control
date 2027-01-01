@@ -1,6 +1,6 @@
 # GitHub 协作配置
 
-主管、实现者和审核者各用一个 GitHub App 操作仓库。状态标签决定轮到谁，App 的登录名证明是谁开的 PR、给的结论。各角色在自己的会话里运行监听，只通过 GitHub 交接。
+主管、实现者和审核者各用一个 GitHub App 操作仓库。状态标签决定轮到谁，App 的登录名证明是谁开的 PR、给的结论。GitHub 记录各角色的交接，同一会话也可以接收多个角色的通知。
 
 | 部分 | 文件 | 负责 |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ App 的创建、权限和私钥见 [GitHub App 配置](../apps/github/config/app
 | 实现者 `implementer` | `ccx-agent-implementer[bot]` | 领取 Issue、推送分支、开 PR、处理退回 |
 | 审核者 `reviewer` | `ccx-agent-reviewer[bot]` | 审核 PR，用 Approve 或 Request changes 给结论 |
 
-GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽略，所以分派只看标签。一个仓库的每个角色由一个会话负责。同一个会话可以负责多个仓库的同一角色。[一个会话管理多个仓库](#一个会话管理多个仓库)
+GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽略，所以分派只看标签。每个仓库的每个角色只运行一个监听。审核可以交给常驻会话，也可以在主管会话接收审核通知后按 PR 派出。 [按 PR 派出审核者](../apps/github/config/listener.md#按-pr-派出审核者) · [一个会话管理多个仓库](#一个会话管理多个仓库)
 
 监听只认审核者 App 在本轮 `status:review` 之后、针对当前头提交给出的结论。其他账号的审核不会触发放行，实现者也只收到自己 App 所开 PR 的退回。
 
