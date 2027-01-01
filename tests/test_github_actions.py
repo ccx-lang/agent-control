@@ -792,6 +792,33 @@ class GitHubActionTest(unittest.TestCase):
             self.act("lead", "comment", 1)
         self.assertEqual(len(self.hub.comments[1]), 1)
 
+    def fail_timeline(self):
+        api = self.hub.api
+
+        def read(role, method, path, body=None):
+            if (method, path) == ("GET", f"{BASE}/issues/1/timeline?per_page=100"):
+                raise OSError("timeline request lost")
+            return api(role, method, path, body)
+
+        return patch.object(self.module, "api", read)
+
+    def test_timeline_failure_stops_before_the_first_comment(self):
+        with self.fail_timeline():
+            self.act("lead", "comment", 1, refused="timeline request lost")
+        self.act("lead", "comment", 1)
+        self.assertEqual(len(self.hub.comments[1]), 1)
+
+    def test_timeline_failure_during_retry_preserves_an_applied_label(self):
+        command = ("implementer", "block", 1)
+        self.lose_label_response((*command, "--body-file", self.text), "/issues/1/labels")
+        self.assertEqual(self.hub.status(1), ["status:blocked"])
+        writes = self.hub.writes[:]
+        with self.fail_timeline():
+            self.act(*command, refused="timeline request lost")
+        self.assertEqual(self.act(*command)["status"], "status:blocked")
+        self.assertEqual(self.hub.writes, writes)
+        self.assertEqual(len(self.hub.comments[1]), 1)
+
     def test_empty_text_is_refused(self):
         self.text.write_text(" \n", encoding="utf-8")
         self.act("lead", "create", "--title", "Topic", refused="is empty")

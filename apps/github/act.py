@@ -148,8 +148,7 @@ def retry_scope(args):
             revision = [detail["head"]["sha"], detail["base"]["ref"]]
         history = timeline_for(args)
     except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        print(f"act: retry context unavailable for #{args.number}: {error}", file=sys.stderr)
-        return None
+        raise Refused(f"cannot verify the current round for #{args.number}: {error}; retry the same command") from error
     actor = login(args.role)
     final = f"status:{args.to}" if args.action == "unblock" else FINAL_LABELS.get(args.action)
     boundary = verdict = None
@@ -822,10 +821,8 @@ def perform(args):
         signature["checkout"] = (git("branch", "--show-current"), git("rev-parse", "HEAD"))
     with action_attempt(state_path(args), signature) as attempt:
         args.attempt = attempt
-        if attempt.resuming:
-            scope = retry_scope(args)
-            if scope is None or scope != attempt.record.get("scope"):
-                attempt.restart()
+        if attempt.resuming and retry_scope(args) != attempt.record.get("scope"):
+            attempt.restart()
         result = confirmed_result(args) or action(args)
         attempt.finish()
         return result
