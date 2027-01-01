@@ -24,6 +24,7 @@ CONFIG = Path(__file__).absolute().with_name("apps.json")
 ROLES = ("lead", "implementer", "reviewer")
 REPOSITORY = r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+"
 GITHUB_ORIGIN = re.compile(rf"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)({REPOSITORY})/?")
+APP_SLUG = re.compile(r"[a-zA-Z0-9-]+")
 RENEW_BEFORE = 600
 ISSUE_WORK_LABEL = "status:in-progress"
 PULL_WORK_LABEL = "status:changes"
@@ -39,6 +40,14 @@ def closed_issues(body):
     return [int(number) for number in CLOSES.findall((body or "").replace("\r", ""))]
 
 
+def valid_slug(value):
+    return isinstance(value, str) and bool(APP_SLUG.fullmatch(value))
+
+
+def valid_client_id(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
 def load_apps():
     try:
         apps = json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -49,9 +58,9 @@ def load_apps():
     for role, app in apps.items():
         if __package__ and isinstance(app, dict) and set(app) - {"client_id", "slug"}:
             raise ValueError(f"{CONFIG}: {role} accepts only slug and client_id")
-        if not isinstance(app, dict) or not isinstance(app.get("client_id"), str) or not app["client_id"].strip():
+        if not isinstance(app, dict) or not valid_client_id(app.get("client_id")):
             raise ValueError(f"{CONFIG}: set {role}.client_id to the App's Client ID")
-        if not isinstance(app.get("slug"), str) or not re.fullmatch(r"[a-zA-Z0-9-]+", app["slug"]):
+        if not valid_slug(app.get("slug")):
             raise ValueError(f"{CONFIG}: set {role}.slug to the App's GitHub slug")
     slugs = {app["slug"].casefold() for app in apps.values()}
     clients = {app["client_id"] for app in apps.values()}
@@ -170,9 +179,13 @@ def key_directory():
     return Path("~/.config/github-app-priv-key").expanduser()
 
 
+def key_paths(directory, slug):
+    return sorted(directory.glob(f"{slug}.*pem"))
+
+
 def private_key(role):
     directory = key_directory()
-    keys = sorted(directory.glob(f"{APPS[role]['slug']}.*pem"))
+    keys = key_paths(directory, APPS[role]["slug"])
     if len(keys) != 1:
         raise RuntimeError(f"expected one {APPS[role]['slug']}.*pem in {directory}, found {len(keys)}; "
                            "set AGENT_CONTROL_KEYS to the existing key directory if migrating")
@@ -183,23 +196,33 @@ def encode(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=")
 
 
-def app_jwt(role, now):
-    claims = {"iat": int(now) - 60, "exp": int(now) + 300, "iss": APPS[role]["client_id"]}
+def sign_app_jwt(client_id, key, now):
+    claims = {"iat": int(now) - 60, "exp": int(now) + 300, "iss": client_id}
     unsigned = encode(b'{"alg":"RS256","typ":"JWT"}') + b"." + encode(json.dumps(claims).encode())
-    result = subprocess.run([tool("openssl"), "dgst", "-sha256", "-sign", str(private_key(role))],
+    result = subprocess.run([tool("openssl"), "dgst", "-sha256", "-sign", str(key), "-passin", "pass:"],
                             input=unsigned, capture_output=True, timeout=10, env=git_environment())
     if result.returncode:
-        raise RuntimeError(f"openssl cannot sign with {private_key(role)}")
+        raise RuntimeError(f"openssl cannot sign with {key}")
     return (unsigned + b"." + encode(result.stdout)).decode()
 
 
-def request(method, path, jwt, body=None):
-    headers = {"Authorization": f"Bearer {jwt}", "Accept": "application/vnd.github+json",
-               "Content-Type": "application/json", "User-Agent": "agent-control"}
+def app_jwt(role, now):
+    return sign_app_jwt(APPS[role]["client_id"], private_key(role), now)
+
+
+def request_json(method, path, credential=None, body=None, *, timeout=30):
+    headers = {"Accept": "application/vnd.github+json", "Content-Type": "application/json",
+               "User-Agent": "agent-control"}
+    if credential is not None:
+        headers["Authorization"] = f"Bearer {credential}"
     data = None if body is None else json.dumps(body).encode()
+    with urlopen(Request(f"https://api.github.com/{path}", data, headers, method=method), timeout=timeout) as response:
+        return json.load(response)
+
+
+def request(method, path, jwt, body=None):
     try:
-        with urlopen(Request(f"https://api.github.com/{path}", data, headers, method=method), timeout=30) as response:
-            return json.load(response)
+        return request_json(method, path, jwt, body)
     except HTTPError as error:
         raise RuntimeError(f"GitHub {method} {path} returned {error.code}; check the App's client ID, "
                            f"private key and installation on {REPO}") from error

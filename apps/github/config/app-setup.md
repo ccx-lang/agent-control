@@ -2,11 +2,21 @@
 
 每个协作角色对应一个 GitHub App。安装版的角色入口用私钥换取令牌，使角色的操作在 GitHub 上显示为该 App 的 Bot。协作流程见[运行监听](listener.md)。
 
+安装后，先从目标检出运行 `agent-control apps run github setup-check`，按结果补齐下面的配置。想手工核对时，可直接按本指南操作。
+
 ## 开始之前
 
 - 用你平时的 GitHub 个人账号操作。组织没有单独的登录，只要你的账号是组织的 Owner 即可。
 - 每个角色一个 App，共三个，依次按[第一次创建](#第一次创建-app)完成。App 已经有了，只想多用一个仓库时，直接看[给已有的 App 增加仓库](#给已有的-app-增加仓库)。
 - 下文的 `ORG` 是组织名。App 建在个人账号下时，从个人的 **Settings** 进入同名菜单。
+
+### 检查工具
+
+角色入口调用 Git、GitHub CLI（`gh`）和 OpenSSL。把它们装在系统或 Homebrew 的标准目录里。GitHub CLI 的个人登录由用户自行决定，角色命令用对应 App 的身份。 [Git](https://git-scm.com/install/) · [GitHub CLI](https://cli.github.com/) · [OpenSSL](https://openssl-library.org/source/)
+
+### 检查 Git origin
+
+从目标检出根目录操作。用 `git remote -v` 查看读取和推送地址，两者须指向同一个 GitHub 仓库。没有检出时用 `git clone https://github.com/OWNER/REPO.git`。没有 `origin` 时用 `git remote add origin https://github.com/OWNER/REPO.git`。要更换已有地址，分别用 `git remote set-url origin https://github.com/OWNER/REPO.git` 和 `git remote set-url --push origin https://github.com/OWNER/REPO.git`。如果旧环境里设置了冲突的 `AGENT_CONTROL_REPO`，运行 `unset AGENT_CONTROL_REPO`。[支持的地址](README.md#选择目标仓库)
 
 ## 第一次创建 App
 
@@ -24,9 +34,13 @@
 3. 点 **Create GitHub App**。在打开的设置页记下 **Client ID**，以及页面地址末尾的 App 名称（slug）。
 4. 在左侧选 **Credentials → Key pairs**，点 **New key**。浏览器会下载一个 `.pem` 文件，这就是私钥，按[保存私钥](#保存私钥)处理。
 5. 在左侧选 **Install App**，点组织旁的 **Install**，选 **Only select repositories**，选中目标仓库，再点 **Install**。
-6. 把 Client ID 和 slug 填入 [apps.json](apps.json) 中对应的角色。它们可以提交。脚本从当前检出的 Git `origin` 取得目标仓库。[选择目标仓库](README.md#选择目标仓库)
+6. 按[填写角色配置](#填写角色配置)保存 Client ID 和 slug。
 
-三个 App 都完成后，[检查配置](#检查配置)。GitHub 的说明见[注册 App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)、[安装自己的 App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)和[管理私钥](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)。
+三个 App 都完成后，[创建仓库标签](#创建仓库标签)，再[检查配置](#检查配置)。GitHub 的说明见[注册 App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)、[安装自己的 App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)和[管理私钥](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)。
+
+### 填写角色配置
+
+将每个 App 的 Client ID 和设置页 URL 末尾的 slug 填入目标检出的 `.agent-control/github/apps.json`。三个角色各用一个 App。角色条目只保存 `client_id` 和 `slug`，这两个字段可以提交。GitHub 拒绝已有凭据时，核对 Client ID 和 PEM 属于同一个 App，以及系统时间是否正确。各机器共用三角色配置，只放本机需要的私钥。
 
 ### 各角色的权限
 
@@ -87,17 +101,30 @@ chmod 600 ~/.config/github-app-priv-key/*.pem
 
 原部署的私钥和 Webhook 密钥留在原目录即可。启动会话前设置 `AGENT_CONTROL_KEYS` 指向它。[旧配置迁移](README.md#从旧配置迁移)
 
-## 检查配置
+## 创建仓库标签
 
-从目标仓库的检出中运行。命令使用本地 Git `origin` 和 `apps.json` 的角色身份。
+用 `.agent-control/github/labels.json` 中的名称、颜色和说明，在目标 GitHub 仓库的 **Issues → Labels** 页面创建标签。也可以由有权限的仓库维护者逐个运行以下命令，更换仓库、名称和颜色。
 
 ```sh
-for role in lead implementer reviewer; do
-  agent-control apps run github role "$role" check --probe
-done
+gh label create status:ready --color 0e8a16 --repo OWNER/REPO
 ```
 
-核对角色使用的仓库名、查询错误和预览通知。这个命令使用角色 App 读取 GitHub，不会派发待办。
+## 检查配置
+
+从目标检出运行默认命令检查全部角色，或用 `--role` 只检查本机角色。
+
+```sh
+agent-control apps run github setup-check
+agent-control apps run github setup-check --role implementer
+```
+
+检查通过时退出码为 `0`，确认有缺项时为 `1`，只有请求失败或必需项未能核查时为 `2`。报告中的 `NOT CHECKED` 表示缺少前置条件或无法获取证据。GitHub 请求失败有独立诊断。App 身份和安装权限使用 App 签名查询。标签优先走公开接口，需要鉴权时，申请一个仅覆盖目标仓库、仅有 Issues 或 Pull requests 读取权限的短期安装令牌。命令只读取仓库数据，无需个人登录、不会保存凭据，也不会创建状态库。
+
+若所有已检查的 App 都无法读取标签，在 GitHub 的 **Issues → Labels** 页面与 `labels.json` 手工核对。遇到网络失败或限流时可稍后重试。分支保护、规则集和实际会话投递由维护者在对应环境验证。需要预览某个角色的业务查询和通知时，再运行 `agent-control apps run github role implementer check --probe`。
+
+### 可选配置
+
+Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配置。检查不会将这些项目计为缺项。 [Webhook 唤醒](#可选的-webhook-唤醒) · [会话权限](permissions.md)
 
 ## 在会话中使用角色
 

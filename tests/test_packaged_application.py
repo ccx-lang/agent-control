@@ -75,6 +75,11 @@ class PackagedApplicationTest(unittest.TestCase):
         self.assertIn("github\t", self.checked(self.cli, "apps", "list"))
         result = self.checked(self.cli, "apps", "install", "github")
         self.assertIn(".agent-control/github/README.md", result)
+        self.assertIn("agent-control apps run github setup-check", result)
+        report = self.run_command(self.cli, "apps", "run", "github", "setup-check", "--role", "implementer")
+        self.assertEqual(report.returncode, 1, report.stderr + report.stdout)
+        self.assertIn("MISSING implementer apps.json.client_id", report.stdout)
+        self.assertNotIn("lead apps.json", report.stdout)
         self.assertIn("already installed", self.checked(self.cli, "apps", "install", "github"))
         config = self.project / ".agent-control" / "github"
         self.assertEqual(set(config.glob("*.py")), set())

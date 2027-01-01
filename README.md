@@ -42,6 +42,7 @@ agent-control --version
 ```sh
 agent-control apps list
 agent-control apps install github
+agent-control apps run github setup-check
 ```
 
 `apps/` 用于分发带完整指南和测试资料的应用。`examples/` 用于学习，`init` 用于创建自己的应用。[应用安装与更新](docs/deployment.md#应用安装与更新)
