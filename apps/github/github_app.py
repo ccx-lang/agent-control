@@ -87,9 +87,10 @@ def git_environment():
             "PATH": TOOL_PATH, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
 
-def checkout_repository(directory):
+def checkout_origin(directory):
     """Read the local Git origin without contacting its remote."""
     repositories = set()
+    fetch_url = None
     for options in ((), ("--push",)):
         direction = "push" if options else "fetch"
         try:
@@ -108,10 +109,23 @@ def checkout_repository(directory):
                                  "https://github.com/OWNER/REPO.git or git@github.com:OWNER/REPO.git; "
                                  "SSH host aliases are unsupported")
             repositories.add(repo)
+            if not options and fetch_url is None:
+                fetch_url = url
         if len(repositories) != 1:
             raise ValueError(f"Git origin {direction} for {directory} names different repositories: "
                              f"{', '.join(sorted(repositories))}; set all origin URLs to the same GitHub repository")
-    return repositories.pop()
+    return repositories.pop(), fetch_url
+
+
+def checkout_repository(directory):
+    return checkout_origin(directory)[0]
+
+
+def verify_repository_setting(repository):
+    selected = os.environ.get("AGENT_CONTROL_REPO")
+    if selected is not None and selected.casefold() != repository:
+        raise ValueError(f"AGENT_CONTROL_REPO disagrees with Git origin {repository}; "
+                         "unset it and run in the intended checkout")
 
 
 def configure(directory, project, *, fixture=False):
@@ -123,9 +137,7 @@ def configure(directory, project, *, fixture=False):
         APPS = {role: {"slug": f"fixture-{role}", "client_id": role} for role in ROLES}
         return
     REPO = checkout_repository(project)
-    selected = os.environ.get("AGENT_CONTROL_REPO")
-    if selected is not None and selected.casefold() != REPO:
-        raise ValueError(f"AGENT_CONTROL_REPO disagrees with Git origin {REPO}; unset it and run in the intended checkout")
+    verify_repository_setting(REPO)
     APPS = load_apps()
 
 

@@ -2,6 +2,8 @@
 
 在已打开的目标仓库会话里工作。`ROLE` 取角色文档指定的 `lead`、`implementer` 或 `reviewer`。框架、监控工具和角色 App 由部署者配置。[框架与监控工具安装](README.md#准备监控工具) · [App 配置](app-setup.md)
 
+从目标检出运行 `agent-control apps status github` 核对发布提交、运行版本和 `configuration` 目录。角色说明从该目录读取。通知中的 `step`、`prompts` 以及流程里的 Skill 引用都以通知的 `configuration` 为起点。旧通知缺少目录时，用 `apps status` 定位当前部署。功能工作树只用于找到仓库和执行其分支上的 Git 操作。
+
 ## 确认状态
 
 同一台机器上的三个角色可共用一个检出。每个角色使用自己的 App 和状态库，各运行一个监听。涉及切换分支或修改文件时，分别使用工作树，保护运行监听的检出。
@@ -10,7 +12,7 @@ GitHub 应用默认使用 `~/.local/state/agent-control/OWNER/REPO/ROLE.sqlite3`
 
 从目标检出根目录运行 `agent-control apps run github act ROLE state-path`。命令在标准输出给出状态文件，在标准错误显示仓库名 `OWNER/REPO`。已有监听时，沿用原来的 `--state` 路径，包括自定义路径。
 
-用 `agent-control apps run github role ROLE status --state STATE` 查看监听。`running: true` 表示状态锁被占用，`pid` 是控制器进程。沿用当前监听。如果它属于另一个会话，先决定继续用原会话还是交接。`running: false` 时才启动。
+用 `agent-control apps run github role ROLE status --state STATE` 查看监听和 `deployment`。`running: true` 表示状态锁被占用，`pid` 是控制器进程。沿用当前监听。如果它属于另一个会话，先决定继续用原会话还是交接。`running: false` 时才启动。
 
 ## 已打开会话的密钥目录
 
@@ -50,7 +52,7 @@ Codex 把 `env AGENT_CONTROL_KEYS="KEY_DIR"` 放在 `codex-monitor` 前。Claude
 
 单仓库默认启用，间隔为 1,800 秒。主管监听分别检查开放的 Issue 和 PR。存在待领取、实现中、待审、待修改或待合并的事项时，仍有工作在推进。只剩受阻或未派发的事项时可以开始空闲计时。观察到新的 Issue 或 PR 活动时重新计时。若更新时间只对应主管 App 自己的留言，继续原有计时。主管开放、退回等改变事项状态的操作，以及其他人的留言，仍算新活动。
 
-每满一个间隔发一条提示，同一空闲期内轮完一遍就暂停。通知的 `step` 指向主管流程，`prompts` 指向 `idle-prompts.md` 中本次的二级标题。用二级标题和正文增删提示，重启监听加载改动。用 `idle.json` 的 `interval_seconds` 修改间隔，设为 `0` 可关闭。升级和重启继续使用原主管状态库，保留计时和已经发过的提示。
+每满一个间隔发一条提示，同一空闲期内轮完一遍就暂停。通知的 `step` 指向主管流程，`prompts` 指向 `idle-prompts.md` 中本次的二级标题。用二级标题和正文增删提示。用 `idle.json` 的 `interval_seconds` 修改间隔，设为 `0` 可关闭。改动按[更新步骤](README.md#更新-github-应用)发布并部署，再用原主管状态库重启，保留计时和已经发过的提示。
 
 一个主管管理多个仓库时，在负责发送提醒的仓库填写完整范围，列表包含该仓库。其余仓库的 `idle.json` 只需设定 `"interval_seconds": 0`。各仓库仍分别运行各自的业务监听。
 

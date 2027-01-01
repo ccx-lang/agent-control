@@ -57,8 +57,10 @@ def import_escalations(store, role, previous_errors=None):
     return errors
 
 
-def public_notice(notice, task, step_ref, role, *, notice_message=None):
+def public_notice(notice, task, step_ref, role, *, notice_message=None, deployment=None):
     public = {"task": notice["task"], "step": step_ref}
+    if deployment:
+        public["configuration"] = deployment["configuration"]
     if notice["kind"] != "new":
         public["kind"] = notice["kind"]
     if event := task.get("event"):
@@ -78,7 +80,7 @@ def public_notice(notice, task, step_ref, role, *, notice_message=None):
     return public
 
 
-def flush_notices(store, role, out, unavailable_steps=(), *, workflow=None, notice_message=None):
+def flush_notices(store, role, out, unavailable_steps=(), *, workflow=None, notice_message=None, deployment=None):
     count = 0
     step_refs = {step.id: step.reference for step in workflow.steps} if workflow else {}
     for notice in store.notices(role):
@@ -109,7 +111,8 @@ def flush_notices(store, role, out, unavailable_steps=(), *, workflow=None, noti
                   f"check the workflow and restart the {origin} listener", file=sys.stderr)
             continue
         try:
-            public = public_notice(notice, task, step_ref, origin, notice_message=notice_message)
+            public = public_notice(notice, task, step_ref, origin, notice_message=notice_message,
+                                   deployment=deployment)
         except ValueError as error:
             print(f"{error}; keeping notice pending", file=sys.stderr)
             continue
@@ -309,7 +312,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
         if checking:
             peer_errors = import_escalations(store, role, peer_errors)
             if flush_notices(store, role, out, unavailable_steps, workflow=application.workflow,
-                             notice_message=controller.notice_message) and once:
+                             notice_message=controller.notice_message, deployment=application.deployment) and once:
                 break
         if once and timeout is not None and tick - started >= timeout:
             if not initial and (timeout != 0 or not futures):

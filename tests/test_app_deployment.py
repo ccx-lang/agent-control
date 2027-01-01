@@ -1,0 +1,336 @@
+"""Run the installed GitHub entry from two local worktrees of one publication."""
+
+from base64 import b64encode
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from shutil import copytree
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+from agent_control import __version__, cli
+from agent_control._apps.github import entry, github_app
+from agent_control.runner import run
+from agent_control.store import Store
+from test_github_actions import PROJECT
+from test_github_configuration import GitHubFixture, issue, label_event, project_role, pull
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "example/deployment"
+URL = "https://github.com/example/deployment"
+RUNTIME_COMMIT = "a" * 40
+FIXTURE_PASSWORD = "publication-test-secret"
+
+
+@contextmanager
+def authenticated_git(remote):
+    credentials = "Basic " + b64encode(f"fixture:{FIXTURE_PASSWORD}".encode()).decode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def serve_git(self):
+            if self.headers.get("Authorization") != credentials:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="publication fixture"')
+                self.end_headers()
+                return
+            address = urlsplit(self.path)
+            size = self.headers.get("Content-Length", "0")
+            result = subprocess.run(
+                ["git", "http-backend"], capture_output=True, timeout=10, check=True,
+                input=self.rfile.read(int(size)),
+                env={**os.environ, "GIT_PROJECT_ROOT": str(remote.parent), "GIT_HTTP_EXPORT_ALL": "1",
+                     "REQUEST_METHOD": self.command, "PATH_INFO": address.path, "QUERY_STRING": address.query,
+                     "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": size},
+            )
+            header, _, body = result.stdout.partition(b"\r\n\r\n")
+            headers = dict(line.decode().split(": ", 1) for line in header.splitlines())
+            self.send_response(int(headers.pop("Status", "200").split()[0]))
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = serve_git
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/{remote.name}"
+        finally:
+            server.shutdown()
+            worker.join(timeout=2)
+
+
+class PublishedDeploymentTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.checkout = self.root / "checkout"
+        self.checkout.mkdir()
+        self.remote = self.root / "origin.git"
+        self.git("init", "-q", "-b", "main")
+        self.git("init", "-q", "--bare", "-b", "main", str(self.remote))
+        self.config = self.checkout / ".agent-control/github"
+        copytree(ROOT / "apps/github/config", self.config)
+        self.write_config("apps.json", PROJECT)
+        self.version = json.loads((ROOT / "apps/github/app.json").read_text())["version"]
+        self.write_config(".installed.json", {
+            "name": "github", "version": self.version, "files": {},
+            "runtime": {"framework": __version__, "url": URL, "commit": RUNTIME_COMMIT},
+        })
+        (self.config / "local.pem").write_text("fixture key")
+        (self.config / "local.sqlite3").write_text("fixture state")
+        self.git("add", ".agent-control")
+        self.git("commit", "-qm", "Publish configuration")
+        self.published = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", str(self.remote), "main")
+        self.git("remote", "add", "origin", URL + ".git")
+        self.other = self.root / "feature"
+        self.git("worktree", "add", "-q", "-b", "feature", str(self.other))
+        for checkout in (self.checkout, self.other):
+            (checkout / ".agent-control/github/apps.json").write_text("{}")
+        self.patch(patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "data"),
+                                          "XDG_CONFIG_HOME": str(self.root / "config"),
+                                          "HOME": str(self.root), "AGENT_CONTROL_KEYS": str(self.root / "keys")}))
+        os.environ.pop("AGENT_CONTROL_REPO", None)
+        self.patch(patch.object(entry, "publication", self.publication, create=True))
+
+    def patch(self, patcher):
+        value = patcher.start()
+        self.addCleanup(patcher.stop)
+        return value
+
+    def git(self, *args):
+        result = subprocess.run(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+            cwd=self.checkout, check=True, capture_output=True, text=True, timeout=15,
+        )
+        return result.stdout.strip()
+
+    def write_config(self, name, value):
+        (self.config / name).write_text(json.dumps(value), encoding="utf-8")
+
+    def publication(self, project):
+        from agent_control.deployment import GitPublication
+        return GitPublication(REPO, URL, str(self.remote))
+
+    def invoke(self, *args, checkout=None):
+        out, err = StringIO(), StringIO()
+        previous = Path.cwd()
+        try:
+            os.chdir(checkout or self.checkout)
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(["apps", *args])
+        finally:
+            os.chdir(previous)
+        return code, out.getvalue(), err.getvalue()
+
+    def deploy(self, *args):
+        code, out, err = self.invoke("deploy", "github", *args, checkout=self.other)
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(out)
+        report.pop("skipped", None)
+        return report
+
+    def test_deploy_uses_git_credentials_without_disclosing_helper_diagnostics(self):
+        from agent_control.deployment import GitPublication
+
+        with authenticated_git(self.remote) as url, \
+                patch.object(entry, "publication", return_value=GitPublication(REPO, URL, url)):
+            self.git("config", "--global", "credential.helper", "")
+            helper = f"credential.http://{urlsplit(url).netloc}.helper"
+            self.git("config", "--global", helper,
+                     f"!f() {{ if test \"$1\" = get; then echo {FIXTURE_PASSWORD} >&2; fi; }}; f")
+            code, out, err = self.invoke("deploy", "github")
+            self.assertEqual(code, 2, out + err)
+            self.assertNotIn(FIXTURE_PASSWORD, out + err)
+            self.assertIn("GIT_TERMINAL_PROMPT=0 git ls-remote origin", err)
+            self.git("config", "--global", helper,
+                     f"!f() {{ if test \"$1\" = get; then printf 'username=fixture\\npassword={FIXTURE_PASSWORD}\\n'; fi; }}; f")
+            code, out, err = self.invoke("deploy", "github")
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(out)
+        self.assertEqual(report["commit"], self.published)
+        self.assertNotIn(FIXTURE_PASSWORD, out + err)
+        self.assertNotIn(FIXTURE_PASSWORD, (Path(report["configuration"]) / ".deployment.json").read_text())
+
+    def test_deploy_through_a_symlinked_data_subdirectory(self):
+        data = Path(os.environ["XDG_DATA_HOME"])
+        data.mkdir()
+        destination = self.root / "data-volume"
+        destination.mkdir()
+        (data / "agent-control").symlink_to(destination, target_is_directory=True)
+        first = Path(self.deploy()["configuration"]).resolve(strict=True)
+        self.assertIn(destination.resolve(), first.parents)
+        code, out, err = self.invoke("status", "github")
+        self.assertEqual(code, 0, out + err)
+
+        self.git("commit", "--allow-empty", "-qm", "Publish a new release")
+        self.git("push", "-q", str(self.remote), "main")
+        report = self.deploy()
+        active = Path(report["configuration"]).resolve(strict=True)
+        self.assertEqual(report["commit"], self.git("rev-parse", "HEAD"))
+        self.assertFalse(first.exists())
+        self.assertEqual(list(active.parent.glob("release-*")), [active])
+
+    def test_deploy_lists_every_skipped_configuration_file(self):
+        for name in ("helper.sh", "说明.md"):
+            (self.config / name).write_text("Not copied\n", encoding="utf-8")
+        self.git("add", ".agent-control")
+        self.git("commit", "-qm", "Publish an unsupported extension and filename")
+        self.git("push", "-q", str(self.remote), "main")
+        code, out, err = self.invoke("deploy", "github")
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(out)
+        skipped = ["helper.sh", "local.pem", "local.sqlite3", "说明.md"]
+        self.assertEqual(report["skipped"], skipped)
+        self.assertTrue(all(not (Path(report["configuration"]) / name).exists() for name in skipped))
+
+    def test_two_role_worktrees_use_the_same_published_copy_and_notice_root(self):
+        deployed = self.deploy()
+        config = Path(deployed["configuration"])
+        self.assertEqual(deployed["commit"], self.published)
+        self.assertNotIn(self.checkout, config.parents)
+        self.assertNotIn(self.other, config.parents)
+        self.assertFalse((config / "local.pem").exists())
+        self.assertFalse((config / "local.sqlite3").exists())
+        self.assertEqual(json.loads((config / "apps.json").read_text()), PROJECT)
+
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(
+            REPO,
+            issues=[issue(1, "status:blocked")],
+            pulls=[pull(2, "status:review")],
+            histories={1: [label_event(1, "status:blocked")], 2: [label_event(2, "status:review")]},
+        )
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0):
+            for role, checkout in (("lead", self.checkout), ("reviewer", self.other)):
+                with self.subTest(role=role):
+                    path = checkout / f".agent-control/github/{role}.md"
+                    path.write_text("Unpublished content\n")
+                    state = self.root / f"{role}.sqlite3"
+                    code, out, err = self.invoke("run", "github", "role", role, "wait", "--timeout", "1",
+                                                 "--state", str(state), checkout=checkout)
+                    self.assertEqual(code, 0, err + out)
+                    notice = json.loads(out)
+                    self.assertEqual(notice["configuration"], str(config))
+                    self.assertTrue((config / notice["step"][1:].split("#", 1)[0]).is_file())
+                    code, task, err = self.invoke("run", "github", "role", role, "task", notice["task"],
+                                                  "--state", str(state), checkout=checkout)
+                    self.assertEqual(code, 0, err + task)
+                    self.assertEqual(json.loads(task)["configuration"], str(config))
+            code, out, err = self.invoke("run", "github", "act", "implementer", "state-path", checkout=self.other)
+            self.assertEqual(code, 0, err)
+            self.assertTrue(out.strip().endswith(f"/{REPO}/implementer.sqlite3"))
+            code, out, err = self.invoke("status", "github", checkout=self.other)
+            self.assertEqual(code, 0, err)
+            report = json.loads(out)
+            self.assertTrue(report["matches"])
+            self.assertEqual(report["installed"]["runtime_commit"], RUNTIME_COMMIT)
+        code, out, err = self.invoke("status", "github", checkout=self.other)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), deployed)
+
+    def test_wrong_package_revision_cannot_start_a_role(self):
+        self.deploy()
+        from agent_control import deployment
+        with patch.object(deployment, "installed_source", return_value=(URL, "b" * 40)), \
+                patch.object(github_app, "configure") as configure:
+            code, _, err = self.invoke("run", "github", "role", "lead", "status")
+        self.assertEqual(code, 2, err)
+        self.assertIn(RUNTIME_COMMIT, err)
+        self.assertIn("uv tool install --reinstall", err)
+        configure.assert_not_called()
+
+    def test_old_notice_and_task_are_read_from_the_original_state_file(self):
+        fixture = GitHubFixture(REPO, issues=[issue(1, "status:ready")],
+                                histories={1: [label_event(1, "status:ready")]})
+        app, collector = project_role(self.config, "implementer", repo=REPO)
+        state = self.root / "old.sqlite3"
+        output = StringIO()
+        with patch.dict(collector.__globals__, {"github": fixture, "github_time": lambda: 0, "QUERY_INTERVAL": 0}):
+            self.assertEqual(run(app, Store(state), Event(), once=True, timeout=1, out=output), 0)
+        earlier = json.loads(output.getvalue())
+        self.assertNotIn("configuration", earlier)
+        deployed = self.deploy()
+        from agent_control import deployment
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)):
+            code, out, err = self.invoke("run", "github", "role", "implementer", "task", earlier["task"],
+                                         "--state", str(state), checkout=self.other)
+        self.assertEqual(code, 0, err)
+        task = json.loads(out)
+        self.assertEqual(task["id"], earlier["task"])
+        self.assertEqual(task["step_ref"], earlier["step"])
+        self.assertEqual(task["configuration"], deployed["configuration"])
+
+    def test_a_running_role_keeps_the_active_copy_and_a_bad_publish_does_not_replace_it(self):
+        from agent_control import deployment
+        earlier = self.deploy()
+        runtime = deployment.Deployment("github", REPO)
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), runtime.use(self.version):
+            code, _, err = self.invoke("deploy", "github")
+            self.assertEqual(code, 2, err)
+            self.assertIn("is in use", err)
+
+        self.write_config(".installed.json", {"name": "github", "version": self.version, "files": {}})
+        self.git("add", ".agent-control/github/.installed.json")
+        self.git("commit", "-qm", "Publish missing runtime pin")
+        self.git("push", "-q", str(self.remote), "main")
+        code, _, err = self.invoke("deploy", "github")
+        self.assertEqual(code, 2, err)
+        self.assertIn("no runtime pin", err)
+        code, out, err = self.invoke("status", "github")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), earlier)
+
+    def test_explicit_published_branch_is_remembered_independent_of_worktree_branch(self):
+        self.git("branch", "released", self.published)
+        self.git("push", "-q", str(self.remote), "released")
+        released = self.deploy("--branch", "released", "--expect-commit", self.published)
+        self.assertEqual((released["branch"], released["commit"]), ("released", self.published))
+        self.assertEqual(self.deploy(), released)
+        code, _, err = self.invoke("deploy", "github", "--expect-commit", "c" * 40)
+        self.assertEqual(code, 2, err)
+        self.assertIn(self.published, err)
+        code, out, err = self.invoke("status", "github")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), released)
+
+    def test_deployed_workflow_refuses_a_skill_outside_its_publication(self):
+        guide = self.config / "implementer.md"
+        guide.write_text(guide.read_text().replace("@github-skills.md#", "@../unpublished.md#"))
+        self.git("add", ".agent-control/github/implementer.md")
+        self.git("commit", "-qm", "Publish an out-of-directory Skill reference")
+        self.git("push", "-q", str(self.remote), "main")
+        self.deploy()
+        from agent_control import deployment
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)):
+            code, _, err = self.invoke("run", "github", "role", "implementer", "check")
+        self.assertEqual(code, 2, err)
+        self.assertIn("publish the referenced file inside", err)
+
+    def test_worktree_configuration_requires_explicit_preview(self):
+        (self.config / "apps.json").write_text(json.dumps(PROJECT))
+        code, _, err = self.invoke("run", "github", "role", "implementer", "check")
+        self.assertEqual(code, 2, err)
+        self.assertIn("agent-control apps deploy github", err)
+        code, out, err = self.invoke("run", "github", "--preview", "role", "implementer", "check")
+        self.assertEqual(code, 0, err)
+        self.assertIn("preview", err)
+        self.assertIn("implement-issue", json.loads(out)["steps"])

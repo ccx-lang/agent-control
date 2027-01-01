@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -31,11 +31,13 @@ class RepositorySelectionTest(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        deployment_data = TemporaryDirectory()
+        self.addCleanup(deployment_data.cleanup)
         self.app = self.root / ".agent-control/github"
         self.config = self.app / "apps.json"
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         self.env.update(PYTHONPATH=str(ROOT), HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / ".config"),
-                        AGENT_CONTROL_KEYS=str(self.root / "no-keys"))
+                        AGENT_CONTROL_KEYS=str(self.root / "no-keys"), XDG_DATA_HOME=deployment_data.name)
         self.env.pop("AGENT_CONTROL_REPO", None)
         self.initialize_checkout(self.root, f"git@github.com:{MIXED_CASE_ORIGIN}.git")
         installed = self.command("-m", "agent_control", "apps", "install", "github")
@@ -54,6 +56,9 @@ class RepositorySelectionTest(unittest.TestCase):
     def application(self, *args, env=None, cwd=None):
         return self.command("-m", "agent_control", "apps", "run", "github", *args, env=env, cwd=cwd)
 
+    def preview(self, *args, env=None, cwd=None):
+        return self.application("--preview", *args, env=env, cwd=cwd)
+
     def configure(self):
         self.config.write_text(json.dumps({
             role: {"slug": f"rehearsal-{role}", "client_id": f"TestClient{index}"}
@@ -61,7 +66,7 @@ class RepositorySelectionTest(unittest.TestCase):
         }), encoding="utf-8")
 
     def test_installed_app_uses_the_alternate_origin_without_a_repository_setting(self):
-        result = self.application("role", "implementer", "check")
+        result = self.preview("role", "implementer", "check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(ALTERNATE, result.stderr)
 
@@ -89,23 +94,23 @@ class RepositorySelectionTest(unittest.TestCase):
         self.assertTrue(all(path.is_file() and not path.is_symlink() for path in installed.iterdir()))
         for role in ROLES:
             with self.subTest(role=role):
-                state = self.application("act", role, "state-path", cwd=ROOT)
+                state = self.preview("act", role, "state-path", cwd=ROOT)
                 self.assertEqual(state.returncode, 0, state.stderr)
                 self.assertTrue(state.stdout.strip().endswith(f"/{role}.sqlite3"))
-                help_text = self.application("act", role, "--help", cwd=ROOT)
+                help_text = self.preview("act", role, "--help", cwd=ROOT)
                 self.assertEqual(help_text.returncode, 0, help_text.stderr)
                 self.assertIn("submit-update", help_text.stdout)
 
     def test_state_path_for_installed_roles_is_repository_scoped_and_read_only(self):
         for role in ROLES:
             with self.subTest(role=role):
-                result = self.application("act", role, "state-path")
+                result = self.preview("act", role, "state-path")
                 state = (self.root / ".local/state/agent-control" / ALTERNATE / f"{role}.sqlite3").resolve()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), str(state))
                 self.assertIn(f"GitHub repository: {ALTERNATE} ({role})", result.stderr)
                 self.assertFalse(state.parent.exists())
-                status = self.application("role", role, "status", "--state", str(state))
+                status = self.preview("role", role, "status", "--state", str(state))
                 self.assertEqual(status.returncode, 0, status.stderr)
                 self.assertEqual(json.loads(status.stdout), {"state": str(state), "running": False, "pid": None})
                 self.assertFalse(state.parent.exists())
@@ -147,7 +152,7 @@ class RepositorySelectionTest(unittest.TestCase):
                                           env={**self.env, **extra})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("example/other", result.stderr)
-                self.assertIn(ALTERNATE, result.stderr)
+                self.assertIn("no deployed github configuration", result.stderr)
                 self.assertNotIn("expected one", result.stderr)
 
     def test_one_session_routes_the_same_issue_and_pr_numbers_to_two_checkouts(self):
@@ -165,6 +170,11 @@ class RepositorySelectionTest(unittest.TestCase):
         with patch.multiple(github_app, REPO=ALTERNATE, APPS=PROJECT, create=True):
             from agent_control._apps.github import act
 
+        @contextmanager
+        def configured_checkout(deployment, version):
+            yield {"configuration": str(checkouts[deployment.target] / ".agent-control/github"),
+                   "commit": "a" * 40, "branch": "main", "framework": "0.3.0", "app_version": version}
+
         def perform(directory, repo, note, action, *options):
             actual_repo = next(name for name, path in checkouts.items() if path == directory)
             calls = []
@@ -176,6 +186,7 @@ class RepositorySelectionTest(unittest.TestCase):
             number = note.get("issue", note.get("pull"))[1:]
             with patch.dict(os.environ, self.env, clear=True), redirect_stderr(StringIO()) as err, \
                     patch.dict(vars(github_app)), patch.multiple(act, REPO=actual_repo, api=request), \
+                    patch.object(entry.Deployment, "use", configured_checkout), \
                     patch("test_github_actions.BASE", f"repos/{actual_repo}"), redirect_stdout(StringIO()), \
                     patch.object(sys, "stdin", StringIO("Handled in the repository from the notice.\n")):
                 try:
@@ -229,7 +240,7 @@ class RepositorySelectionTest(unittest.TestCase):
         )
         for extra in overrides:
             with self.subTest(extra=extra):
-                result = self.application("role", "lead", "check", env={**self.env, **extra})
+                result = self.preview("role", "lead", "check", env={**self.env, **extra})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"GitHub repository: {ALTERNATE} (lead)", result.stderr)
 

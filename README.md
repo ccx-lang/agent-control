@@ -42,13 +42,13 @@ agent-control --version
 ```sh
 agent-control apps list
 agent-control apps install github
-agent-control apps run github setup-check
+agent-control apps run github --preview setup-check
 ```
 
 `apps/` 用于分发带完整指南和测试资料的应用。`examples/` 用于学习，`init` 用于创建自己的应用。[应用安装与更新](docs/deployment.md#应用安装与更新)
 
 - [`apps/github/`](apps/github/) 保存 GitHub 应用的源码和安装模板。
-- [`.agent-control/github/`](.agent-control/github/) 保存本仓库使用的已安装配置，通过 `agent-control apps update github` 更新。
+- [`.agent-control/github/`](.agent-control/github/) 保存本仓库维护和发布的配置。通过 `agent-control apps update github` 更新模板，经审核合入发布分支，再部署到角色的运行环境。
 
 ## 在一个新项目里试用
 

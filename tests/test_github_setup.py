@@ -36,8 +36,8 @@ class GitHubSetupTest(unittest.TestCase):
     def check(self, *arguments, cwd=None):
         output, err = StringIO(), StringIO()
         with patch.object(entry.Path, "cwd", return_value=cwd or self.project), redirect_stdout(output), redirect_stderr(err):
-            status = entry.main(["setup-check", *arguments])
-        self.assertEqual(err.getvalue(), "")
+            status = entry.main(["--preview", "setup-check", *arguments])
+        self.assertEqual(err.getvalue(), "github: preview using unpublished checkout configuration\n")
         return status, output.getvalue()
 
     def test_blank_install_reports_independent_gaps_without_creating_state(self):

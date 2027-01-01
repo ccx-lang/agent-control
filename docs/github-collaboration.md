@@ -94,7 +94,7 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 
 按[监听指南](../.agent-control/github/listener.md)启动、检查或重启。启动句见[在会话中使用角色](../.agent-control/github/app-setup.md#在会话中使用角色)。
 
-监听只读 GitHub。事项通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.agent-control/github/` 中的流程步骤和 Skill。主管空闲通知的 `message.repo` 对应负责提醒的仓库，`prompts` 指向本次的提示词。[空闲提醒配置](../.agent-control/github/listener.md#主管空闲提醒)
+监听只读 GitHub。事项通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。按 `repo` 选检出，在通知的部署目录 `configuration` 下解析 `step` 和 Skill 引用。主管空闲通知的 `message.repo` 对应负责提醒的仓库，`prompts` 指向本次的提示词。[空闲提醒配置](../.agent-control/github/listener.md#主管空闲提醒)
 
 用 `agent-control apps run github role ROLE task ID --state STATE` 核对任务，`ID` 取通知的 `task`，`STATE` 取该仓库的监听设置。通知没有 `repo` 时，使用接收该通知的角色状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
@@ -120,10 +120,10 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 
 ```sh
 agent-control apps install github
-agent-control apps run github setup-check
+agent-control apps run github --preview setup-check
 ```
 
-安装后按 `.agent-control/github/README.md` 配置三个角色自己的 App、标签和监听。哪些配置可以提交以及哪些本机文件应忽略，见[安装后的版本管理](../.agent-control/github/README.md#安装后的版本管理)。需修改程序时，复制完整的应用代码和配置到自己的应用，按[应用协议](application-protocol.md)维护。
+安装后按 `.agent-control/github/README.md` 配置三个角色的 App 和标签，然后[部署发布版本](../.agent-control/github/README.md#部署发布版本)并启动监听。可提交的配置及本机应忽略的文件见[安装后的版本管理](../.agent-control/github/README.md#安装后的版本管理)。需修改程序时，复制完整的应用代码和配置到自己的应用，按[应用协议](application-protocol.md)维护。
 
 ### 从旧协作目录迁移
 
