@@ -123,10 +123,11 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
         if status == "status:review" and ROLE == "reviewer" and author(raw) == account("reviewer"):
             return item
         timeline = query(f"issues/{item['number']}/timeline?per_page=100")
-        event = latest_label(timeline, status)
-        if event is None or event["event"] != "labeled":
+        label_event = latest_label(timeline, status)
+        if label_event is None or label_event["event"] != "labeled":
             item["problem"] = "GitHub has not returned the current label application"
             return item
+        event = label_event
         if status == "status:review":
             item["review"] = verdict(timeline, event, item["head"], account("reviewer"))
         if STALL_LIMITS and status in WORK_OWNERS:
@@ -153,6 +154,12 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
         if timeout is not None and ROLE == "lead" and kind == "pull":
             if status == "status:approved" and item["draft"]:
                 item["release_check"] = {"state": "draft"}
+                if __package__:
+                    # The installed release command applies the label before marking the PR ready.
+                    approved_at = draft_release.epoch(label_event.get("created_at"))
+                    prepared = draft_release.preparation(timeline, account("lead"), item["head"], item["base"])
+                    if prepared is not None and approved_at is not None and 0 <= clock() - approved_at < QUERY_INTERVAL:
+                        item["release_check"]["state"] = "waiting"
             elif status == "status:approved":
                 item["merge_sha"] = raw.get("merge_commit_sha")
                 try:

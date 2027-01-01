@@ -199,6 +199,48 @@ class ReleaseTrackingTest(unittest.TestCase):
             from agent_control._apps.github import control
         self.control = control
 
+    def observe_release(self, elapsed, *, draft=True, head=HEAD):
+        timeline = release_timeline()[:2]
+        timeline.append({"event": "labeled", "id": 7, "label": {"name": "status:approved"},
+                         "actor": {"login": LEAD}, "created_at": RELEASE_TIME})
+        if not draft:
+            timeline.append({"event": "ready_for_review", "id": 8, "actor": {"login": LEAD},
+                             "created_at": "2026-12-31T00:00:08Z"})
+        responses = {
+            "issues?state=open&per_page=100": [],
+            "pulls?state=open&per_page=100": [{"number": 2, "title": "Draft trial", "html_url": "pull/2",
+                                              "labels": [{"name": "status:approved"}], "draft": draft,
+                                              "head": {"sha": head}, "base": {"ref": "main"}}],
+            "issues/2/timeline?per_page=100": timeline,
+        }
+        now = draft_release.epoch(RELEASE_TIME) + elapsed
+        with patch.multiple(self.control, ROLE="lead", STALL_LIMITS={},
+                            LABELS={"status:approved": {"pull"}}, create=True):
+            result = self.control.observe(responses.__getitem__, REPO, lambda role: f"fixture-{role}[bot]",
+                                          None, lambda: now, None,
+                                          timeout=120, read_ci=CheckResponses([], []).read)
+        return result.snapshot["2"]
+
+    def test_normal_release_does_not_dispatch_while_the_pr_is_still_draft(self):
+        during = self.observe_release(2)
+        self.assertNotIn("event", during)
+        ready = self.observe_release(6, draft=False)
+        self.assertNotIn("event", ready)
+        self.assertEqual(ready["data"]["release_check"]["ready_id"], 8)
+
+    def test_interrupted_release_dispatches_after_the_grace_period(self):
+        interval = self.control.QUERY_INTERVAL
+        self.assertNotIn("event", self.observe_release(interval - 1))
+        expired = self.observe_release(interval)
+        self.assertEqual(expired["event"], "pull.release_check")
+        self.assertEqual(expired["message"]["release_check"], {"state": "draft"})
+        self.assertEqual(self.observe_release(interval + 1)["key"], expired["key"])
+
+    def test_draft_with_a_preparation_for_another_head_dispatches_immediately(self):
+        mismatch = self.observe_release(2, head="b" * 40)
+        self.assertEqual(mismatch["event"], "pull.release_check")
+        self.assertEqual(mismatch["message"]["release_check"], {"state": "draft"})
+
     def snapshot(self, state):
         item = {"key": "reviewed-head", "repo": REPO, "kind": "pull", "number": 2, "head": HEAD,
                 "status": "status:approved", "work_revision": [15, None], "release_check": {"state": state}}
