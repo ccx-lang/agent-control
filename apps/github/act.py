@@ -130,12 +130,60 @@ def status_labels(raw):
     return [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
 
 
+FINAL_LABELS = {
+    "ready": "status:ready", "claim": "status:in-progress", "submit": "status:review",
+    "submit-update": "status:review", "release": "status:approved", "return": "status:changes",
+    "request-update": "status:changes", "block": "status:blocked",
+}
+
+
+def retry_scope(args):
+    if args.action == "create":
+        return []
+    try:
+        target = item(args, None, allow_closed=True)
+        revision = None
+        if target["kind"] == "pull":
+            detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
+            revision = [detail["head"]["sha"], detail["base"]["ref"]]
+        history = timeline_for(args)
+    except (OSError, Refused, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(f"act: retry context unavailable for #{args.number}: {error}", file=sys.stderr)
+        return None
+    actor = login(args.role)
+    final = f"status:{args.to}" if args.action == "unblock" else FINAL_LABELS.get(args.action)
+    boundary = verdict = None
+    for entry in history:
+        event = entry.get("event")
+        if event == "reviewed":
+            if not marked_by(entry, actor, args.attempt.marker):
+                verdict = [entry.get("id"), entry.get("state"), entry.get("commit_id")]
+        elif event == "review_dismissed":
+            verdict = [entry.get("id"), event]
+        if event in {"reopened", "head_ref_force_pushed", "base_ref_changed"} or (event == "closed" and args.action != "cancel"):
+            boundary = [event, entry.get("id")]
+        if event == "labeled":
+            label = (entry.get("label") or {}).get("name", "")
+            own_transition = label == final and (entry.get("actor") or {}).get("login") == actor
+            if label.startswith("status:") and not own_transition:
+                boundary = [event, entry.get("id")]
+    # Label removal alone also changes the context for commands that keep their target's status.
+    status = status_labels(target) if args.action in {"comment", "approve", "request-changes"} else None
+    return [revision, boundary, verdict, status]
+
+
+def remember_write(args, **fields):
+    if "scope" not in args.attempt.record:
+        fields["scope"] = retry_scope(args)
+    args.attempt.save(**fields)
+
+
 def expect_status(args, raw, status, result):
     head = raw.get("head")
-    args.attempt.save(final={"number": raw["number"], "state": raw["state"],
-                             "before": status_labels(raw), "status": status,
-                             "head": head["sha"] if isinstance(head, dict) else head,
-                             "merged": args.action == "merge", "result": result})
+    remember_write(args, final={"number": raw["number"], "state": raw["state"],
+                                "before": status_labels(raw), "status": status,
+                                "head": head["sha"] if isinstance(head, dict) else head,
+                                "merged": args.action == "merge", "result": result})
 
 
 def confirmed_result(args):
@@ -149,13 +197,15 @@ def confirmed_result(args):
     raw = api(args.role, "GET", f"repos/{REPO}/issues/{number}")
     statuses = status_labels(raw)
     expected = [final["status"]] if final["status"] else []
-    require(raw["state"] == final["state"] and statuses in (expected, final["before"]),
-            f"#{number} changed after {args.action}; inspect it and follow its current status")
+    if raw["state"] != final["state"] or statuses not in (expected, final["before"]):
+        args.attempt.restart()
+        return None
     if final["head"] or final["merged"]:
         pull_request = api(args.role, "GET", f"repos/{REPO}/pulls/{number}")
-        require((not final["head"] or pull_request["head"]["sha"] == final["head"])
-                and (not final["merged"] or pull_request["merged"]),
-                f"#{number} changed after {args.action}; inspect the current head before continuing")
+        if ((final["head"] and pull_request["head"]["sha"] != final["head"])
+                or (final["merged"] and not pull_request["merged"])):
+            args.attempt.restart()
+            return None
     return (number, final["result"]) if statuses == expected else None
 
 
@@ -167,26 +217,30 @@ def set_status(args, raw, status, *, finish=True, result=None):
     api(args.role, "PUT", f"repos/{REPO}/issues/{raw['number']}/labels", {"labels": [*labels, *([status] if status else [])]})
 
 
-def published(args, path):
+def marked_by(entry, actor, marker):
+    return ((entry.get("user") or entry.get("actor") or {}).get("login") == actor
+            and marker in (entry.get("body") or "").splitlines())
+
+
+def published(args, path, *, body=None):
     marker = args.attempt.marker
+    actor = login(args.role)
     return next((entry for entry in api(args.role, "GET", path)
-                 if (entry.get("user") or {}).get("login") == login(args.role)
-                 and marker in (entry.get("body") or "").splitlines()), None)
+                 if marked_by(entry, actor, marker) and (body is None or entry.get("body") == body)), None)
 
 
 def publish(args, path, fields, *, lookup=None, final=None):
     lookup = lookup or f"{path}?per_page=100"
-    if args.attempt.resuming:
-        if entry := published(args, lookup):
-            return entry
-    if final is None:
-        args.attempt.save()
-    else:
-        args.attempt.save(final_post={"path": lookup, "result": final[0]})
     suffix = f"\n\n{HANDOFF_MARKER}"
     text = fields["body"].removesuffix(suffix) + f"\n\n{args.attempt.marker}"
     if fields["body"].endswith(suffix):
         text += suffix
+    if args.attempt.resuming and (entry := published(args, lookup, body=text)):
+        return entry
+    if final is None:
+        remember_write(args)
+    else:
+        remember_write(args, final_post={"path": lookup, "result": final[0]})
     return api(args.role, "POST", path, {**fields, "body": text})
 
 
@@ -531,16 +585,19 @@ def release(args):
         require(raw["draft"], "the PR is already ready; return it to draft before releasing")
         cycle = draft_release.review_round(timeline)
         require(cycle is not None, "GitHub has not reported the review label yet; retry")
-    require_approval(args, raw, timeline=timeline)
+    approval = require_approval(args, raw, timeline=timeline)
     # The approval confirms the reviewer's own threads. Threads of other people stay open.
     for thread, by_reviewer, _ in open_threads(args):
         if by_reviewer:
             api(args.role, "POST", "graphql", {"variables": {"id": thread}, "query":
                 "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"})
-    if args.release_timeout and draft_release.preparation(timeline, login("lead"), raw["head"], raw["base"]) is None:
-        read = draft_release.reader(REPO, args.role)
-        checks = draft_release.commit_checks(read, raw["head"])
-        comment(args, draft_release.release_comment(raw["head"], raw["base"], cycle, checks))
+    if args.release_timeout:
+        prepared = draft_release.preparation(timeline, login("lead"), raw["head"], raw["base"])
+        if prepared is None or any(entry.get("event") == "reviewed" and entry.get("id") == approval
+                                   for entry in timeline[prepared[0] + 1:]):
+            read = draft_release.reader(REPO, args.role)
+            checks = draft_release.commit_checks(read, raw["head"])
+            comment(args, draft_release.release_comment(raw["head"], raw["base"], cycle, checks))
     if raw["status"] != "status:approved":
         set_status(args, raw, "status:approved", finish=not args.release_timeout)
     if args.release_timeout:
@@ -765,6 +822,10 @@ def perform(args):
         signature["checkout"] = (git("branch", "--show-current"), git("rev-parse", "HEAD"))
     with action_attempt(state_path(args), signature) as attempt:
         args.attempt = attempt
+        if attempt.resuming:
+            scope = retry_scope(args)
+            if scope is None or scope != attempt.record.get("scope"):
+                attempt.restart()
         result = confirmed_result(args) or action(args)
         attempt.finish()
         return result

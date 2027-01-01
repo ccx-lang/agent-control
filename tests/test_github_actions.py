@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from agent_control._apps.github import action_retry
 from agent_control._apps.github import github_app
 
 
@@ -35,6 +36,7 @@ class FakeGitHub:
         self.comments = {1: [], 2: []}
         self.reviews = []
         self.timeline = []
+        self.issue_timeline = {1: []}
         self.threads = []
         self.checks = []
         self.commit_status = {"total_count": 0, "state": "pending"}
@@ -45,9 +47,10 @@ class FakeGitHub:
     def status(self, number):
         return [label["name"] for label in self.items[number]["labels"] if label["name"].startswith("status:")]
 
-    def event(self, name, **fields):
-        self.timeline.append({"id": len(self.timeline) + 20, "event": name,
-                              "created_at": "2026-12-31T00:00:02Z", **fields})
+    def event(self, name, *, number=2, **fields):
+        history = self.timeline if number == 2 else self.issue_timeline.setdefault(number, [])
+        history.append({"id": len(history) + 20, "event": name,
+                        "created_at": "2026-12-31T00:00:02Z", **fields})
 
     def api(self, role, method, path, body=None):
         path, _, query = path.partition("?")
@@ -60,8 +63,9 @@ class FakeGitHub:
             return {"default_branch": "main"}
         if (method, path) == ("GET", "/issues"):
             return [item for item in self.items.values() if item["state"] == "open" or "state=all" in query]
-        if (method, path) == ("GET", "/issues/2/timeline"):
-            return self.timeline
+        if method == "GET" and (match := re.fullmatch(r"/issues/(\d+)/timeline", path)):
+            number = int(match[1])
+            return self.timeline if number == 2 else self.issue_timeline.get(number, [])
         if (method, path) == ("POST", "/issues"):
             number = max(self.items.keys() | {2}) + 1
             self.items[number] = {"number": number, "state": "open", "title": body["title"], "body": body["body"],
@@ -79,11 +83,11 @@ class FakeGitHub:
             item.update(body or {})
             return item
         if match := re.fullmatch(r"/issues/(\d+)/labels", path):
-            if match[1] == "2":
-                previous = {entry["name"] for entry in self.items[2]["labels"]}
-                for label in set(body["labels"]) - previous:
-                    self.event("labeled", label={"name": label})
-            self.items[int(match[1])]["labels"] = [{"name": name} for name in body["labels"]]
+            number = int(match[1])
+            previous = {entry["name"] for entry in self.items[number]["labels"]}
+            for label in set(body["labels"]) - previous:
+                self.event("labeled", number=number, label={"name": label}, actor={"login": bot(role)})
+            self.items[number]["labels"] = [{"name": name} for name in body["labels"]]
             return None
         if method == "DELETE" and (match := re.fullmatch(r"/issues/(\d+)/labels/status%3Aready", path)):
             item = self.items[int(match[1])]
@@ -710,6 +714,83 @@ class GitHubActionTest(unittest.TestCase):
         self.assertEqual(len(self.hub.comments[1]), 1)
         self.act(*command)
         self.assertEqual(len(self.hub.comments[1]), 2)
+
+    def test_abandoned_release_does_not_block_releasing_the_next_head(self):
+        self.approved()
+        self.lose_label_response(("lead", "release", 2), "/issues/2/labels")
+        self.assertEqual(self.hub.status(2), ["status:approved"])
+        self.act("lead", "return", 2)
+        self.hub.local = "b" * 40
+        self.act("implementer", "submit", 2)
+        self.act("reviewer", "approve", 2, "--head", self.hub.head)
+        self.act("lead", "release", 2, body=False)
+        self.assertEqual(self.hub.status(2), ["status:approved"])
+
+    def test_abandoned_block_does_not_hide_a_new_explanation(self):
+        self.lose_label_response(("implementer", "block", 1, "--body-file", self.text), "/issues/1/labels")
+        self.assertEqual(self.hub.status(1), ["status:blocked"])
+        self.act("lead", "unblock", 1, "--to", "ready")
+        self.act("implementer", "block", 1)
+        notes = [entry for entry in self.hub.comments[1] if entry["user"]["login"] == bot("implementer")]
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(self.hub.status(1), ["status:blocked"])
+
+    def lose_label_response(self, command, endpoint):
+        api = self.hub.api
+
+        def lose_response(role, method, path, body=None):
+            result = api(role, method, path, body)
+            if (method, path) == ("PUT", BASE + endpoint):
+                raise OSError("label response lost")
+            return result
+
+        with patch.object(self.module, "api", lose_response), redirect_stderr(StringIO()) as err:
+            self.assertEqual(self.module.main(list(map(str, command))), 1)
+        self.assertIn("label response lost", err.getvalue())
+
+    def test_abandoned_review_does_not_hide_a_new_verdict_on_the_same_head(self):
+        self.opened()
+        api = self.hub.api
+
+        def lose_response(role, method, path, body=None):
+            result = api(role, method, path, body)
+            if (method, path) == ("POST", f"{BASE}/pulls/2/reviews"):
+                raise OSError("review response lost")
+            return result
+
+        approve = ("reviewer", "approve", "2", "--head", self.hub.head)
+        with patch.object(self.module, "api", lose_response), redirect_stderr(StringIO()) as err:
+            self.assertEqual(self.module.main([*approve, "--body-file", str(self.text)]), 1)
+        self.assertIn("review response lost", err.getvalue())
+        self.act("reviewer", "request-changes", 2, "--head", self.hub.head)
+        self.act(*approve)
+        self.assertEqual([row["state"] for row in self.hub.reviews], ["APPROVED", "CHANGES_REQUESTED", "APPROVED"])
+
+    def test_abandoned_commands_do_not_exhaust_the_retry_store(self):
+        with patch.object(action_retry, "MAX_PENDING", 3):
+            for number in range(3):
+                self.text.write_text(f"Abandoned message {number}", encoding="utf-8")
+                self.interrupted("lead", "comment", 1, "--body-file", self.text, method="POST",
+                                 path="/issues/1/comments")
+            self.text.write_text("New message", encoding="utf-8")
+            self.act("lead", "comment", 1)
+            self.act("lead", "take-back", 1, body=False)
+            args = self.module.parse(["lead", "take-back", "1"])
+            pending = self.module.state_path(args).with_suffix(".actions.json")
+            self.assertEqual(len(json.loads(pending.read_text(encoding="utf-8"))), 2)
+        self.assertEqual(len(self.hub.comments[1]), 1)
+        self.assertEqual(self.hub.status(1), [])
+
+    def test_only_active_role_commands_hold_the_retry_lock(self):
+        args = self.module.parse(["lead", "comment", "1", "--body-file", str(self.text)])
+        state = self.module.state_path(args).parent / "new-state-directory" / "lead.sqlite3"
+        self.assertFalse(state.parent.exists())
+        with patch.object(self.module, "state_path", return_value=state):
+            with action_retry.action_attempt(state, {"action": "fixture"}):
+                self.assertTrue(state.parent.is_dir())
+                self.act("lead", "comment", 1, refused="another command is running")
+            self.act("lead", "comment", 1)
+        self.assertEqual(len(self.hub.comments[1]), 1)
 
     def test_empty_text_is_refused(self):
         self.text.write_text(" \n", encoding="utf-8")

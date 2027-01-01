@@ -33,11 +33,16 @@ class Attempt:
 
     def save(self, **fields):
         if self.key not in self.entries and len(self.entries) >= MAX_PENDING:
-            raise RuntimeError(f"{self.path}: too many unfinished commands; retry previous commands to finish them")
+            del self.entries[next(iter(self.entries))]
         if self.entries.get(self.key) != {**self.record, **fields}:
             self.record.update(fields)
             self.entries[self.key] = self.record
             self._write()
+
+    def restart(self):
+        self.finish()
+        self.resuming = False
+        self.record = {"id": uuid4().hex}
 
     def finish(self):
         if self.key in self.entries:
