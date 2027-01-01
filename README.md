@@ -47,6 +47,9 @@ agent-control apps run github setup-check
 
 `apps/` 用于分发带完整指南和测试资料的应用。`examples/` 用于学习，`init` 用于创建自己的应用。[应用安装与更新](docs/deployment.md#应用安装与更新)
 
+- [`apps/github/`](apps/github/) 保存 GitHub 应用的源码和安装模板。
+- [`.agent-control/github/`](.agent-control/github/) 保存本仓库使用的已安装配置，通过 `agent-control apps update github` 更新。
+
 ## 在一个新项目里试用
 
 `init` 生成一个独立的文档审核示例。进入生成的目录，准备一份示例文档并检查流程。

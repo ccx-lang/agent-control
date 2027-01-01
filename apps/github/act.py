@@ -1,9 +1,9 @@
 """Carry out one step of the GitHub collaboration as a role's App.
 
-    python3 .github/agent-control/act.py ROLE ACTION [NUMBER] [OPTIONS]
+    agent-control apps run github act ROLE ACTION [NUMBER] [OPTIONS]
 
 Each action first checks the role, the status label and the commit. It changes nothing and says why
-when one of them does not fit. `act.py --help` lists the actions.
+when one of them does not fit. `agent-control apps run github act ROLE --help` lists the actions.
 """
 
 import argparse
@@ -16,18 +16,9 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.parse import quote
 
-try:
-    if __package__:
-        from . import draft_release
-        from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
-                                 login, review_boundary, tool, verify_checkout, withdrawal_label)
-    else:
-        from github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
-                                login, review_boundary, verify_checkout, withdrawal_label)
-except ValueError as error:
-    if __name__ == "__main__":
-        sys.exit(f"act: {error}")
-    raise
+from . import draft_release
+from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
+                         login, review_boundary, tool, verify_checkout, withdrawal_label)
 
 
 PASSED = {"success", "neutral", "skipped"}
@@ -40,8 +31,7 @@ class Refused(Exception):
 
 
 def run(role, command, body=None):
-    if __package__:
-        command = [tool(command[0]), *command[1:]]
+    command = [tool(command[0]), *command[1:]]
     result = subprocess.run(command, input=body, capture_output=True, text=True, timeout=120, env=environment(role))
     if result.returncode:
         raise Refused(f"{' '.join(command[:4])}: {(result.stderr or result.stdout).strip()[:500]}")
@@ -58,8 +48,7 @@ def api(role, method, path, body=None):
 
 
 def git(*arguments, env=None, binary=False):
-    command = ([tool("git"), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
-               if __package__ else ["git"])
+    command = [tool("git"), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
     process_env = env if env is not None else git_environment()
     result = subprocess.run([*command, *arguments], env=process_env, capture_output=True, text=not binary, timeout=30)
     if result.returncode:
@@ -80,10 +69,7 @@ def read_text(path):
 
 
 def input_file(path):
-    supplied = Path(path)
-    if not __package__:
-        return supplied
-    content = supplied.resolve()
+    content = Path(path).resolve()
     require(content.is_relative_to(Path.cwd().resolve()) and content.is_file(),
             f"{path}: use a regular file inside this checkout, or explicitly approved standard input")
     return content
@@ -205,25 +191,21 @@ def push(args, base=None, *, update=None):
         require((branch, head) == (expected_branch, expected_head), "the checkout changed after the update was checked")
         lease.append(f"--force-with-lease=refs/heads/{branch}:{previous_head}")
     target = f"https://github.com/{REPO}.git"
-    if __package__:
-        # Read the checkout's index and objects using a temporary Git config and an inert hook path.
-        objects = str(Path(git("rev-parse", "--git-path", "objects")).resolve())
-        index = str(Path(git("rev-parse", "--git-path", "index")).resolve())
-        with TemporaryDirectory(prefix="agent-control-push-") as directory:
-            git("init", "--bare", "--template=", directory)
-            location = f"--git-dir={directory}"
-            values = {**git_environment(), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
-                      "GIT_INDEX_FILE": index, "GIT_OPTIONAL_LOCKS": "0"}
-            git(location, "update-ref", "HEAD", head, env=values)
-            require(not git(location, f"--work-tree={Path.cwd()}", "status", "--porcelain", "--untracked-files=no",
-                            "--ignore-submodules=all", env=values), "commit the changes first")
-            command = [tool("git"), location, "push", *lease, target, f"{head}:refs/heads/{branch}"]
-            result = subprocess.run(command, env={**values, **environment(args.role)},
-                                    capture_output=True, text=True, timeout=120)
-            require(result.returncode == 0, f"git push: {(result.stderr or result.stdout).strip()[:500]}")
-    else:
-        require(not git("status", "--porcelain", "--untracked-files=no"), "commit the changes first")
-        run(args.role, ["git", "push", *lease, target, f"{head if lease else 'HEAD'}:refs/heads/{branch}"])
+    # Read the checkout's index and objects using a temporary Git config and an inert hook path.
+    objects = str(Path(git("rev-parse", "--git-path", "objects")).resolve())
+    index = str(Path(git("rev-parse", "--git-path", "index")).resolve())
+    with TemporaryDirectory(prefix="agent-control-push-") as directory:
+        git("init", "--bare", "--template=", directory)
+        location = f"--git-dir={directory}"
+        values = {**git_environment(), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+                  "GIT_INDEX_FILE": index, "GIT_OPTIONAL_LOCKS": "0"}
+        git(location, "update-ref", "HEAD", head, env=values)
+        require(not git(location, f"--work-tree={Path.cwd()}", "status", "--porcelain", "--untracked-files=no",
+                        "--ignore-submodules=all", env=values), "commit the changes first")
+        command = [tool("git"), location, "push", *lease, target, f"{head}:refs/heads/{branch}"]
+        result = subprocess.run(command, env={**values, **environment(args.role)},
+                                capture_output=True, text=True, timeout=120)
+        require(result.returncode == 0, f"git push: {(result.stderr or result.stdout).strip()[:500]}")
     return branch, head
 
 
@@ -695,7 +677,7 @@ ACTIONS = {
 
 def parse(arguments):
     listing = "\n".join(f"  {'all' if len(roles) == 3 else '/'.join(roles):17} {name:16} {text}" for name, (roles, _, text, _) in ACTIONS.items())
-    parser = argparse.ArgumentParser(prog="act.py", epilog=f"actions:\n{listing}",
+    parser = argparse.ArgumentParser(prog="agent-control apps run github act", epilog=f"actions:\n{listing}",
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("role", choices=("lead", "implementer", "reviewer"))
     actions = parser.add_subparsers(dest="action", required=True, metavar="ACTION")
@@ -737,7 +719,3 @@ def main(arguments=None, *, release_timeout=None):
     print(json.dumps({"action": args.action, "number": number, "status": status,
                       "url": f"https://github.com/{REPO}/{'issues' if on_issue else 'pull'}/{number}"}))
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

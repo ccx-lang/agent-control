@@ -1,1 +1,0 @@
-../../apps/github/github_app.py

@@ -7,12 +7,7 @@ from subprocess import TimeoutExpired
 from urllib.parse import urlencode
 
 from agent_control import Candidate, Event, SourceResult
-
-
-if __package__:
-    from .github_app import HANDOFF_MARKER
-else:
-    from github_app import HANDOFF_MARKER
+from .github_app import HANDOFF_MARKER
 
 
 COMMENT_SOURCE = "github-comments"

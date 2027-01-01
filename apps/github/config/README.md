@@ -57,7 +57,10 @@ Codex 会话需要公开的 [codex-monitor](https://github.com/ccx-lang/codex-mo
 
 ## 从旧配置迁移
 
-先停止旧监听并记下状态路径。把旧目录中自己改过的角色流程、Skill、事件表、App 身份和标签合并到当前配置，保留旧步骤标题和编号。将 `AGENT_CONTROL_KEYS` 指向旧密钥目录，沿用原来的 `--state` 并加 `--no-recovery` 接续。已有通知仍使用同名的角色文件和 Skill。
+1. 记下原监听的角色、状态库绝对路径和启动所在的会话，用原命令的 `pending` 核对未完成待办。Codex 部署同时核对原监控的转送日志。若在新会话接手，把未完成待办交给新会话。
+2. 升级工具包，运行 `agent-control apps list` 确认应用版本。首次切换时从目标检出根目录运行 `agent-control apps install github`，把旧配置中实际改过的流程、Skill、事件表、App 身份及标签合并到安装目录。保留步骤编号、标题及引用文件名。若现有安装目录是符号链接，先移到本机备份位置，再用安装命令生成普通文件和 `.installed.json`。已经有安装记录的项目用 `agent-control apps update github` 更新。
+3. 沿用原私钥与 Webhook 密钥，按[密钥目录说明](listener.md#已打开会话的密钥目录)设置环境。运行 `agent-control apps run github setup-check --role ROLE`，用实际角色替换 `ROLE`。已有 Webhook 接收器按[可选的 Webhook 唤醒](app-setup.md#可选的-webhook-唤醒)换成安装版命令，沿用原密钥、端口和转送地址。
+4. 按[启动与重启](listener.md#启动与重启)停止原监听，确认 `agent-control apps run github role ROLE status --state STATE` 返回 `running: false`。用安装版 `watch --state STATE --no-recovery` 接续，`STATE` 使用原状态库的绝对路径。原待办和查询进度留在状态库，待发通知照常投递，已通知的待办跳过启动恢复提示。核对就绪状态和 `pending` 后，再整理已备份的旧配置。
 
 ## 使用内容过滤器的仓库
 

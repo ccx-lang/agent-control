@@ -10,7 +10,7 @@
 
 需要减少逐条确认时，可在目标检出用 `codex --approve-for-me` 启动 CLI。桌面端可在权限菜单选择 **Approve for me**。工作区沙箱继续限制网络。需要联网的命令单独提出请求，由自动审核按会话意图与现行策略批准或拒绝。获准的命令可能在沙箱外运行，使用本机可用的文件和凭据。审核拒绝、需要人工决定或组织策略限制时，操作仍可能停下。[自动审核](https://learn.chatgpt.com/docs/sandboxing/auto-review) · [CLI 选项](https://learn.chatgpt.com/docs/cli/reference#global-flags)
 
-自行放行命令前检查程序、参数和它能调用的脚本。在沙箱内开放域名后，能访问该域名的程序也可能使用本机已有凭据。直接运行 `gh` 或 `git push` 使用本机配置的凭据，如果已登录个人 GitHub 账号，就会以个人身份操作。日常角色操作通过 `act.py` 使用对应 App。启用受管网络代理的环境如果把 GitHub 解析到 `198.18.0.0/15` 等保留地址，请求可能报 `local/private network addresses are blocked` 或 CONNECT 403，即使域名已获准。由部署者按本机 DNS 和组织网络策略处理。[角色凭据](app-setup.md#直接使用-app-身份)
+自行放行命令前检查程序、参数和它能调用的脚本。在沙箱内开放域名后，能访问该域名的程序也可能使用本机已有凭据。直接运行 `gh` 或 `git push` 使用本机配置的凭据，如果已登录个人 GitHub 账号，就会以个人身份操作。日常角色操作通过 `agent-control apps run github act` 使用对应 App。启用受管网络代理的环境如果把 GitHub 解析到 `198.18.0.0/15` 等保留地址，请求可能报 `local/private network addresses are blocked` 或 CONNECT 403，即使域名已获准。由部署者按本机 DNS 和组织网络策略处理。[角色凭据](app-setup.md#直接使用-app-身份)
 
 ## 可选的角色规则
 

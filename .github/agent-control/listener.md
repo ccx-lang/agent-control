@@ -1,1 +1,0 @@
-../../apps/github/config/listener.md

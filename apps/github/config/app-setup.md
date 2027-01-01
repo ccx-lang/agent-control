@@ -60,7 +60,7 @@
 
 公开仓库允许任何人读取，缺少只读权限时也可能正常工作，换成私有仓库才会返回 403 或 404，所以请按表设置。
 
-审核者以 Pull requests 写权限提交审核，Contents 只读权限使它的批准无法计入 GitHub 要求的必需批准数。主管用 `act.py` 核对审核结论。需要限制默认分支直推时，由仓库维护者配置 GitHub 规则集。 [GitHub 必需审核说明](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews)
+审核者以 Pull requests 写权限提交审核，Contents 只读权限使它的批准无法计入 GitHub 要求的必需批准数。主管用角色命令核对审核结论。需要限制默认分支直推时，由仓库维护者配置 GitHub 规则集。 [GitHub 必需审核说明](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews)
 
 安装后的 **Configure** 页面用另一种写法列出权限。下面是必需的部分，加了可选权限时会多出几项：
 

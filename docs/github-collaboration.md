@@ -4,18 +4,18 @@
 
 | 部分 | 文件 | 负责 |
 | --- | --- | --- |
-| 角色配置 | [apps.json](../.github/agent-control/apps.json) | 声明三个角色的 GitHub App |
-| 查询适配器 | [control.py](../.github/agent-control/control.py) | 把 GitHub 标签、审核和撤回状态转换为事件名 |
-| 事件表 | [events.json](../.github/agent-control/events.json) | 把事件名映射到三个角色的流程步骤 |
-| 流程 | [lead.md](../.github/agent-control/lead.md)、[implementer.md](../.github/agent-control/implementer.md)、[reviewer.md](../.github/agent-control/reviewer.md) | 写明依赖、行动目标和 Skill 引用 |
-| Skill | [github-skills.md](../apps/github/config/github-skills.md) | 说明处理步骤和对应命令 |
-| 操作脚本 | [act.py](../.github/agent-control/act.py) | 用角色的身份核对并执行，拒绝不符合流程的操作 |
+| 角色配置 | [apps.json](../.agent-control/github/apps.json) | 声明三个角色的 GitHub App |
+| 查询适配器 | [控制器源码](../apps/github/control.py) | 把 GitHub 标签、审核和撤回状态转换为事件名 |
+| 事件表 | [events.json](../.agent-control/github/events.json) | 把事件名映射到三个角色的流程步骤 |
+| 流程 | [lead.md](../.agent-control/github/lead.md)、[implementer.md](../.agent-control/github/implementer.md)、[reviewer.md](../.agent-control/github/reviewer.md) | 写明依赖、行动目标和 Skill 引用 |
+| Skill | [github-skills.md](../.agent-control/github/github-skills.md) | 说明处理步骤和对应命令 |
+| 角色操作 | `agent-control apps run github act` | 用角色的 App 核对状态后执行 |
 
-App 的创建、权限和私钥见 [GitHub App 配置](../apps/github/config/app-setup.md)。`agent-control apps run github act --help` 列出全部操作。
+App 的创建、权限和私钥见 [GitHub App 配置](../.agent-control/github/app-setup.md)。`agent-control apps run github act ROLE --help` 列出全部操作，其中 `ROLE` 取当前角色。
 
 ## 选择目标仓库
 
-克隆要协作的 GitHub 仓库，从该检出运行角色命令。脚本从本地 `origin` 得到仓库，读取和推送地址须指向同一个 GitHub `OWNER/REPO`，组织名和仓库名按不区分大小写的方式比较。关联工作树共用同一个 `origin`。脚本在联系 GitHub 前检验地址，并将实际目标写到标准错误。处理通知时，给 `act.py` 加 `--repo OWNER/REPO`，值取自通知的 `message.repo`。检出与该值不符时，脚本会在联系 GitHub 前报错。查询远端地址和运行角色命令时，脚本忽略继承的 `GIT_*` 环境变量，包括 Git 钩子设置的 `GIT_DIR`。[Git 远端配置](https://git-scm.com/docs/git-remote)
+克隆要协作的 GitHub 仓库，从该检出运行角色命令。脚本从本地 `origin` 得到仓库，读取和推送地址须指向同一个 GitHub `OWNER/REPO`，组织名和仓库名按不区分大小写的方式比较。关联工作树共用同一个 `origin`。脚本在联系 GitHub 前检验地址，并将实际目标写到标准错误。处理通知时，给角色命令加 `--repo OWNER/REPO`，值取自通知的 `message.repo`。检出与该值不符时，脚本会在联系 GitHub 前报错。查询远端地址和运行角色命令时，脚本忽略继承的 `GIT_*` 环境变量，包括 Git 钩子设置的 `GIT_DIR`。[Git 远端配置](https://git-scm.com/docs/git-remote)
 
 如果没有可用的 `origin`，先克隆目标仓库，或在正确的本地仓库中设置它的 GitHub 远端地址。支持 `https://github.com/OWNER/REPO.git`、`git@github.com:OWNER/REPO.git` 和 `ssh://git@github.com/OWNER/REPO.git`。使用 `git@github.com-work:` 之类 SSH 主机别名的检出，可改用上述任一地址。旧环境里的 `AGENT_CONTROL_REPO` 可以去掉。如果仍然设置，它须与 `origin` 一致。项目的 `.agent-control/github/apps.json` 保存三个角色各自的 `client_id` 和 `slug`。私钥按 [GitHub App 配置](../apps/github/config/app-setup.md#保存私钥)存放在仓库外。
 
@@ -33,7 +33,7 @@ GitHub 不能把 Issue 指派给 App，发给 App 的 Review Request 会被忽�
 
 ## 控制标签
 
-每个 Issue 或 PR 同时最多带一个 `status:` 标签，由 `act.py` 更换。
+每个 Issue 或 PR 同时最多带一个 `status:` 标签，由角色命令更换。
 
 | 标签 | 对象 | 设置人 | 收到通知的角色 |
 | --- | --- | --- | --- |
@@ -80,21 +80,21 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 
 ## 撤回工作
 
-主管用 `agent-control apps run github act lead cancel N --body-file FILE` 记录原因并关闭 Issue 或 PR。Issue 以 Not planned 关闭。已领取的 Issue 和已退回的 PR 保留 `status:in-progress` 或 `status:changes`，由实现者按 [停止工作](../apps/github/config/github-skills.md#stop-work) 处理后用 `act.py implementer stop N` 清除状态标签。待领取或已阻塞的事项也可以撤回，脚本会清除它们的状态标签。
+主管用 `agent-control apps run github act lead cancel N --body-file FILE` 记录原因并关闭 Issue 或 PR。Issue 以 Not planned 关闭。已领取的 Issue 和已退回的 PR 保留 `status:in-progress` 或 `status:changes`，由实现者按 [停止工作](../apps/github/config/github-skills.md#stop-work) 处理后用 `agent-control apps run github act implementer stop N` 清除状态标签。待领取或已阻塞的事项也可以撤回，脚本会清除它们的状态标签。
 
 在 GitHub 手动以 Not planned 关闭已领取的 Issue，或关闭由实现者 App 创建且带 `status:changes` 的未合并 PR，也会产生同样的待办。实现者确认前，主管可用 `lead cancel` 补写撤回原因。中途上线的实现者可以从保留的标签恢复这条待办。正常完成的 Issue 和已合并的 PR 不产生撤回待办。重新打开 Issue 后可以按流程派发新的工作。
 
 `implementer stop N` 成功后，GitHub 时间线会显示实现者 App 移除了保留的状态标签，这就是停止确认。需要留下清理说明时，给 `stop` 加 `--body-file FILE`。命令先把说明写在已撤回事项下，再移除状态标签。
 
-通知送达取决于监控工具。会话忙时，要等当前回合结束才收到撤回通知。在此期间，`act.py implementer open` 和 `act.py implementer submit` 会拒绝处理已关闭的事项。
+通知送达取决于监控工具。会话忙时，要等当前回合结束才收到撤回通知。在此期间，`implementer open` 和 `implementer submit` 会拒绝处理已关闭的事项。
 
 ## 运行监听
 
-按安装后的 `.agent-control/github/listener.md` 启动、检查或重启。[监听指南](../apps/github/config/listener.md)启动句见[在会话中使用角色](../apps/github/config/app-setup.md#在会话中使用角色)。
+按[监听指南](../.agent-control/github/listener.md)启动、检查或重启。启动句见[在会话中使用角色](../.agent-control/github/app-setup.md#在会话中使用角色)。
 
 监听只读 GitHub。事项通知的 `message` 包含 `repo` 和 `issue` 或 `pull`，例如 `{"repo":"my-org/project","issue":"#1"}`。先按 `repo` 选检出，再从 `step` 定位该检出 `.agent-control/github/` 中的流程步骤和 Skill。主管空闲通知的 `message.repo` 对应负责提醒的仓库，`prompts` 指向本次的提示词。[空闲提醒配置](../apps/github/config/listener.md#主管空闲提醒)
 
-用 `agent-control apps run github role ROLE task ID --state STATE` 核对任务，`ID` 取通知的 `task`，`STATE` 取该仓库的监听设置。旧通知没有 `repo` 时，用原监听的控制器及状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
+用 `agent-control apps run github role ROLE task ID --state STATE` 核对任务，`ID` 取通知的 `task`，`STATE` 取该仓库的监听设置。通知没有 `repo` 时，使用接收该通知的角色状态库查询 `task`，核对其中的 `data.repo` 后继续。换机器后，新的状态库会从 GitHub 当前状态重建待办。
 
 等待交接时，可用 `pending` 或 `explain` 核对待办。控制器已经写出通知而会话未收到时，核对命令日志与转送日志。GitHub 标签反映事项进度；本机监听状态以 `status` 为准。[重启与排错](deployment.md#重启与排错)
 
@@ -102,13 +102,13 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 
 给每个仓库准备独立检出，按[复用到其他仓库](#复用到其他仓库)配置 App、角色文件和标签。若多个仓库使用同一套 App，把各 App 安装范围扩展到相应仓库。在同一个会话中，从每个检出各启动一次当前角色的监听，并保存仓库名、检出路径、状态文件和停止 PID 的对应关系。监听名包含仓库和角色，状态文件按仓库分目录。同仓库的不同角色各有一个状态文件，放在同一目录以便上报交接。
 
-两个仓库都有 `#1` 时，先用 `message.repo` 查找该仓库的检出与库，核对待办后再执行 `act.py`。例如，处理 `my-org/project` 通知中的 Issue `#1` 时，从该检出运行 `agent-control apps run github act implementer claim 1 --repo my-org/project`。分别接入新仓库、停止或重启现有监听时，都只处理所选仓库对应的那一项。移除仓库时，停止它的监听并从会话的对应关系中移除，保留状态库供以后恢复。
+两个仓库都有 `#1` 时，先用 `message.repo` 查找该仓库的检出与库，核对待办后再执行角色命令。例如，处理 `my-org/project` 通知中的 Issue `#1` 时，从该检出运行 `agent-control apps run github act implementer claim 1 --repo my-org/project`。分别接入新仓库、停止或重启现有监听时，都只处理所选仓库对应的那一项。移除仓库时，停止它的监听并从会话的对应关系中移除，保留状态库供以后恢复。
 
 同一主管的空闲提醒只由一个仓库发出。它检查整个配置范围，其他仓库关闭本地空闲提醒。[多仓库空闲配置](../apps/github/config/listener.md#主管空闲提醒)
 
 ## Webhook 与定时查询
 
-每个角色监听启动时立即查询 GitHub，随后每 60 秒查询一次。评论源分别分页读取仓库讨论、行内评论和近期更新的 PR。每轮复用同一事项的时间线，读取新提交的审核总结及其行内评论。评论的位置和重叠查询窗口使用 GitHub 响应的 `Date`，取不到有效时间时报告查询失败。评论游标和新事件在同一事务中保存，重启沿用。需要推送时，按 [可选的 Webhook 配置](../apps/github/config/app-setup.md#可选的-webhook-唤醒) 在本机额外运行 `webhook.py` 和 HTTPS 隧道。接收器验证签名和目标仓库，只更新 `~/.local/state/agent-control/OWNER/REPO/github-webhook.signal`。同一用户的角色监听共用这个文件。
+每个角色监听启动时立即查询 GitHub，随后每 60 秒查询一次。评论源分别分页读取仓库讨论、行内评论和近期更新的 PR。每轮复用同一事项的时间线，读取新提交的审核总结及其行内评论。评论的位置和重叠查询窗口使用 GitHub 响应的 `Date`，取不到有效时间时报告查询失败。评论游标和新事件在同一事务中保存，重启沿用。需要推送时，按 [可选的 Webhook 配置](../apps/github/config/app-setup.md#可选的-webhook-唤醒) 在本机运行 `agent-control apps run github webhook` 和 HTTPS 隧道。接收器验证签名和目标仓库，只更新 `~/.local/state/agent-control/OWNER/REPO/github-webhook.signal`。同一用户的角色监听共用这个文件。
 
 收到信号后，监听短暂等待以合并一批投递，再提前查询。查询开始后到达的信号会唤醒下一次查询。任务始终由查询结果决定，丢失或重复投递由后续查询覆盖。没有本地接收器的机器仍使用定时查询。
 
@@ -125,22 +125,22 @@ agent-control apps run github setup-check
 
 ### 从旧协作目录迁移
 
-原来复制过 `.github/agent-control/` 的仓库仍可沿用原命令。需要切换时，先停止原监听并记录命令中的 `--state`，安装新应用，再把旧目录中自己改过的流程、Skill、事件表、App 身份和标签合并到 `.agent-control/github/`。保留步骤标题和编号，旧待办引用沿用同名的角色文件。随后用新指南的命令带上原 `--state` 和 `--no-recovery` 接续监听。
+复制过 `.github/agent-control/` 的项目先保留原配置，再按[从旧配置迁移](../.agent-control/github/README.md#从旧配置迁移)安装并交接。保留角色 App、步骤编号和标题，迁移时沿用已有状态库。
 
-旧私钥和 `webhook.secret` 可以留在原来的目录。由部署者在启动会话的终端设置 `AGENT_CONTROL_KEYS` 指向原目录。新安装默认从 `~/.config/github-app-priv-key/` 读取。确认原状态库和新监听后，再按需要整理旧目录。当前仓库保留旧流程入口作为迁移兼容路径，并使用同一份应用代码。
+本仓库已提交 `.agent-control/github/` 的安装记录。更新检出后，用 `uv tool upgrade agent-control` 更新工具，再运行 `agent-control apps update github` 和 `agent-control apps run github setup-check`。各角色按[监听交接步骤](../.agent-control/github/README.md#从旧配置迁移)使用原状态路径，按顺序停旧监听、起新监听并核对待办。继续使用已有的 GitHub 权限和分支规则。
 
 ### 保护默认分支
 
 由仓库管理员决定是否启用 GitHub 规则集。沿用[三角色 App 权限表](../apps/github/config/app-setup.md#各角色的权限)时，可按下面的配置要求所有改动经 PR 进入默认分支。
 
 1. 在仓库 **Settings → Rules → Rulesets** 创建分支规则集，目标选择默认分支，启用 **Require a pull request before merging**，将必需批准数设为 `0`，将规则集设为 **Active**。GitHub 不把当前审核者 App 的批准计入必需批准数。要让现有三个 App 独立跑完流程，还需避免设置必需的 Code Owner 审核或最近一次推送的批准。组织层已有审批要求时，合并仍须满足那些要求。 [GitHub 规则说明](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging) · [演练审核记录](https://github.com/ccx-lang/agent-control-deploy/pull/5#pullrequestreview-6568013858)
-2. 三个角色 App 都不加入此规则的绕过名单。仓库和适用于默认分支的合并规则都要允许 **Squash merge**，这是 `act.py lead merge` 使用的方式。实现者仍向功能分支推送并开 PR，审核者对当前头提交提交审核，主管通过 `act.py lead release` 和 `act.py lead merge` 放行、合并。 [创建 GitHub 规则集](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
+2. 三个角色 App 都不加入此规则的绕过名单。仓库和适用于默认分支的合并规则都要允许 **Squash merge**，这是 `lead merge` 使用的方式。实现者仍向功能分支推送并开 PR，审核者对当前头提交提交审核，主管通过 `lead release` 和 `lead merge` 放行、合并。 [创建 GitHub 规则集](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
 
 | 检查位置 | 实际约束 |
 | --- | --- |
 | GitHub 规则集生效后 | 拦截无绕过权限的身份不经 PR 直接推送默认分支，并执行仓库和组织的其他生效规则 |
-| `act.py` | 放行和合并时核对流程标签及指定审核者 App 对当前头提交的批准。合并还核对审核线程和检查结果 |
+| 角色命令 | 放行和合并时核对流程标签及指定审核者 App 对当前头提交的批准。合并还核对审核线程和检查结果 |
 
-这组 GitHub 规则只要求改动经 PR。有合并权限的身份如果直接在 GitHub 页面或使用 API 合并，`act.py` 的审核、标签和检查逻辑不会执行。日常合并应通过主管命令完成。
+这组 GitHub 规则只要求改动经 PR。有合并权限的身份如果直接在 GitHub 页面或使用 API 合并，角色命令的审核、标签和检查逻辑不会执行。日常合并应通过主管命令完成。
 
 三角色的实际合并已在未启用分支保护的演练仓库验证。上述规则集依据 GitHub 文档整理，尚未在启用后验证直接推送被拒与主管 App 完成合并。管理员可以在获准的测试仓库用三个现有角色核对这两项。 [演练记录](deployment-trial.md#github-三角色协作复验)

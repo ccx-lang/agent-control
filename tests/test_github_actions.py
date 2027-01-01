@@ -1,24 +1,22 @@
 from contextlib import redirect_stderr, redirect_stdout
-import importlib
 from io import StringIO
 import json
 import os
 from pathlib import Path
 import re
-import runpy
 import shlex
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from agent_control._apps.github import github_app
 
-CONFIG = Path(__file__).resolve().parents[1] / ".github" / "agent-control"
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / ".agent-control/github"
 PROJECT = json.loads((CONFIG / "apps.json").read_text(encoding="utf-8"))
-with patch.dict(os.environ):
-    os.environ.pop("AGENT_CONTROL_REPO", None)
-    REPO = runpy.run_path(str(CONFIG / "github_app.py"))["REPO"]
+REPO = "ccx-lang/agent-control"
 BASE = f"repos/{REPO}"
 
 
@@ -143,12 +141,6 @@ class FakeGitHub:
             {"author": {"__typename": kind, "login": name}, "url": f"https://example.test/{len(self.threads)}"}]}})
 
     def run(self, role, command, body=None):
-        if command[:2] == ["git", "push"]:
-            assert command[2] == f"https://github.com/{REPO}.git" and "--force" not in command
-            self.head = self.local
-            self.branches["feat/topic"] = self.local
-            self.writes.append((role, "push", command[3], None))
-            return ""
         return json.dumps([{"check_runs": self.checks}])
 
 
@@ -156,24 +148,46 @@ class GitHubActionTest(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.text = Path(temporary.name) / "text.md"
+        checkout = Path(temporary.name).resolve()
+        original = Path.cwd()
+        os.chdir(checkout)
+        self.addCleanup(os.chdir, original)
+        self.text = checkout / "text.md"
         self.text.write_text("说明\n", encoding="utf-8")
-        with patch.dict(os.environ), patch.object(sys, "path", [str(CONFIG), *sys.path]):
-            os.environ.pop("AGENT_CONTROL_REPO", None)
-            for module in ("github_app", "act"):
-                sys.modules.pop(module, None)
-            self.module = importlib.import_module("act")
+        apps = patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True)
+        apps.start()
+        self.addCleanup(apps.stop)
+        from agent_control._apps.github import act
+
+        self.module = act
         self.hub = FakeGitHub()
         self.hub.local = self.hub.head
         self.checkout = {"branch": "feat/topic", "status": ""}
         self.real_run = self.module.run
-        for name, value in (("api", self.hub.api), ("run", self.hub.run), ("git", self.git)):
-            patcher = patch.object(self.module, name, value)
+        for module, name, value in ((act, "REPO", REPO), (act, "api", self.hub.api), (act, "run", self.hub.run),
+                                    (act, "git", self.git), (act, "verify_checkout", lambda directory: None),
+                                    (act, "environment", lambda role: {"GH_TOKEN": role}),
+                                    (subprocess, "run", self.push)):
+            patcher = patch.object(module, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def git(self, command, *arguments):
-        return self.hub.local if command == "rev-parse" else self.checkout[command]
+    def git(self, command, *arguments, env=None):
+        if command == "rev-parse":
+            return self.hub.local if arguments == ("HEAD",) else f".git/{arguments[1]}"
+        if command == "branch":
+            return self.checkout["branch"]
+        if "status" in arguments:
+            return self.checkout["status"]
+        return ""
+
+    def push(self, command, *, env, **options):
+        self.assertEqual(command[2:4], ["push", f"https://github.com/{REPO}.git"])
+        self.assertEqual(command[-1], f"{self.hub.local}:refs/heads/feat/topic")
+        self.hub.head = self.hub.local
+        self.hub.branches["feat/topic"] = self.hub.local
+        self.hub.writes.append((env["GH_TOKEN"], "push", command[-1], None))
+        return subprocess.CompletedProcess(command, 0, "", "")
 
     def act(self, *arguments, refused=None, body=True):
         arguments = [str(value) for value in arguments] + (["--body-file", str(self.text)] if body else [])
@@ -589,7 +603,7 @@ class GitHubActionTest(unittest.TestCase):
         for role in roles:
             workflow = (CONFIG / f"{role}.md").read_text(encoding="utf-8")
             self.assertNotRegex(workflow, pattern)
-        packaged = CONFIG.parents[1] / "apps/github/config"
+        packaged = ROOT / "apps/github/config"
         guides = "\n".join((packaged / name).read_text(encoding="utf-8")
                            for name in ("github-skills.md", "listener.md"))
         commands = []
