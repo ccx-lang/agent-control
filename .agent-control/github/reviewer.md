@@ -15,6 +15,44 @@
 
 审核这项 PR 的当前版本。
 
+### 查看 PR 和确定复审范围
+
+通过 Skill 中的 `inspect` 读取讨论和当前头提交。在返回的 PR 页面看 **Files changed**、标题旁的草稿状态和 **Checks**。需要用命令读取时，可以在已有读取权限的 `gh` 会话中把 `N` 和 `REPO` 换成事项编号和目标仓库。
+
+```sh
+gh pr view N --repo REPO --json headRefOid,isDraft,statusCheckRollup
+gh pr diff N --repo REPO
+```
+
+核对 `headRefOid` 与待审核提交一致，`isDraft` 表示是否为草稿，`statusCheckRollup` 给出当前头提交已报告的检查。在结论中指出失败的检查。 [PR 状态字段](https://cli.github.com/manual/gh_pr_view) · [读取 PR 差异](https://cli.github.com/manual/gh_pr_diff)
+
+复审先读上轮结论。上轮审核的头提交 `OLD_HEAD` 仍是当前头 `SHA` 的祖先时，只复核新增差异及其影响的 Issue 验收条件，并对 `SHA` 提交结论。在审核工作树中核对祖先关系并读取差异。
+
+```sh
+git --no-replace-objects merge-base --is-ancestor OLD_HEAD SHA
+git --no-replace-objects diff OLD_HEAD SHA
+```
+
+经授权同步目标分支并改写历史时，按[比较同步前后的补丁](#比较同步前后的补丁)核对。旧审核范围或差异证据无法还原时，完整审查当前 PR。
+
+### 准备和清理审核工作树
+
+从目标检出根目录执行这些命令。确保仓库已忽略 `.agent-control-worktrees/`。需要只在本机忽略时，把 `/.agent-control-worktrees/` 加到 `git rev-parse --git-path info/exclude` 返回的排除文件，再核对忽略规则。`N` 是 PR 编号，`SHA` 是待审核的头提交。
+
+```sh
+git check-ignore .agent-control-worktrees/ &&
+git fetch origin pull/N/head &&
+git worktree add --detach .agent-control-worktrees/review-N SHA
+```
+
+验证结束并提交审核后，先检查工作树并清理本次生成的临时文件，保留归属未确认的改动。再用 Git 移除工作树。父目录为空时，删除父目录。
+
+```sh
+git -C .agent-control-worktrees/review-N status --short --ignored
+git worktree remove .agent-control-worktrees/review-N
+rmdir .agent-control-worktrees
+```
+
 ### 比较同步前后的补丁
 
 按[同步目标分支](github-skills.md#update-base)核对原批准和四个提交号后，在审核工作树对照变基前后两段补丁。此命令沿用本地 Git 命令的会话审批。

@@ -174,7 +174,7 @@ class UpdateBaseTest(unittest.TestCase):
         self.action("lead", "merge", 2, text="Merge", error="the current review round needs a new approval")
         self.assertFalse(self.hub.merged)
 
-    def test_conflict_has_to_be_resolved_and_a_changed_patch_goes_to_full_review(self):
+    def test_conflict_is_resolved_and_the_handoff_points_to_the_changed_patch(self):
         self.open_reviewed(draft=True)
         self.advance_base(conflict=True)
         self.request_update(drafts=True)
@@ -188,7 +188,10 @@ class UpdateBaseTest(unittest.TestCase):
         self.action("implementer", "submit-update", 2, text="Resolved conflict", drafts=True)
         self.assert_base_unchanged()
         self.assertTrue(self.hub.items[2]["draft"])
-        self.assertIn("完整审核", self.hub.comments[2][-1]["body"])
+        note = self.hub.comments[2][-1]["body"]
+        ranges = f"{self.hub.old_base}..{self.initial_head} {self.hub.base_head}..{head}"
+        self.assertIn(f"先用 `git --no-replace-objects range-diff {ranges}`", note)
+        self.assertNotIn("需要完整审核", note)
         self.action("lead", "release", 2, drafts=True, error="has not approved")
         self.action("reviewer", "approve", 2, "--head", head, text="重新审核解决冲突的改动", drafts=True)
         self.action("lead", "release", 2, drafts=True)

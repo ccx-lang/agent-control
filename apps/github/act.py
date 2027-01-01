@@ -451,7 +451,11 @@ def submit_update(args):
     diff = ("--no-replace-objects", "diff-tree", "--no-commit-id", "--raw", "--no-abbrev", "--no-renames", "-r", "-z")
     old_changes = git(*diff, old_base, before, "--", binary=True)
     new_changes = git(*diff, base_head, head, "--", binary=True)
-    result = "差异一致，审核者复核依据后确认新提交。" if old_changes == new_changes else "差异变化，需要完整审核。"
+    if old_changes == new_changes:
+        result = "差异一致，审核者复核依据后确认新提交。"
+    else:
+        result = (f"差异变化，先用 `git --no-replace-objects range-diff {old_base}..{before} {base_head}..{head}` "
+                  "比较两组补丁，再按审核者指南确定复核范围。")
     if args.release_timeout:
         set_draft(args, raw, True)
     if raw["head"] == before:
