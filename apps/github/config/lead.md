@@ -15,6 +15,8 @@
 
 核对审核者对这项 PR 的结论。
 
+审核通过后，若 PR 已落后于目标分支，放行前先[申请同步](github-skills.md#update-base)。
+
 ## 核对合并
 - id: verify-release
 - needs: github

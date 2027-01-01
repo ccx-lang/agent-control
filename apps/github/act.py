@@ -411,7 +411,7 @@ def authorized_update(args, raw):
 
 
 def request_update(args):
-    raw = pull(args, "status:approved", "status:changes")
+    raw = pull(args, "status:review", "status:approved", "status:changes")
     require_update_branch(args, raw)
     require(args.head == raw["head"], f"the head is now {raw['head']}; verify the current head before requesting an update")
     if raw["status"] == "status:changes":
