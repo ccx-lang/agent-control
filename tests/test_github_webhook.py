@@ -3,18 +3,17 @@ import hashlib
 import hmac
 from http.client import HTTPConnection
 import json
-import os
 from pathlib import Path
-import runpy
 import socket
-import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 from unittest.mock import patch
 
+from agent_control._apps.github import webhook
+from test_github_actions import CONFIG
+from test_github_configuration import project_role
 
-APP = Path(__file__).resolve().parents[1] / ".github" / "agent-control"
 REPO = "example/project"
 SECRET = b"test-webhook-secret"
 
@@ -28,7 +27,7 @@ class WebhookTest(unittest.TestCase):
         self.signal.write_bytes(b"previous")
         self.secret = self.root / "webhook.secret"
         self.secret.write_bytes(SECRET + b"\n")
-        self.webhook = runpy.run_path(str(APP / "webhook.py"))
+        self.webhook = vars(webhook)
 
     def start(self):
         server = self.webhook["WebhookServer"](REPO, 0, secret_file=self.secret, signal_file=self.signal)
@@ -133,12 +132,7 @@ class QueryWakeupTest(unittest.TestCase):
         self.starts = []
         self.on_query = lambda: None
 
-        with patch.dict(os.environ, {"AGENT_CONTROL_ROLE": "implementer"}), \
-                patch.object(sys, "path", [str(APP), *sys.path]), patch.dict(sys.modules):
-            os.environ.pop("AGENT_CONTROL_REPO", None)
-            sys.modules.pop("github_app", None)
-            config = runpy.run_path(str(APP / "control.py"))
-        self.collect = config["collect"]
+        _, self.collect = project_role(CONFIG, "implementer")
         patcher = patch.dict(self.collect.__globals__, {"time": self.clock, "SIGNAL_FILE": self.signal,
                                                        "github": self.github})
         patcher.start()

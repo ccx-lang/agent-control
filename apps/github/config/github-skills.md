@@ -2,7 +2,7 @@
 
 主管、实现者和审核者在开始下一个待办前，先查看远端 `main` 自本角色监听启动后合并的改动。如果涉及 `agent_control/` 或 `.agent-control/github/`，按项目要求更新应用及配置，再重启本角色的监听，沿用原状态库。
 
-按角色流程读取待办。在通知的 `message.repo` 所对应的检出根目录运行命令。`REPO` 取自通知，`N` 是事项编号，`SHA` 取待办数据的 `head`。手工创建事项时，`REPO` 取明确指定的仓库。用 `act.py` 改动 GitHub。它使用本角色的身份，核对标签、头提交和结论后才执行，并负责换标签和收尾。它拒绝执行时，按给出的原因处理。直接运行 Git 或 GitHub CLI 时，凭据由本机配置决定。[会话权限](permissions.md#codex)
+按角色流程读取待办。在通知的 `message.repo` 所对应的检出根目录运行命令。`REPO` 取自通知，`N` 是事项编号，`SHA` 取待办数据的 `head`。手工创建事项时，`REPO` 取明确指定的仓库。用下方的角色命令改动 GitHub。它使用本角色的身份，核对标签、头提交和结论后才执行，并负责换标签和收尾。它拒绝执行时，按给出的原因处理。直接运行 Git 或 GitHub CLI 时，凭据由本机配置决定。[会话权限](permissions.md#codex)
 
 用评论提问、补充要求或答复。等答复时写明在等谁决定什么，尚未领取的开放事项也可以发。主管会收到评论通知。工作确实需要停下时才设为阻塞。`ROLE` 是当前角色，评论不改变事项状态。
 
@@ -63,7 +63,7 @@
 
    `agent-control apps run github act implementer claim N --repo REPO`
 
-3. 从 Issue 指定的目标分支建功能分支，或接着在已有分支做。实现后按 [AGENTS.md](../../AGENTS.md#测试) 测试并提交。
+3. 从 Issue 指定的目标分支建功能分支，或接着在已有分支做。实现后按目标仓库的 `AGENTS.md` 测试并提交。
 4. 完成[送审前检查](#送审前检查)，写好 PR 正文，推送并开 PR。
 
    `agent-control apps run github act implementer open N --base 目标分支 --title 标题 --body-file FILE --repo REPO`
@@ -114,7 +114,7 @@
 
 ## review-pr
 
-1. 读 Issue 及其评论、与目标分支的完整差异和验证结果，对照 [目标仓库的 AGENTS.md](../../AGENTS.md) 核对。在 PR 的 **Checks** 中查看当前头提交已有的 CI 结果，在审核结论中指出失败的检查。
+1. 读 Issue 及其评论、与目标分支的完整差异和验证结果，对照目标仓库的 `AGENTS.md` 核对。在 PR 的 **Checks** 中查看当前头提交已有的 CI 结果，在审核结论中指出失败的检查。
 2. 在单独的工作树中测试头提交，用完删除。
 
    `git fetch origin pull/N/head && git worktree add --detach .agent-control-worktrees/review-N SHA`

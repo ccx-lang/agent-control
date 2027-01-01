@@ -14,24 +14,16 @@ from agent_control import Candidate, Controller, Outcome, SourceResult
 from agent_control.conformance import FIELDS, REQUIREMENTS, run_suite
 from agent_control.engine import OUTCOMES, decide, make_notice
 from agent_control.workflow import Application, load_application, parse_workflow
+from test_github_configuration import CONFIG as GITHUB, project_role
 
 
 ROOT = Path(__file__).resolve().parents[1]
-GITHUB = ROOT / ".github" / "agent-control"
 
 
 class ConformanceTest(unittest.TestCase):
     def load_role(self, role):
-        cwd = Path.cwd()
-        try:
-            with patch.dict(os.environ), \
-                    patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()):
-                os.environ.pop("AGENT_CONTROL_REPO", None)
-                for module in ("control", "github_app", "webhook"):
-                    sys.modules.pop(module, None)
-                return load_application(GITHUB / f"{role}.py")
-        finally:
-            os.chdir(cwd)
+        application, _ = project_role(GITHUB, role, offline=True)
+        return application
 
     def test_generated_project_passes_without_opening_the_state_database(self):
         with TemporaryDirectory() as directory:

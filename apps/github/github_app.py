@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -62,7 +61,7 @@ def load_apps():
     if not isinstance(apps, dict) or set(apps) != set(ROLES):
         raise ValueError(f"{CONFIG}: fill in lead, implementer and reviewer")
     for role, app in apps.items():
-        if __package__ and isinstance(app, dict) and set(app) - {"client_id", "slug"}:
+        if isinstance(app, dict) and set(app) - {"client_id", "slug"}:
             raise ValueError(f"{CONFIG}: {role} accepts only slug and client_id")
         if not isinstance(app, dict) or not valid_client_id(app.get("client_id")):
             raise ValueError(f"{CONFIG}: set {role}.client_id to the App's Client ID")
@@ -76,8 +75,6 @@ def load_apps():
 
 
 def tool(name):
-    if not __package__:
-        return name
     path = shutil.which(name, path=TOOL_PATH)
     if path is None:
         raise RuntimeError(f"{name} is required; install it in a standard system or Homebrew directory")
@@ -85,12 +82,9 @@ def tool(name):
 
 
 def git_environment():
-    if __package__:
-        # Child tools inherit only the settings used for HTTPS and normal home-directory lookup.
-        return {**{name: os.environ[name] for name in PASSTHROUGH if name in os.environ},
-                "PATH": TOOL_PATH, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-    # A Git hook can inherit repository paths and config overrides for another checkout.
-    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    # Child tools inherit only the settings used for HTTPS and normal home-directory lookup.
+    return {**{name: os.environ[name] for name in PASSTHROUGH if name in os.environ},
+            "PATH": TOOL_PATH, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
 
 def checkout_repository(directory):
@@ -135,17 +129,6 @@ def configure(directory, project, *, fixture=False):
     APPS = load_apps()
 
 
-if not __package__:
-    try:
-        # Python resolves the script link for imports, while argv retains the invoked checkout path.
-        directory = CONFIG.parent if CONFIG.is_file() else Path(sys.argv[0]).absolute().parent
-        configure(directory, directory)
-    except ValueError as error:
-        if __name__ == "__main__":
-            sys.exit(f"github_app: {error}")
-        raise
-
-
 def verify_checkout(directory):
     actual = checkout_repository(directory)
     if actual != REPO:
@@ -179,9 +162,6 @@ def key_directory():
     override = os.environ.get("AGENT_CONTROL_KEYS")
     if override:
         return Path(override).expanduser()
-    legacy = CONFIG.with_name("legacy-key-directory")
-    if not __package__ and legacy.is_file():
-        return Path(legacy.read_text(encoding="utf-8").strip()).expanduser()
     return Path("~/.config/github-app-priv-key").expanduser()
 
 
@@ -277,19 +257,3 @@ def environment(role):
         values[f"GIT_CONFIG_KEY_{index}"] = key
         values[f"GIT_CONFIG_VALUE_{index}"] = value
     return values
-
-
-def main(arguments):
-    if len(arguments) < 2 or arguments[0] not in APPS:
-        sys.exit(f"usage: github_app.py {{{','.join(APPS)}}} COMMAND [ARG ...]")
-    role, *command = arguments
-    try:
-        verify_checkout(Path.cwd())
-        print(f"GitHub repository: {REPO} ({role})", file=sys.stderr, flush=True)
-        os.execvpe(command[0], command, environment(role))
-    except (OSError, RuntimeError, ValueError) as error:
-        sys.exit(f"github_app: {error}")
-
-
-if __name__ == "__main__":
-    main(sys.argv[1:])

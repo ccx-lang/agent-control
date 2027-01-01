@@ -86,7 +86,7 @@ curl -fsS -H 'Content-Type: application/json' --data-binary \
 
 ### 检查监听状态
 
-用监听实际使用的状态文件执行以下命令。GitHub 角色的状态路径见[角色监听指南](../.github/agent-control/listener.md#确认状态)。
+用监听实际使用的状态文件执行以下命令。GitHub 角色的状态路径见[角色监听指南](../.agent-control/github/listener.md#确认状态)。
 
 ```sh
 agent-control control.py status --state ./review.sqlite3

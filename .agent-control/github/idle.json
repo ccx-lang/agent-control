@@ -1,1 +1,3 @@
-../../apps/github/config/idle.json
+{
+  "interval_seconds": 1800
+}

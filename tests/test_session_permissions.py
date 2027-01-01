@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "apps/github/config"
-LEGACY = ROOT / ".github/agent-control"
+INSTALLED = ROOT / ".agent-control/github"
 ROLES = ("lead", "implementer", "reviewer")
 APPLICATION = "agent-control apps run github"
 ISOLATED = "/ABSOLUTE/UV/TOOLS/agent-control/bin/python -I -m agent_control._apps.github.entry"
@@ -35,14 +35,9 @@ def matches(command, patterns):
 
 
 class SessionPermissionsTest(unittest.TestCase):
-    def test_legacy_references_use_the_packaged_guides_and_examples(self):
-        for old, canonical in (
-            ("github-skills.md", "github-skills.md"),
-            ("listener.md", "listener.md"),
-            ("codex.example.rules", "codex-example.rules"),
-            ("claude-settings.example.json", "claude-code-example.json"),
-        ):
-            self.assertEqual((LEGACY / old).resolve(), (CONFIG / canonical).resolve())
+    def test_installed_configuration_uses_the_packaged_guides_and_examples(self):
+        for name in ("github-skills.md", "listener.md", "codex-example.rules", "claude-code-example.json"):
+            self.assertEqual((INSTALLED / name).read_bytes(), (CONFIG / name).read_bytes())
 
     def test_new_skill_commands_need_an_explicit_policy(self):
         skill = (CONFIG / "github-skills.md").read_text()

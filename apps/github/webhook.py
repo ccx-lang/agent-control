@@ -133,10 +133,7 @@ def main(argv=None):
     if not 0 <= args.port <= 65535:
         parser.error("--port must be in range 0–65535")
     try:
-        if __package__:
-            from .github_app import REPO, key_directory
-        else:
-            from github_app import REPO, key_directory
+        from .github_app import REPO, key_directory
 
         with WebhookServer(REPO, args.port, secret_file=key_directory() / "webhook.secret") as server:
             print(f"GitHub repository: {REPO}; listening on http://127.0.0.1:{server.server_port}{WEBHOOK_PATH}",
@@ -146,7 +143,3 @@ def main(argv=None):
         pass
     except (OSError, RuntimeError, ValueError) as error:
         sys.exit(f"webhook: {error}")
-
-
-if __name__ == "__main__":
-    main()

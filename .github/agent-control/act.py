@@ -1,1 +1,0 @@
-../../apps/github/act.py

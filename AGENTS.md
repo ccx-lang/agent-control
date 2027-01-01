@@ -98,7 +98,7 @@ python3 -B examples/scenarios/run_demo.py
 - 每个提交只做一件事，带上相应的测试和文档。行为有变化时，正文说明原因和验证结果。
 - 不添加 AI 工具的署名。
 - 推送、发布和改写历史须由维护者要求。按 [GitHub 协作配置](docs/github-collaboration.md)领取 Issue 的实现者可以推送自己的功能分支。
-- 主管按 [verify-release](.github/agent-control/github-skills.md#verify-release) 合并 PR。
+- 主管按 [verify-release](.agent-control/github/github-skills.md#verify-release) 合并 PR。
 - 不提交密钥、个人信息、本机路径和未经处理的真实会话或业务数据。
 
 ## 文档规范

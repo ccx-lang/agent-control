@@ -6,29 +6,21 @@ App proves who opened a pull request or gave a verdict.
 
 from email.utils import parsedate_to_datetime
 import json
-import os
-from pathlib import Path
 import subprocess
 import sys
 import time
 
 from agent_control import Candidate, Controller, Outcome, SourceResult
 from agent_control.workflow import parse_workflow
-if __package__:
-    from . import draft_release, idle
-    from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
-    from .github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
-                             awaiting_stop, closed_issues, environment, login, review_boundary, tool)
-    from .webhook import read_signal, signal_path
-else:
-    import idle
-    from comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
-    from github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
-                            awaiting_stop, closed_issues, environment, login, review_boundary)
-    from webhook import read_signal, signal_path
+
+from . import draft_release, idle
+from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
+from .github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
+                         awaiting_stop, closed_issues, environment, login, review_boundary, tool)
+from .webhook import read_signal, signal_path
 
 
-ROLE = os.environ.get("AGENT_CONTROL_ROLE")
+ROLE = None
 SOURCE = "github"
 WORK_OWNERS = {
     "status:ready": "implementer",
@@ -52,7 +44,7 @@ STALL_POLL = {"observed_at": None}
 
 
 def github(path, *, repository=None, paginate=True):
-    command = tool("gh") if __package__ else "gh"
+    command = tool("gh")
     pages = ["--paginate", "--slurp"] if paginate else []
     env = environment(ROLE) if repository is None else activity_environment(repository)
     result = subprocess.run([command, "api", "--method", "GET", *pages, path],
@@ -64,7 +56,7 @@ def github(path, *, repository=None, paginate=True):
 
 
 def github_time():
-    command = tool("gh") if __package__ else "gh"
+    command = tool("gh")
     result = subprocess.run([command, "api", "--include", "--silent", "--header", "Cache-Control: no-cache",
                              "rate_limit"], capture_output=True, text=True, timeout=30, env=environment(ROLE))
     if result.returncode:
@@ -157,11 +149,10 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
         if timeout is not None and ROLE == "lead" and kind == "pull":
             if status == "status:approved" and item["draft"]:
                 item["release_check"] = {"state": "draft"}
-                if __package__:
-                    since = draft_release.draft_transition_since(timeline, account("lead"), item["head"], item["base"],
-                                                                 draft_release.epoch(label_event.get("created_at")))
-                    if since is not None and 0 <= clock() - since < QUERY_INTERVAL:
-                        item["release_check"]["state"] = "waiting"
+                since = draft_release.draft_transition_since(timeline, account("lead"), item["head"], item["base"],
+                                                             draft_release.epoch(label_event.get("created_at")))
+                if since is not None and 0 <= clock() - since < QUERY_INTERVAL:
+                    item["release_check"]["state"] = "waiting"
             elif status == "status:approved":
                 try:
                     item["release_check"] = draft_release.inspect_release(item, timeline, account("lead"),
@@ -524,8 +515,8 @@ def controller_for(role, labels, *, read_workflow=True, offline=False):
     last_query_started = last_signal = last_comment_query_started = last_comment_signal = None
     STALL_POLL["observed_at"] = None
     LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(labels.read_text(encoding="utf-8"))}
-    directory = labels.parent if __package__ else Path(__file__).absolute().parent
-    DRAFT_TIMEOUT = draft_release.start_timeout(directory) if __package__ and role == "lead" else None
+    directory = labels.parent
+    DRAFT_TIMEOUT = draft_release.start_timeout(directory) if role == "lead" else None
     stall_file = directory / "stalls.json"
     STALL_LIMITS = stall_limits(stall_file) if role == "lead" and stall_file.is_file() else {}
     print(f"GitHub repository: {REPO} ({ROLE})", file=sys.stderr, flush=True)
@@ -537,7 +528,3 @@ def controller_for(role, labels, *, read_workflow=True, offline=False):
     if role == "lead":
         register_lead(controller, directory, read_workflow, offline)
     return controller
-
-
-if not __package__:
-    controller = controller_for(ROLE, Path(__file__).absolute().parent.parent / "labels.json")

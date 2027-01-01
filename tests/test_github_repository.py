@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 from shutil import copytree
 import subprocess
 import sys
@@ -13,12 +12,12 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
+from agent_control._apps.github import entry, github_app
 from agent_control.engine import decide
 from agent_control.runner import run
 from agent_control.store import Store
-from agent_control.workflow import load_application
-from test_github_actions import FakeGitHub
-from test_github_configuration import GitHubFixture, issue, label_event, pull
+from test_github_actions import PROJECT, FakeGitHub
+from test_github_configuration import GitHubFixture, issue, label_event, project_role, pull
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,14 +31,16 @@ class RepositorySelectionTest(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.app = self.root / ".github" / "agent-control"
-        copytree(ROOT / ".github", self.root / ".github")
+        self.app = self.root / ".agent-control/github"
         self.config = self.app / "apps.json"
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         self.env.update(PYTHONPATH=str(ROOT), HOME=str(self.root), XDG_CONFIG_HOME=str(self.root / ".config"),
                         AGENT_CONTROL_KEYS=str(self.root / "no-keys"))
         self.env.pop("AGENT_CONTROL_REPO", None)
         self.initialize_checkout(self.root, f"git@github.com:{MIXED_CASE_ORIGIN}.git")
+        installed = self.command("-m", "agent_control", "apps", "install", "github")
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.configure()
 
     def initialize_checkout(self, directory, origin):
         directory.mkdir(exist_ok=True)
@@ -50,19 +51,21 @@ class RepositorySelectionTest(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", *args], cwd=cwd or self.root, env=env or self.env,
                               timeout=5, capture_output=True, text=True)
 
+    def application(self, *args, env=None, cwd=None):
+        return self.command("-m", "agent_control", "apps", "run", "github", *args, env=env, cwd=cwd)
+
     def configure(self):
         self.config.write_text(json.dumps({
             role: {"slug": f"rehearsal-{role}", "client_id": f"TestClient{index}"}
             for index, role in enumerate(ROLES, 1)
         }), encoding="utf-8")
 
-    def test_copied_apps_use_the_alternate_origin_without_a_repository_setting(self):
-        control = str(self.app / "implementer.py")
-        result = self.command("-m", "agent_control", control, "check")
+    def test_installed_app_uses_the_alternate_origin_without_a_repository_setting(self):
+        result = self.application("role", "implementer", "check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(ALTERNATE, result.stderr)
 
-    def test_copied_role_guides_link_to_their_listener_instructions(self):
+    def test_installed_role_guides_link_to_their_listener_instructions(self):
         for role in ROLES:
             with self.subTest(role=role):
                 guide = (self.app / f"{role}.md").read_text(encoding="utf-8")
@@ -75,66 +78,73 @@ class RepositorySelectionTest(unittest.TestCase):
                 self.assertIn("apps run github role ROLE status --state STATE", listener)
                 self.assertIn("--no-recovery", listener)
 
-    def test_source_checkout_role_action_scripts_still_start_directly(self):
-        path = ROOT / ".github" / "agent-control" / "act.py"
+    def test_repository_uses_the_normal_installed_configuration(self):
+        checkout = self.root / "repository-config"
+        installed = checkout / ".agent-control/github"
+        copytree(ROOT / ".agent-control/github", installed, symlinks=True)
+        result = self.command("-m", "agent_control", "apps", "update", "github", cwd=checkout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no configuration changes", result.stdout)
+        self.assertFalse((ROOT / ".github" / "agent-control").exists())
+        self.assertTrue(all(path.is_file() and not path.is_symlink() for path in installed.iterdir()))
         for role in ROLES:
             with self.subTest(role=role):
-                result = self.command(str(path), role, "state-path", cwd=ROOT)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue(result.stdout.strip().endswith(f"/{role}.sqlite3"))
+                state = self.application("act", role, "state-path", cwd=ROOT)
+                self.assertEqual(state.returncode, 0, state.stderr)
+                self.assertTrue(state.stdout.strip().endswith(f"/{role}.sqlite3"))
+                help_text = self.application("act", role, "--help", cwd=ROOT)
+                self.assertEqual(help_text.returncode, 0, help_text.stderr)
+                self.assertIn("submit-update", help_text.stdout)
 
-    def test_state_path_for_copied_roles_is_repository_scoped_and_read_only(self):
+    def test_state_path_for_installed_roles_is_repository_scoped_and_read_only(self):
         for role in ROLES:
             with self.subTest(role=role):
-                result = self.command(str(self.app / "act.py"), role, "state-path")
+                result = self.application("act", role, "state-path")
                 state = (self.root / ".local/state/agent-control" / ALTERNATE / f"{role}.sqlite3").resolve()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), str(state))
                 self.assertIn(f"GitHub repository: {ALTERNATE} ({role})", result.stderr)
                 self.assertFalse(state.parent.exists())
-                status = self.command("-m", "agent_control", str(self.app / f"{role}.py"), "status", "--state", str(state))
+                status = self.application("role", role, "status", "--state", str(state))
                 self.assertEqual(status.returncode, 0, status.stderr)
                 self.assertEqual(json.loads(status.stdout), {"state": str(state), "running": False, "pid": None})
                 self.assertFalse(state.parent.exists())
 
     def test_missing_repository_stops_before_an_app_can_sign(self):
-        self.configure()
         subprocess.run(["git", "remote", "remove", "origin"], cwd=self.root, env=self.env,
                        timeout=5, check=True, capture_output=True)
-        result = self.command(str(self.app / "act.py"), "implementer", "claim", "1",
-                              env={**self.env, "AGENT_CONTROL_REPO": ALTERNATE})
+        result = self.application("act", "implementer", "claim", "1",
+                                  env={**self.env, "AGENT_CONTROL_REPO": ALTERNATE})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("origin", result.stderr)
         self.assertNotIn("private key", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
     def test_conflicting_environment_stops_before_an_app_can_sign(self):
-        self.configure()
-        result = self.command(str(self.app / "github_app.py"), "implementer", "gh", "api", "user",
-                              env={**self.env, "AGENT_CONTROL_REPO": "example/other"})
+        result = self.application("act", "implementer", "claim", "1",
+                                  env={**self.env, "AGENT_CONTROL_REPO": "example/other"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("AGENT_CONTROL_REPO", result.stderr)
         self.assertIn(ALTERNATE, result.stderr)
         self.assertNotIn("private key", result.stderr)
 
     def test_conflicting_push_origin_stops_before_an_app_can_sign(self):
-        self.configure()
         subprocess.run(["git", "remote", "set-url", "--push", "origin", "https://github.com/example/other.git"],
                        cwd=self.root, env=self.env, timeout=5, check=True, capture_output=True)
-        result = self.command(str(self.app / "act.py"), "implementer", "claim", "1")
+        result = self.application("act", "implementer", "claim", "1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Git origin push", result.stderr)
         self.assertIn(ALTERNATE, result.stderr)
         self.assertNotIn("private key", result.stderr)
 
     def test_act_stops_when_invoked_from_a_different_checkout(self):
-        self.configure()
         other = self.root / "other"
         self.initialize_checkout(other, "https://github.com/example/other.git")
+        copytree(self.app, other / ".agent-control/github")
         for extra in ({}, {"GIT_DIR": str(self.root / ".git")}):
             with self.subTest(extra=extra):
-                result = self.command(str(self.app / "act.py"), "implementer", "claim", "1", cwd=other,
-                                      env={**self.env, **extra})
+                result = self.application("act", "implementer", "claim", "1", "--repo", ALTERNATE, cwd=other,
+                                          env={**self.env, **extra})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("example/other", result.stderr)
                 self.assertIn(ALTERNATE, result.stderr)
@@ -144,40 +154,33 @@ class RepositorySelectionTest(unittest.TestCase):
         other_repo = "example/other"
         other = self.root / "other"
         self.initialize_checkout(other, f"https://github.com/{other_repo}.git")
-        copytree(self.root / ".github", other / ".github")
+        self.config.write_text(json.dumps(PROJECT), encoding="utf-8")
+        copytree(self.app, other / ".agent-control/github")
         checkouts = {ALTERNATE: self.root, other_repo: other}
         received = {}
         hubs = {repo: FakeGitHub() for repo in checkouts}
-        body = self.root / "comment.md"
-        body.write_text("Handled in the repository from the notice.\n", encoding="utf-8")
         for hub in hubs.values():
             hub.items[2] = {**issue(2, "status:changes"), "pull_request": {}}
         cwd = Path.cwd()
+        with patch.multiple(github_app, REPO=ALTERNATE, APPS=PROJECT, create=True):
+            from agent_control._apps.github import act
 
-        def enter(directory):
-            os.chdir(directory)
-            for module in ("github_app", "act", "control", "webhook"):
-                sys.modules.pop(module, None)
-            return directory / ".github" / "agent-control"
-
-        def act(directory, repo, note, action, *options):
+        def perform(directory, repo, note, action, *options):
             actual_repo = next(name for name, path in checkouts.items() if path == directory)
-            with patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()), \
-                    patch.dict(os.environ, self.env, clear=True), redirect_stderr(StringIO()) as err:
+            calls = []
+
+            def request(*args):
+                calls.append(args[2])
+                return hubs[actual_repo].api(*args)
+
+            number = note.get("issue", note.get("pull"))[1:]
+            with patch.dict(os.environ, self.env, clear=True), redirect_stderr(StringIO()) as err, \
+                    patch.dict(vars(github_app)), patch.multiple(act, REPO=actual_repo, api=request), \
+                    patch("test_github_actions.BASE", f"repos/{actual_repo}"), redirect_stdout(StringIO()), \
+                    patch.object(sys, "stdin", StringIO("Handled in the repository from the notice.\n")):
                 try:
-                    entry = enter(directory) / "act.py"
-                    sys.path.insert(0, str(entry.parent))
-                    main = runpy.run_path(str(entry))["main"]
-                    calls = []
-
-                    def request(*args):
-                        calls.append(args[2])
-                        return hubs[actual_repo].api(*args)
-
-                    number = note.get("issue", note.get("pull"))[1:]
-                    with patch.dict(main.__globals__, {"api": request}), \
-                            patch("test_github_actions.BASE", f"repos/{actual_repo}"), redirect_stdout(StringIO()):
-                        code = main(["implementer", action, number, "--repo", repo, *options])
+                    os.chdir(directory)
+                    code = entry.main(["act", "implementer", action, number, "--repo", repo, *options])
                 finally:
                     os.chdir(cwd)
             return code, calls, err.getvalue()
@@ -187,16 +190,10 @@ class RepositorySelectionTest(unittest.TestCase):
                                     histories={1: [label_event(1, "status:ready")],
                                                2: [label_event(2, "status:changes")]})
             output = StringIO()
-            with patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()), \
-                    patch.dict(os.environ, self.env, clear=True):
-                try:
-                    app = load_application(enter(directory) / "implementer.py")
-                    collect = app.controller.sources["github"].collect
-                    with patch.dict(collect.__globals__, {"github": fixture, "QUERY_INTERVAL": 0}):
-                        result = run(app, Store(directory / "state" / "implementer.sqlite3"), Event(),
-                                     once=True, timeout=1, out=output)
-                finally:
-                    os.chdir(cwd)
+            app, collect = project_role(directory / ".agent-control/github", "implementer", repo=repo)
+            with patch.dict(collect.__globals__, {"github": fixture, "QUERY_INTERVAL": 0, "github_time": lambda: 0}):
+                result = run(app, Store(directory / "state" / "implementer.sqlite3"), Event(),
+                             once=True, timeout=1, out=output)
             self.assertEqual(result, 0, output.getvalue())
             received[repo] = [json.loads(line) for line in output.getvalue().splitlines()]
             self.assertCountEqual([notice["message"] for notice in received[repo]],
@@ -209,12 +206,12 @@ class RepositorySelectionTest(unittest.TestCase):
             repo = message["repo"]
             directory = checkouts[repo]
             wrong_directory, = set(checkouts.values()) - {directory}
-            action, options = ("claim", []) if "issue" in message else ("comment", ["--body-file", str(body)])
-            code, calls, err = act(wrong_directory, repo, message, action, *options)
+            action, options = ("claim", []) if "issue" in message else ("comment", ["--body-file", "-"])
+            code, calls, err = perform(wrong_directory, repo, message, action, *options)
             self.assertEqual((code, calls), (1, []), err)
             self.assertIn(repo, err)
             self.assertIn(next(name for name, path in checkouts.items() if path == wrong_directory), err)
-            code, calls, err = act(directory, repo.upper(), message, action, *options)
+            code, calls, err = perform(directory, repo.upper(), message, action, *options)
             self.assertEqual(code, 0, err)
             self.assertTrue(calls)
             self.assertTrue(all(path.startswith(f"repos/{repo}/") for path in calls), calls)
@@ -232,8 +229,7 @@ class RepositorySelectionTest(unittest.TestCase):
         )
         for extra in overrides:
             with self.subTest(extra=extra):
-                result = self.command("-m", "agent_control", str(self.app / "lead.py"), "check",
-                                      env={**self.env, **extra})
+                result = self.application("role", "lead", "check", env={**self.env, **extra})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"GitHub repository: {ALTERNATE} (lead)", result.stderr)
 
@@ -246,9 +242,11 @@ class RepositorySelectionTest(unittest.TestCase):
         code = """
 from pathlib import Path
 import subprocess
-import act
-import github_app
+from agent_control._apps.github import github_app
+from agent_control.applications import configuration_root
 
+github_app.configure(configuration_root("github"), Path.cwd())
+from agent_control._apps.github import act
 github_app.verify_checkout(Path.cwd())
 assert act.git("branch", "--show-current") == "local-work"
 github_app.installation_token = lambda role: "test-token"
@@ -257,34 +255,30 @@ assert environment["GH_REPO"] == "example/rehearsal"
 result = subprocess.check_output(["git", "branch", "--show-current"], env=environment, text=True)
 assert result.strip() == "local-work"
 """
-        env = {**self.env, "PYTHONPATH": str(self.app), "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+        env = {**self.env, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
         result = self.command("-c", code, env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_ssh_alias_diagnostic_explains_which_origin_to_use(self):
         subprocess.run(["git", "remote", "set-url", "origin", f"git@github.com-work:{MIXED_CASE_ORIGIN}.git"],
                        cwd=self.root, env=self.env, timeout=5, check=True, capture_output=True)
-        result = self.command("-m", "agent_control", str(self.app / "lead.py"), "check")
+        result = self.application("role", "lead", "check")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SSH host aliases", result.stderr)
         self.assertIn("git@github.com:OWNER/REPO.git", result.stderr)
 
-    def test_copied_roles_use_project_repository_and_reuse_test_data(self):
-        self.configure()
+    def test_installed_roles_reuse_local_offline_test_data(self):
         for role in ROLES:
             with self.subTest(role=role):
-                control = str(self.app / f"{role}.py")
                 fixture = self.app / f"{role}.conformance.json"
                 original = fixture.read_bytes()
-                result = self.command("-m", "agent_control", control, "test", str(fixture))
+                result = self.application("role", role, "test")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(json.loads(result.stdout.splitlines()[-1]), {"compliant": True})
-                self.assertIn(ALTERNATE, result.stderr)
+                self.assertIn("example/fixture", result.stderr)
                 self.assertEqual(fixture.read_bytes(), original)
 
-    def test_copied_roles_query_only_their_project_with_configured_app_names(self):
-        self.configure()
-
+    def test_installed_roles_query_only_their_project_with_configured_app_names(self):
         def item(number, status, author, *, pull=False):
             row = {"number": number, "labels": [{"name": status}], "title": "Fixture work",
                    "user": {"login": author}, "html_url": f"https://example.invalid/{number}"}
@@ -314,21 +308,14 @@ assert result.strip() == "local-work"
             return responses[path.removeprefix(f"repos/{ALTERNATE}/")]
 
         expected = {"lead": {4}, "implementer": {1, 6}, "reviewer": {3}}
-        cwd = Path.cwd()
         for role in ROLES:
-            with self.subTest(role=role), patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()), \
-                    patch.dict(os.environ, self.env, clear=True):
-                try:
-                    for module in ("github_app", "control", "webhook"):
-                        sys.modules.pop(module, None)
-                    app = load_application(self.app / f"{role}.py")
-                    collect = app.controller.sources["github"].collect
-                    with patch.dict(collect.__globals__, {"github": github, "SIGNAL_FILE": self.root / "signal"}):
-                        snapshot = collect(None, 0).snapshot
-                    decision = decide(app, {"now": 0, "sources": {"github": {"available": True, "snapshot": snapshot}},
-                                            "events": [], "tasks": {}, "consumed": []})
-                    notified = [decision.tasks[notice["task"]]["data"] for notice in decision.notices]
-                    self.assertEqual({(data["repo"], data["number"]) for data in notified},
-                                     {(ALTERNATE, number) for number in expected[role]})
-                finally:
-                    os.chdir(cwd)
+            with self.subTest(role=role):
+                apps = json.loads(self.config.read_text(encoding="utf-8"))
+                app, collect = project_role(self.app, role, repo=ALTERNATE, apps=apps)
+                with patch.dict(collect.__globals__, {"github": github, "SIGNAL_FILE": self.root / "signal"}):
+                    snapshot = collect(None, 0).snapshot
+                decision = decide(app, {"now": 0, "sources": {"github": {"available": True, "snapshot": snapshot}},
+                                        "events": [], "tasks": {}, "consumed": []})
+                notified = [decision.tasks[notice["task"]]["data"] for notice in decision.notices]
+                self.assertEqual({(data["repo"], data["number"]) for data in notified},
+                                 {(ALTERNATE, number) for number in expected[role]})

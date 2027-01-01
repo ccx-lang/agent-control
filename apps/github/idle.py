@@ -8,12 +8,8 @@ from subprocess import TimeoutExpired
 
 from agent_control import Candidate, Event, SourceResult
 
-if __package__:
-    from .comment_events import timestamp
-    from .github_app import REPOSITORY
-else:
-    from comment_events import timestamp
-    from github_app import REPOSITORY
+from .comment_events import timestamp
+from .github_app import REPOSITORY
 
 
 SOURCE = "github-idle"
