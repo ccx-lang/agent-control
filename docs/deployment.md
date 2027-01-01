@@ -12,6 +12,10 @@
 
 纳入 `apps/` 的应用在自己的目录内维护程序、`config/` 模板、指南和完整的离线测试数据，不从其他应用导入代码。其 `app.json` 声明与目录一致的 `name`、独立的 `version`、用途 `description`、框架最低版本 `requires_framework`、指南 `guide` 和安装后提示 `setup`。版本写成 `major.minor.patch`。模板发生变化时提升应用版本。这些应用可以从空检出安装后运行离线检查。学习用的独立例子放在 `examples/`。自己维护业务代码时，按 `init` 的约定维护控制器、流程和测试。
 
+### 发布源接口
+
+要让运行中的角色接收新版，请实现[应用发布协议](application-protocol.md#发布与运行中更新)，然后运行 `agent-control apps test-publication APP` 验收。可参考[虚拟场景的发布更新验收](../examples/scenarios/README.md#发布更新验收)。
+
 ## 先检查应用
 
 从应用目录运行。首次试用建议为监听、核对、收发事件和诊断显式使用同一状态路径。换项目或换角色时分别选一个文件。

@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS consumed (
 );
 CREATE INDEX IF NOT EXISTS consumed_events ON consumed(source, id);
 CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS deployment_update (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    running TEXT, task TEXT, revision TEXT, record TEXT,
+    written INTEGER NOT NULL DEFAULT 0, ready INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS cancellations (task TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS event_reads (step TEXT PRIMARY KEY, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS discards (seq INTEGER PRIMARY KEY, source TEXT NOT NULL, reason TEXT NOT NULL);
@@ -196,6 +201,77 @@ class Store:
             owner.flush()
             self.initialize()
             yield
+
+    def deployment_update(self):
+        if not self.path.is_file():
+            return None, None, False, False
+        with self.connect(readonly=True) as database:
+            if not database.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_update'"
+            ).fetchone():
+                return None, None, False, False
+            row = database.execute("SELECT running, record, written, ready FROM deployment_update").fetchone()
+        if row is None:
+            return None, None, False, False
+        running, record, written, ready = row
+        return (json.loads(running) if running else None, json.loads(record) if record else None,
+                bool(written), bool(ready))
+
+    def running_deployment(self, record, *, completed=None):
+        with self.connect() as database:
+            database.execute(
+                "INSERT INTO deployment_update (singleton, running) VALUES (1, ?) "
+                "ON CONFLICT(singleton) DO UPDATE SET running=excluded.running",
+                (json_text(record),),
+            )
+            if completed is not None:
+                task, written = completed
+                database.execute("UPDATE deployment_update SET task=?,revision=NULL,record=?,written=?,ready=0",
+                                 (task["id"], json_text(task), written))
+                return
+            row = database.execute("SELECT revision,record FROM deployment_update WHERE revision IS NOT NULL").fetchone()
+            if row is None:
+                return
+            revision, contents = row
+            completed = json.loads(contents)
+            update = completed["data"]
+            # A later documentation release can run the program from the original update notice.
+            installed_for_update = (update.get("action") == "program" and update.get("current") != record["commit"]
+                                    and update.get("branch") == record["branch"]
+                                    and update.get("runtime_url") == record["runtime_url"]
+                                    and update.get("runtime_commit") == record["runtime_commit"])
+            if revision != record["commit"] and not installed_for_update:
+                return
+            completed["state"] = "done"
+            completed["configuration"] = record["configuration"]
+            update.pop("error", None)
+            update.pop("retry_at", None)
+            database.execute("UPDATE deployment_update SET revision=NULL,record=?,written=1,ready=0",
+                             (json_text(completed),))
+
+    def save_deployment_update(self, task):
+        with self.connect() as database:
+            database.execute(
+                "INSERT INTO deployment_update (singleton,task,revision,record) VALUES (1,?,?,?) "
+                "ON CONFLICT(singleton) DO UPDATE SET task=excluded.task,revision=excluded.revision,record=excluded.record,"
+                "written=(task=excluded.task AND written),ready=(task=excluded.task AND ready)",
+                (task["id"], task["data"]["commit"], json_text(task)),
+            )
+
+    def mark_deployment_update(self, task, *, ready=False):
+        with self.connect() as database:
+            if ready:
+                result = database.execute("UPDATE deployment_update SET ready=1 WHERE task=? AND revision IS NOT NULL",
+                                          (task,))
+            else:
+                result = database.execute("UPDATE deployment_update SET written=1 WHERE task=?", (task,))
+            return result.rowcount == 1
+
+    def cancel_deployment_update(self, task):
+        cancelled = {**task, "state": "cancelled", "detail": "publication no longer targets this version"}
+        with self.connect() as database:
+            database.execute("UPDATE deployment_update SET revision=NULL,record=?,written=1,ready=0 WHERE task=?",
+                             (json_text(cancelled), task["id"]))
 
     @staticmethod
     def _insert_event(database, event, now):
@@ -677,6 +753,10 @@ class Store:
                 self._attach_discards(database, history)
                 self._mark_event_gaps(database, history)
         return history
+
+    def has_checks(self):
+        with self.connect(readonly=True) as database:
+            return database.execute("SELECT 1 FROM checks LIMIT 1").fetchone() is not None
 
     @staticmethod
     def _attach_discards(database, history):

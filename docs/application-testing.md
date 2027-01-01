@@ -14,6 +14,8 @@ python3 -B -m agent_control "$project/control.py" test
 
 从装好 GitHub 应用的目标检出运行 `agent-control apps run github test`。它会核对三角色用例。角色数据使用合成输入和身份，离线验收无需 GitHub 凭据。
 
+有独立发布源的应用再运行 `agent-control apps test-publication APP`。该命令用应用提供的离线来源发布一份更新，核对实际切换、通知和重启去重。夹具定义见[应用发布协议](application-protocol.md#发布与运行中更新)。
+
 旧协作目录也可以独立运行各角色控制器的 `test`，传入对应的 `ROLE.conformance.json`。相对路径从运行命令的工作目录解析。
 
 ## 添加一个事件

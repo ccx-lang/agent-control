@@ -222,19 +222,26 @@ class AlertDelivery:
 
 
 def run(application, store, stop, *, once=False, timeout=None, interval=60, port=None, out=sys.stdout,
-        recover=True, announce_ready=False):
+        recover=True, announce_ready=False, updates=None):
     with store.claim(), listen(port, application.controller, store):
+        if updates is not None:
+            updates.record_running(store)
         if announce_ready:
             print(json_text({"kind": "listener_ready", "pid": os.getpid()}), file=out, flush=True)
+        if updates is not None and updates.notify_activated(store, out, application.command) and once:
+            return 0
         sources = {key: value for key, value in application.controller.sources.items() if value.collect is not None}
         executor = SourceWorkers()
         try:
-            return run_loop(application, store, stop, sources, executor, once, timeout, interval, out, recover=recover)
+            return run_loop(application, store, stop, sources, executor, once, timeout, interval, out,
+                            recover=recover, updates=updates)
         finally:
+            if updates is not None and not updates.reload:
+                updates.close()
             executor.stop(sources)
 
 
-def run_loop(application, store, stop, sources, executor, once, timeout, interval, out, *, recover=True):
+def run_loop(application, store, stop, sources, executor, once, timeout, interval, out, *, recover=True, updates=None):
     controller = application.controller
     role = controller.role
     started = time.monotonic()
@@ -251,6 +258,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
     source_errors = {}
     peer_errors = {}
     initial_batch = store.batch(application.controller, timestamp())
+    tasks = initial_batch["tasks"]
     event_seq = initial_batch["event_seq"]
     recovering = ({ident for ident, task in initial_batch["tasks"].items() if task["state"] == "active"}
                   if recover and not once else set())
@@ -303,6 +311,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
                 next_check = tick
                 continue
             last_check = tick
+            tasks = decision.tasks
             last_alert_sample = batch, decision
             recovering = next_recovering
             event_seq = batch["event_seq"]
@@ -311,12 +320,21 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
         delivery.advance(now)
         if checking:
             peer_errors = import_escalations(store, role, peer_errors)
-            if flush_notices(store, role, out, unavailable_steps, workflow=application.workflow,
-                             notice_message=controller.notice_message, deployment=application.deployment) and once:
+            if flush_notices(
+                store, role, out, unavailable_steps, workflow=application.workflow,
+                notice_message=controller.notice_message, deployment=application.deployment,
+            ) and once:
+                break
+        if updates is not None:
+            idle = not any(task["state"] == "active" for task in tasks.values())
+            if updates.advance(store, executor, tick, min(interval, 60), out, idle=idle, once=once,
+                               command=application.command):
+                if once and not updates.printed:
+                    status = 3
                 break
         if once and timeout is not None and tick - started >= timeout:
             if not initial and (timeout != 0 or not futures):
-                status = 3
+                status = 0 if updates is not None and updates.printed else 3
                 if first_queries:
                     print(f"wait: the time limit ended before the first query of {', '.join(sorted(first_queries))} "
                           "finished; use a longer --timeout", file=sys.stderr, flush=True)

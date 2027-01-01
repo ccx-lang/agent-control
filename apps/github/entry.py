@@ -1,13 +1,19 @@
 """Run the packaged collaboration against its deployed configuration."""
 
 import argparse
+import os
 from pathlib import Path
+from shutil import copytree
+import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 
-from agent_control import cli
+from agent_control import __version__, cli
 from agent_control.applications import configuration_root, read_metadata
-from agent_control.deployment import Deployment, GitPublication
+from agent_control.deployment import (Deployment, GitPublication, git, installed_runtime, matches_runtime,
+                                      run_published_role, running_launcher, runtime_command, validate_references)
+from agent_control.store import Store
 from agent_control.workflow import Application, Workflow, parse_workflow
 
 from . import github_app
@@ -22,23 +28,87 @@ def publication(project):
     return GitPublication(repository, f"https://github.com/{repository}", remote)
 
 
-def run_role(directory, role, arguments, *, deployment=None):
+def role_application(directory, role, *, read_workflow=True, offline=False, deployment=None):
+    from .control import COMMENT_SOURCE, controller_for
+
+    controller = controller_for(role, directory / "labels.json", read_workflow=read_workflow, offline=offline)
+    workflow = parse_workflow(directory / controller.workflow, controller) if read_workflow else Workflow((), {})
+    if not any(COMMENT_SOURCE in step.needs for step in workflow.steps):
+        controller.sources.pop(COMMENT_SOURCE)
+    command = (*runtime_command(), *COMMAND[1:], "role", role)
+    return Application(directory, controller, workflow, command=command, deployment=deployment)
+
+
+def validate_candidate(directory, project):
+    github_app.configure(directory, project)
+    for role in github_app.ROLES:
+        validate_references(role_application(directory, role))
+
+
+def publication_fixture(directory):
+    from agent_control.api import json_text
+
+    checkout = directory / "publisher"
+    checkout.mkdir()
+    git(checkout, "init", "-q", "-b", "main", "--template=")
+    package = Path(__file__).resolve().parent
+    config = checkout / ".agent-control/github"
+    copytree(package / "config", config)
+    url = "https://github.com/example/fixture"
+    manifest = {"name": "github", "version": read_metadata(package)["version"], "files": {},
+                "runtime": {"framework": __version__, "url": url, "commit": "a" * 40}}
+    (config / ".installed.json").write_text(json_text(manifest), encoding="utf-8")
+
+    def commit(message):
+        git(checkout, "add", ".agent-control")
+        git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", message)
+
+    commit("Publish initial GitHub configuration")
+
+    def publish():
+        guide = config / "github-skills.md"
+        guide.write_text(guide.read_text(encoding="utf-8") + "\n## Publication test\n\nRead again.\n", encoding="utf-8")
+        commit("Publish revised skills")
+        return ["github-skills.md"]
+
+    def validate(candidate):
+        github_app.configure(candidate, checkout, fixture=True)
+        for role in github_app.ROLES:
+            validate_references(role_application(candidate, role, offline=True))
+
+    return GitPublication("example/fixture", url, str(checkout)), publish, validate
+
+
+def validate_publication(directory, project, python=None):
+    script = ("from pathlib import Path; import sys; from agent_control._apps.github.entry "
+              "import validate_candidate; validate_candidate(Path(sys.argv[1]), Path(sys.argv[2]))")
+    result = subprocess.run([str(python or sys.executable), "-I", "-c", script, str(directory), str(project)],
+                            capture_output=True, text=True, timeout=15)
+    if result.returncode:
+        detail = result.stderr.strip().splitlines()
+        raise ValueError(detail[-1] if detail else "published GitHub configuration failed validation")
+
+
+def run_role(directory, role, arguments, *, deployment=None, updates=None):
     mode = arguments[0] if arguments and not arguments[0].startswith("-") else "watch"
     if mode == "test" and len(arguments) == 1:
         arguments = ["test", str(directory / f"{role}.conformance.json")]
     if mode != "test" and "--state" not in arguments and not any(item.startswith("--state=") for item in arguments):
         state = Path.home() / ".local/state/agent-control" / github_app.REPO / f"{role}.sqlite3"
         arguments = [*arguments, "--state", str(state)]
-    from .control import COMMENT_SOURCE, controller_for
-
     def load(_, *, read_workflow=True):
-        controller = controller_for(role, directory / "labels.json", read_workflow=read_workflow, offline=mode == "test")
-        workflow = parse_workflow(directory / controller.workflow, controller) if read_workflow else Workflow((), {})
-        if not any(COMMENT_SOURCE in step.needs for step in workflow.steps):
-            controller.sources.pop(COMMENT_SOURCE)
-        return Application(directory, controller, workflow, command=(*COMMAND, "role", role), deployment=deployment)
+        return role_application(directory, role, read_workflow=read_workflow, offline=mode == "test",
+                                deployment=deployment)
 
-    return cli.main([role, *arguments], application_loader=load)
+    return cli.main([role, *arguments], application_loader=load, updates=updates)
+
+
+def resumed_arguments(arguments):
+    arguments = [argument for argument in arguments if argument != "--announce-ready"]
+    if "--no-recovery" not in arguments:
+        arguments.append("--no-recovery")
+    return arguments
 
 
 def run(argv):
@@ -48,6 +118,7 @@ def run(argv):
     setup = modes.add_parser("setup-check", help="report GitHub setup gaps without changing configuration")
     setup.add_argument("--role", choices=github_app.ROLES, help="check local keys and GitHub access for one role")
     modes.add_parser("test", help="verify the installed workflow for each role using synthetic data")
+    modes.add_parser("versions", help="show each role's reported running version on the target branch")
     role_command = modes.add_parser("role", help="use a role's controller")
     role_command.add_argument("role", choices=github_app.ROLES)
     role_command.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -69,14 +140,78 @@ def run(argv):
     source = publication(project)
     deployment = Deployment("github", source.target, project)
     version = read_metadata(Path(__file__).resolve().parent)["version"]
-    with deployment.use(version) as record:
+    role = args.role if args.mode == "role" else "lead" if args.mode == "versions" else None
+    if args.mode == "act" and args.arguments and args.arguments[0] in github_app.ROLES:
+        role = args.arguments[0]
+    if role is not None and deployment.role_pointer(role).is_symlink():
+        selected = deployment.role_status(role)
+        launcher = deployment.launcher(selected)
+        if launcher and not running_launcher(launcher) and not matches_runtime(selected, installed_runtime(version)):
+            os.execv(str(launcher), (str(launcher), *COMMAND[1:], *argv))
+    watch = args.mode == "role" and (not args.arguments or args.arguments[0] == "watch"
+                                     or args.arguments[0].startswith("-"))
+    wait = args.mode == "role" and args.arguments[:1] == ["wait"]
+    if watch or wait:
+        watch_arguments = args.arguments.copy()
+        report = None
+        if "--report-version" in args.arguments:
+            from .versions import report as report_version
+
+            args.arguments.remove("--report-version")
+
+            def report(commit, record):
+                report_version(args.role, commit, record)
+
+        install = None
+        if "--auto-install" in args.arguments:
+            args.arguments.remove("--auto-install")
+
+            def install(record, stage, lifetime):
+                return deployment.install_program(record, stage, validate, lifetime=lifetime)
+
+        def validate(path, python=None):
+            validate_publication(path, project, python)
+
+        parsed = cli.parse([args.role, *args.arguments])
+        deadline = time.monotonic() + parsed.timeout if wait and parsed.timeout is not None else None
+
+        def remaining_arguments(arguments):
+            if not wait:
+                return resumed_arguments(arguments)
+            if deadline is None:
+                return arguments
+            return [*arguments, "--timeout", str(max(0, deadline - time.monotonic()))]
+
+        def invoke(record, updates, restarted):
+            if restarted:
+                args.arguments = remaining_arguments(args.arguments)
+            return run_with_configuration(args, Path(record["configuration"]), project,
+                                          deployment=record, updates=updates)
+
+        def restart(managed_launcher):
+            launcher = (str(managed_launcher),) if managed_launcher else runtime_command()
+            command = (*launcher, *COMMAND[1:], "role", args.role, *remaining_arguments(watch_arguments))
+            os.execvp(command[0], command)
+
+        state = parsed.state
+        if state is None:
+            state = Path.home() / ".local/state/agent-control" / source.target / f"{args.role}.sqlite3"
+        return run_published_role(deployment, source, args.role, version, validate, invoke, Store(state),
+                                  once=wait, deadline=deadline, restart=restart, report=report, install=install)
+    with deployment.use(version, role=role) as record:
         directory = Path(record["configuration"])
         print(f"github: deployed {record['commit']} from {record['branch']} "
               f"(framework {record['framework']}, app {record['app_version']}) at {directory}", file=sys.stderr)
+        if args.mode == "versions":
+            from .versions import running_versions
+
+            github_app.configure(directory, project)
+            cli.emit_json(running_versions(*source.latest(record["branch"])))
+            return 0
         return run_with_configuration(args, directory, project, deployment=record)
 
 
-def run_with_configuration(args, directory, project, *, fixture=False, deployment=None):
+def run_with_configuration(args, directory, project, *, fixture=False, deployment=None, updates=None):
     if args.mode == "setup-check":
         from .setup_check import check
 
@@ -93,7 +228,7 @@ def run_with_configuration(args, directory, project, *, fixture=False, deploymen
                 raise ValueError("preview checks use a temporary state file; remove --state")
             with TemporaryDirectory(prefix="agent-control-preview-") as temporary:
                 return run_role(directory, args.role, [*args.arguments, "--state", str(Path(temporary) / "state.sqlite3")])
-        return run_role(directory, args.role, args.arguments, deployment=deployment)
+        return run_role(directory, args.role, args.arguments, deployment=deployment, updates=updates)
     if args.mode == "act":
         from .act import main as act
         from .draft_release import start_timeout

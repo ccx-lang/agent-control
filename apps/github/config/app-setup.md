@@ -60,6 +60,8 @@
 | Discussions、Merge queues | 可选 | 可选 | 可选 | 现有流程不使用 |
 | Workflows | 可选 | 可选 | 可选 | 推送或合并 `.github/workflows/` 中的改动时需要 Read and write |
 
+启用[跨机器版本报告](listener.md#接收发布更新)时，把参与上报的角色 App 的 **Commit statuses** 设为 **Read and write**。主管只查看时沿用 **Read-only**。版本报告以 `agent-control/version/角色` 为状态名称，供主管查看运行版本。项目的必需检查继续使用原有的 CI 状态名称。 [GitHub 提交状态权限](https://docs.github.com/en/rest/commits/statuses#create-a-commit-status)
+
 公开仓库允许任何人读取，缺少只读权限时也可能正常工作，换成私有仓库才会返回 403 或 404，所以请按表设置。
 
 审核者以 Pull requests 写权限提交审核，Contents 只读权限使它的批准无法计入 GitHub 要求的必需批准数。主管用角色命令核对审核结论。需要限制默认分支直推时，由仓库维护者配置 GitHub 规则集。 [GitHub 必需审核说明](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews)
