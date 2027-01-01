@@ -1,1 +1,0 @@
-../../apps/github/pre_push.py

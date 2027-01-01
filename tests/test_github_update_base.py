@@ -2,21 +2,16 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
-import json
 import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
 
-from agent_control._apps.github import draft_release, github_app, pre_push
+from agent_control._apps.github import draft_release, github_app
 from test_github_actions import BASE, REPO, bot
 from test_github_draft_release import DraftGitHub
-
-
-PRE_PUSH = ".agent-control/github/pre-push.json"
 
 
 class UpdateGitHub(DraftGitHub):
@@ -90,9 +85,7 @@ class UpdateBaseTest(unittest.TestCase):
         return result.stdout.strip()
 
     def commit(self, name, text):
-        path = self.project / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        (self.project / name).write_text(text, encoding="utf-8")
         self.git("add", name)
         self.git("commit", "-qm", f"Change {name}")
         return self.git("rev-parse", "HEAD")
@@ -145,95 +138,6 @@ class UpdateBaseTest(unittest.TestCase):
 
     def assert_base_unchanged(self):
         self.assertEqual(self.git(f"--git-dir={self.remote}", "rev-parse", "refs/heads/main"), self.hub.base_head)
-
-    def test_only_the_pushed_commit_can_enable_a_pre_push_check(self):
-        self.action("implementer", "claim", 1)
-        (self.project / PRE_PUSH).parent.mkdir(parents=True)
-        (self.project / PRE_PUSH).write_text("{", encoding="utf-8")
-        self.action("implementer", "open", 1, "--base", "main", "--title", "Topic", text="Feature")
-        self.action("lead", "return", 2, text="Revise")
-        self.commit(PRE_PUSH, "{")
-        writes, pushes = self.hub.writes[:], self.pushes[:]
-        self.action("implementer", "submit", 2, text="Revised", error=PRE_PUSH)
-        self.assertEqual(self.hub.writes, writes)
-        self.assertEqual(self.pushes, pushes)
-        self.assertEqual(self.hub.head, self.initial_head)
-
-    def test_a_pre_push_check_also_blocks_an_authorized_base_update(self):
-        self.open_reviewed()
-        self.advance_base()
-        self.request_update()
-        self.git("rebase", "main")
-        self.commit(PRE_PUSH, json.dumps({"image": "fixture:local", "command": []}))
-        pushes = self.pushes[:]
-        self.action("implementer", "submit-update", 2, text="Rebased", error="command must be a nonempty")
-        self.assertEqual(self.pushes, pushes)
-        self.assertEqual(self.hub.status(2), ["status:changes"])
-
-    def test_pre_push_checks_and_pushes_the_same_commit_when_head_advances(self):
-        self.action("implementer", "claim", 1)
-        expected = self.commit(PRE_PUSH, json.dumps({"image": "fixture:local", "command": ["./verify"],
-                                                    "timeout_seconds": 2400}))
-        (self.project / "untracked").write_text("local", encoding="utf-8")
-        self.git("config", "core.hooksPath", "hooks")
-        hooks = self.project / "hooks"
-        hooks.mkdir()
-        hook = hooks / "pre-push"
-        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        hook.chmod(0o755)
-
-        def check(checkout, image, command, timeout, tool_path):
-            self.assertEqual((image, command, timeout), ("fixture:local", ["./verify"], 2400))
-            self.assertEqual(self.git("-C", str(checkout), "rev-parse", "HEAD"), expected)
-            self.assertEqual(self.git("-C", str(checkout), "remote"), "")
-            self.assertFalse((checkout / "untracked").exists())
-            self.assertFalse((checkout / ".git/objects/info/alternates").exists())
-            self.commit("topic.txt", "Concurrent change")
-
-        with patch.object(pre_push, "run_container", side_effect=check) as checker:
-            self.action("implementer", "open", 1, "--base", "main", "--title", "Topic", text="Feature")
-        checker.assert_called_once()
-        self.assertNotEqual(self.git("rev-parse", "HEAD"), expected)
-        self.assertEqual(self.hub.head, expected)
-        self.assertIn("core.hooksPath=/dev/null", self.pushes[-1])
-
-    @unittest.skipUnless(os.environ.get("AGENT_CONTROL_TEST_DOCKER_IMAGE"), "requires a local Docker fixture image")
-    def test_pre_push_container_isolates_credentials_and_reports_failures(self):
-        image = os.environ["AGENT_CONTROL_TEST_DOCKER_IMAGE"]
-        keys = self.root / "github-app-priv-key"
-        keys.mkdir()
-        (keys / "test.pem").write_text("fixture-key", encoding="utf-8")
-        untracked = self.project / "untracked-secret"
-        untracked.write_text("fixture-secret", encoding="utf-8")
-        (self.project / "linked-secret").symlink_to(keys / "test.pem")
-        self.git("add", "linked-secret")
-        self.git("commit", "-qm", "Add test symlink")
-        env = {"GH_TOKEN": "fixture-token", "GITHUB_TOKEN": "fixture-token", "AGENT_CONTROL_KEYS": str(keys)}
-        self.action("implementer", "claim", 1)
-
-        for command, timeout, error in ((["/bin/sh", "-c", "echo test-record-missing; exit 2"], 15, "test-record-missing"),
-                                        (["no-fixture-executable"], 15, "command not found"),
-                                        (["/bin/sh", "-c", "sleep 60"], 2, "timed out after 2 seconds")):
-            identifier = uuid4()
-            with self.subTest(command=command), patch.dict(os.environ, env), patch.object(pre_push, "uuid4", return_value=identifier):
-                self.commit(PRE_PUSH, json.dumps({"image": image, "command": command, "timeout_seconds": timeout}))
-                self.action("implementer", "open", 1, "--base", "main", "--title", "Topic",
-                            text="Feature", error=error)
-                self.assertEqual(self.pushes, [])
-                container = f"agent-control-check-{identifier.hex}"
-                result = self.real_run(["docker", "ps", "-aq", "--filter", f"name=^{container}$"],
-                                       capture_output=True, text=True, check=True, timeout=10)
-                self.assertEqual(result.stdout, "")
-
-        probe = ('test -z "${GH_TOKEN+x}${GITHUB_TOKEN+x}${AGENT_CONTROL_KEYS+x}" && '
-                 'test ! -r "$1" && test ! -r "$2" && test ! -r linked-secret && '
-                 'test ! -e /var/run/docker.sock && test ! -e .git/objects/info/alternates && '
-                 'test "$(cat topic.txt)" = Feature')
-        expected = self.commit(PRE_PUSH, json.dumps({"image": image, "command":
-                               ["/bin/sh", "-c", probe, "fixture", str(keys / "test.pem"), str(untracked)]}))
-        with patch.dict(os.environ, env):
-            self.action("implementer", "open", 1, "--base", "main", "--title", "Topic", text="Feature")
-        self.assertEqual(self.hub.head, expected)
 
     def test_behind_clean_update_reports_unchanged_content_and_needs_fresh_approval(self):
         self.open_reviewed()

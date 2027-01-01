@@ -51,8 +51,6 @@ agent-control apps run github role implementer check --probe
 
 项目可以启用 `drafts.json`，让 PR 在审核和修订期间保持草稿。默认沿用直接打开 PR 的方式。配置 GitHub Actions、目标分支必需检查和超时见[草稿放行](app-setup.md#草稿放行)。
 
-项目可以在实现者推送前运行本地检查。配置方法见[送审前检查](app-setup.md#送审前检查)。
-
 ## 准备监控工具
 
 Codex 会话需要公开的 [codex-monitor](https://github.com/ccx-lang/codex-monitor) 和支持队列投递的 Codex CLI。按该工具的指南安装，并确认 `codex-monitor --help` 可用。Claude Code 可用原生 Monitor。也可按[监听指南](listener.md)前台等待。

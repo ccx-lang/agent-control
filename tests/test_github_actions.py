@@ -173,8 +173,6 @@ class GitHubActionTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def git(self, command, *arguments):
-        if (command, arguments[0] if arguments else None) == ("--no-replace-objects", "ls-tree"):
-            return ""
         return self.hub.local if command == "rev-parse" else self.checkout[command]
 
     def act(self, *arguments, refused=None, body=True):

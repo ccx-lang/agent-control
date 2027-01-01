@@ -127,6 +127,12 @@ agent-control apps run github setup-check --role implementer
 
 Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配置。检查不会将这些项目计为缺项。 [Webhook 唤醒](#可选的-webhook-唤醒) · [会话权限](permissions.md)
 
+## 项目的送审检查
+
+安装版角色命令使用 GitHub App 令牌推送，并停用项目的 Git 钩子，避免检出中的代码在带有 App 凭据的环境中运行。实现者在自己的会话中按[送审前检查](github-skills.md#送审前检查)运行项目规定的检查。
+
+建议将必须遵守的项目检查同时放进 CI，并设为目标分支的必需检查。能在 PR 草稿阶段运行的检查，尽早在开启或更新草稿时触发。触发方式见[草稿放行](#草稿放行)。
+
 ## 草稿放行
 
 项目需要在主管放行后才运行完整 CI 时，在检出根目录的 `.agent-control/github/drafts.json` 设置 `enabled` 为 `true`。默认值为 `false`。各角色使用相同配置。更新旧安装用 `agent-control apps update github`，原状态库接续使用。
@@ -172,22 +178,6 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 | 返回 401 | Client ID 与私钥不对应，或本机时间不准 |
 | 返回 404 | App 没有安装到目标仓库，按[增加仓库](#给已有的-app-增加仓库)处理 |
 | 返回 403 `Resource not accessible by integration` | App 缺少该项权限，或安装后没有批准新权限。这也是越权操作被拒绝时的正常结果 |
-
-## 送审前检查
-
-在要推送的提交中加入 `.agent-control/github/pre-push.json`，为 `open`、`submit` 和 `submit-update` 启用检查。配置文件缺省时跳过检查。项目可以在提交中更新或移除检查配置，合并门禁仍由 GitHub 上的必需检查负责。
-
-```json
-{
-  "image": "alpine:3.22",
-  "command": ["/bin/sh", "-n", "scripts/check-release.sh"],
-  "timeout_seconds": 2700
-}
-```
-
-把 `command` 换成项目的检查命令和参数。示例检查已提交的 `scripts/check-release.sh` 的语法。`timeout_seconds` 是正整数，默认 1,800 秒。执行超时、命令找不到或退出失败时，命令在推送前停止，将原因和检查输出的最后 8 KiB 写入标准错误。修正后重新执行送审命令即可。
-
-这项检查会执行提交里的项目代码。实现者机器需要运行本地 Docker，并预先装好所选的 Linux 镜像。镜像需提供 `/bin/sh`、`cp` 和检查所需的工具与依赖。容器只收到待推送提交的临时浅检出，在可写的临时目录运行检查，网络关闭，宿主的工作目录、App 私钥、令牌及 Docker 套接字均未挂载。检查写出的文件随容器清理。执行成功后，App 以同一个提交 SHA 推送，Git 钩子保持停用。可以用主机的排队工具调度整条送审命令，或在镜像内执行包含等待的检查，把相应时间计入检查时限。 [Docker 容器运行选项](https://docs.docker.com/reference/cli/docker/container/run/)
 
 ## 可选的 Webhook 唤醒
 
