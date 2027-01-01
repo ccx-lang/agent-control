@@ -31,6 +31,8 @@ except ValueError as error:
 
 
 PASSED = {"success", "neutral", "skipped"}
+UPDATE_REQUEST = "<!-- agent-control:base-update "
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class Refused(Exception):
@@ -55,14 +57,15 @@ def api(role, method, path, body=None):
     return json.loads(text) if text.strip() else None
 
 
-def git(*arguments, env=None):
+def git(*arguments, env=None, binary=False):
     command = ([tool("git"), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
                if __package__ else ["git"])
     process_env = env if env is not None else git_environment()
-    result = subprocess.run([*command, *arguments], env=process_env, capture_output=True, text=True, timeout=30)
+    result = subprocess.run([*command, *arguments], env=process_env, capture_output=True, text=not binary, timeout=30)
     if result.returncode:
-        raise Refused(f"git {arguments[0]}: {result.stderr.strip()[:500]}")
-    return result.stdout.strip()
+        error = result.stderr.decode(errors="replace") if binary else result.stderr
+        raise Refused(f"git {arguments[0]}: {error.strip()[:500]}")
+    return result.stdout if binary else result.stdout.strip()
 
 
 def require(condition, message):
@@ -102,7 +105,8 @@ def pull(args, *statuses):
     raw = item(args, "pull", *statuses)
     detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
     return {**raw, "head": detail["head"]["sha"], "branch": detail["head"]["ref"],
-            "base": detail["base"]["ref"],
+            "head_repo": (detail["head"].get("repo") or {}).get("full_name"),
+            "base": detail["base"]["ref"], "base_head": detail["base"].get("sha"),
             "draft": detail.get("draft", False), "node_id": detail.get("node_id")}
 
 
@@ -160,14 +164,18 @@ def require_approval(args, raw, *, since=None):
             "the current review round needs a new approval")
 
 
-def open_threads(args):
+def open_threads(args, *, merging=None):
     owner, name = REPO.split("/")
     query = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
-      pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage}
+      pullRequest(number:$number){headRefOid mergeStateStatus reviewThreads(first:100){pageInfo{hasNextPage}
         nodes{id isResolved comments(first:1){nodes{author{__typename login} url}}}}}}}"""
     answer = api(args.role, "POST", "graphql",
                  {"query": query, "variables": {"owner": owner, "name": name, "number": args.number}})
-    threads = answer["data"]["repository"]["pullRequest"]["reviewThreads"]
+    pull_request = answer["data"]["repository"]["pullRequest"]
+    if merging is not None and pull_request.get("mergeStateStatus") == "BEHIND":
+        raise Refused(f"#{args.number} is behind {merging['base']}. Request an update with "
+                      f"lead request-update {args.number} --head {merging['head']}")
+    threads = pull_request["reviewThreads"]
     require(not threads["pageInfo"]["hasNextPage"], "more than 100 review threads; resolve them on GitHub")
     result = []
     for thread in threads["nodes"]:
@@ -180,11 +188,16 @@ def open_threads(args):
     return result
 
 
-def push(args, base=None):
+def push(args, base=None, *, update=None):
     branch = git("branch", "--show-current")
     default = api(args.role, "GET", f"repos/{REPO}")["default_branch"]
     require(branch and branch not in {base, default}, f"switch to a feature branch; the current one is {branch or 'detached'}")
     head = git("rev-parse", "HEAD")
+    lease = []
+    if update is not None:
+        expected_branch, expected_head, previous_head = update
+        require((branch, head) == (expected_branch, expected_head), "the checkout changed after the update was checked")
+        lease.append(f"--force-with-lease=refs/heads/{branch}:{previous_head}")
     target = f"https://github.com/{REPO}.git"
     if __package__:
         # Read the checkout's index and objects using a temporary Git config and an inert hook path.
@@ -198,13 +211,13 @@ def push(args, base=None):
             git(location, "update-ref", "HEAD", head, env=values)
             require(not git(location, f"--work-tree={Path.cwd()}", "status", "--porcelain", "--untracked-files=no",
                             "--ignore-submodules=all", env=values), "commit the changes first")
-            command = [tool("git"), location, "push", target, f"{head}:refs/heads/{branch}"]
+            command = [tool("git"), location, "push", *lease, target, f"{head}:refs/heads/{branch}"]
             result = subprocess.run(command, env={**values, **environment(args.role)},
                                     capture_output=True, text=True, timeout=120)
             require(result.returncode == 0, f"git push: {(result.stderr or result.stdout).strip()[:500]}")
     else:
         require(not git("status", "--porcelain", "--untracked-files=no"), "commit the changes first")
-        run(args.role, ["git", "push", target, f"HEAD:refs/heads/{branch}"])
+        run(args.role, ["git", "push", *lease, target, f"{head if lease else 'HEAD'}:refs/heads/{branch}"])
     return branch, head
 
 
@@ -369,6 +382,88 @@ def timeline_for(args):
     return api(args.role, "GET", f"repos/{REPO}/issues/{args.number}/timeline?per_page=100")
 
 
+def require_update_branch(args, raw):
+    default = api(args.role, "GET", f"repos/{REPO}")["default_branch"]
+    require((raw["head_repo"] or "").casefold() == REPO.casefold(), "the PR branch must belong to this repository")
+    require(raw["branch"] and raw["branch"] not in {raw["base"], default}, "the PR must use a feature branch")
+    require(COMMIT_SHA.fullmatch(raw["base_head"] or ""), "GitHub did not report the target branch commit")
+
+
+def authorized_update(args, raw):
+    for event in reversed(timeline_for(args)):
+        if event.get("event") == "reopened":
+            break
+        if event.get("event") == "labeled" and event["label"]["name"] in {"status:review", "status:approved"}:
+            break
+        if event.get("event") != "commented" or (event.get("user") or {}).get("login") != login("lead"):
+            continue
+        body = (event.get("body") or "").strip()
+        if not body.endswith(HANDOFF_MARKER):
+            continue
+        marker = next((line for line in body.splitlines() if line.startswith(UPDATE_REQUEST) and line.endswith(" -->")), "")
+        if marker:
+            request = json.loads(marker[len(UPDATE_REQUEST):-4])
+            if (isinstance(request, dict) and (request.get("base"), request.get("branch")) == (raw["base"], raw["branch"])
+                    and all(isinstance(request.get(field), str) and COMMIT_SHA.fullmatch(request[field])
+                            for field in ("head", "old_base"))):
+                return request
+        break
+    raise Refused("no active update authorization from the lead for this PR")
+
+
+def request_update(args):
+    raw = pull(args, "status:approved", "status:changes")
+    require_update_branch(args, raw)
+    require(args.head == raw["head"], f"the head is now {raw['head']}; verify the current head before requesting an update")
+    if raw["status"] == "status:changes":
+        require(authorized_update(args, raw)["head"] == args.head, "the authorized head has changed")
+        return args.number, "status:changes"
+    require_approval(args, raw)
+    comparison = api(args.role, "GET", f"repos/{REPO}/compare/{raw['base_head']}...{raw['head']}")
+    require(comparison["behind_by"] > 0, f"the PR already contains {raw['base']}")
+    old_base = comparison["merge_base_commit"]["sha"]
+    require(COMMIT_SHA.fullmatch(old_base), "GitHub did not report the common ancestor")
+    request = {"head": raw["head"], "old_base": old_base, "base": raw["base"], "branch": raw["branch"]}
+    if args.release_timeout:
+        set_draft(args, raw, True)
+    comment_once(args, f"请将已审核的提交 `{raw['head']}` 同步到目标分支 `{raw['base']}`，并用 `submit-update` 送审。"
+                 f"\n\n{UPDATE_REQUEST}{json.dumps(request, separators=(',', ':'))} -->")
+    set_status(args, raw, "status:changes")
+    return args.number, "status:changes"
+
+
+def submit_update(args):
+    raw = pull(args, "status:changes")
+    require_update_branch(args, raw)
+    require(raw["user"]["login"] == login(args.role), f"#{args.number} was not opened by {login(args.role)}")
+    request = authorized_update(args, raw)
+    branch = git("branch", "--show-current")
+    require(branch == raw["branch"], f"finish the rebase on feature branch {raw['branch']} before submitting")
+    head = git("rev-parse", "HEAD")
+    before, old_base, base_head = request["head"], request["old_base"], raw["base_head"]
+    require(raw["head"] in {before, head}, "the remote branch advanced; inspect the new commits and ask the lead to review again")
+    require(head != before, "rebase the approved head before submitting the update")
+    require(git("--no-replace-objects", "merge-base", base_head, head) == base_head,
+            f"fetch and rebase onto the current {raw['base']}")
+    text = read_text(args.body_file)
+    diff = ("--no-replace-objects", "diff-tree", "--no-commit-id", "--raw", "--no-abbrev", "--no-renames", "-r", "-z")
+    old_changes = git(*diff, old_base, before, "--", binary=True)
+    new_changes = git(*diff, base_head, head, "--", binary=True)
+    result = "差异一致，审核者复核依据后确认新提交。" if old_changes == new_changes else "差异变化，需要完整审核。"
+    if args.release_timeout:
+        set_draft(args, raw, True)
+    if raw["head"] == before:
+        push(args, raw["base"], update=(branch, head, before))
+    current = pull(args, "status:changes")
+    require((current["head"], current["base"], current["branch"]) == (head, raw["base"], branch),
+            "the PR changed during the update; check the new head and target branch")
+    comment_once(args, f"目标分支同步送审。{result}\n\n"
+                 f"- 原头提交 `{before}`，比较基准 `{old_base}`\n"
+                 f"- 新头提交 `{head}`，比较基准 `{base_head}`\n\n{text}")
+    set_status(args, current, "status:review")
+    return args.number, "status:review"
+
+
 def release(args):
     statuses = ("status:review", "status:approved") if args.release_timeout else ("status:review",)
     raw = pull(args, *statuses)
@@ -424,7 +519,7 @@ def merge(args):
     else:
         raw = pull(args, "status:approved")
         require_approval(args, raw)
-        blocking = [url for _, _, url in open_threads(args)]
+        blocking = [url for _, _, url in open_threads(args, merging=raw)]
         require(not blocking, f"unresolved review threads: {', '.join(blocking)}")
         if args.release_timeout:
             require(not raw["draft"], "the PR is still a draft; release it before merging")
@@ -559,11 +654,13 @@ ACTIONS = {
     "open": (("implementer",), open_pull, "push the current branch and open a pull request for an Issue",
              (("--base", {"required": True, "metavar": "BRANCH", "help": "the branch that the Issue names"}), TITLE, BODY)),
     "submit": (("implementer",), submit, "push the revision of a returned pull request and ask for review", (BODY,)),
+    "submit-update": (("implementer",), submit_update, "push a rebased branch for an authorized target update", (BODY,)),
     "approve": (("reviewer",), review, "approve the reviewed commit", (HEAD, BODY)),
     "request-changes": (("reviewer",), review, "ask for changes to the reviewed commit", (HEAD, BODY, COMMENTS)),
     "comment": (("lead", "implementer", "reviewer"), add_comment,
                 "comment on an open item without changing its status", (BODY,)),
     "return": (("lead",), send_back, "return a pull request to the implementer", (BODY,)),
+    "request-update": (("lead",), request_update, "ask to rebase an approved PR onto the target branch", (HEAD,)),
     "release": (("lead",), release, "release an approved pull request for merging", ()),
     "merge": (("lead",), merge, "merge a released pull request and clean up", (BODY,)),
     "block": (("lead", "implementer"), block, "mark an item as blocked", (BODY,)),
