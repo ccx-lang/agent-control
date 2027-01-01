@@ -233,7 +233,7 @@ class DraftActionTest(unittest.TestCase):
         self.run_action("lead", "release", "2")
         self.refuse_merge("release checks have not passed")
         self.hub.check_run(3, "Full check", None, status="in_progress")
-        self.refuse_merge("running")
+        self.refuse_merge("running (Full check, Light check)")
         self.hub.check_run(3, "Full check", "failure")
         # GitHub's list returns the updated resource for a single check-run ID.
         self.hub.runs[self.hub.head].pop(-2)

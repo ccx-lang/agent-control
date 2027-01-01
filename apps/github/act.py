@@ -430,7 +430,7 @@ def merge(args):
             require(not raw["draft"], "the PR is still a draft; release it before merging")
             gate = draft_release.inspect_release(raw, timeline_for(args), login("lead"),
                                                  draft_release.reader(REPO, args.role), time.time(), args.release_timeout)
-            details = gate.get("missing", []) + gate.get("running", []) + gate.get("failed", [])
+            details = sorted({name for field in ("missing", "running", "failed") for name in gate.get(field, [])})
             suffix = f" ({', '.join(details)})" if details else ""
             require(gate["state"] == "passed", f"release checks have not passed: {gate['state']}{suffix}")
         else:
