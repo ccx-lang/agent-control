@@ -41,7 +41,7 @@ agent-control apps run github role implementer check --probe
 
 默认保留会话审批。若需要为状态检查减少确认，可参考同目录的 `codex-example.rules` 和 `claude-code-example.json`。用 `uv tool dir` 找到工具目录，在规则中写明安装解释器的绝对路径并指定一个角色。解释器使用 `-I` 以限制来自当前目录与 Python 环境变量的模块加载。该工具环境和依赖可执行文件应放在会话不可写的位置。项目不应默认启用放行规则。
 
-`--body-file` 和 `--comments` 会读取本地文件并把内容发到 GitHub。安装版限定为检出内的普通文件，正文也可经标准输入送出。即使已隔离代码，检出内的敏感文件或标准输入仍可能泄露。对发布、Git 写入、文件参数和外部查询保留审批。Webhook 密钥只用来接受和验证 GitHub 的唤醒信号，由部署者指定。
+[正文](github-skills.md#正文文件)和 `--comments` 指定的行内意见会发到 GitHub。即使已隔离代码，检出内的敏感文件或标准输入仍可能泄露。对发布、Git 写入、文件参数和外部查询保留审批。Webhook 密钥只用来接受和验证 GitHub 的唤醒信号，由部署者指定。
 
 ## 选择目标仓库
 
