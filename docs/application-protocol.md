@@ -86,3 +86,15 @@
 | `orphan_done` | 每个推送映射来源须验证一条没有对应任务的完成事件，确认它不会创建待办 |
 
 标准按测试数据 `version` 识别。新增必填字段、改变字段含义或增删必测项属于不兼容变更，需要新的版本。运行步骤见[应用层测试指南](application-testing.md)。
+
+## 发布与运行中更新
+
+随包应用通过 `entry.publication(project)` 返回发布源。来源声明稳定的 `target` 和 Git 源 `url`。用 `latest(branch=None)` 查询默认发布分支，传入分支时查询指定的正式发布分支，返回 `(branch, commit)`。用 `read(app, branch)` 返回 `(branch, commit, files, skipped)`，其中 `files` 将相对文件名映射到字节，`skipped` 列出略过的文件。提交标识使用完整的 40 位或 64 位小写十六进制。暂时无法访问发布时抛出 `PublicationUnavailable`。框架会重试查询，业务通知照常写出。
+
+Git 来源按部署记录中的分支查询。使用 `publication` 运行声明的应用，可以实现 `program_identity(commit)`，返回程序输入的稳定指纹。框架在程序来源、框架版本和程序指纹一致时沿用已有安装。Git 来源比较运行代码及打包输入，略过文档、配置模板和应用清单中的说明及版本字段。模板版本有变化时，部署状态的 `configuration_version` 会记录发布的模板版本，`app_version` 记录仍在运行的程序版本。应用指定固定运行提交时，以该精确提交为准。配置内容和有效安装均相同时只更新发布记录。
+
+正式入口用 `run_published_role(deployment, source, role, version, validate, invoke, store)` 管理切换。`validate(directory)` 只读检查候选配置和引用。`invoke(record, updates, resumed)` 从 `record["configuration"]` 加载角色，沿用同一个 `store`，并把 `updates` 传给 `run`。首次调用按原参数选择 `watch` 或一次性的 `wait`。后续在 `resumed` 为真时，`watch` 继续运行并关闭重复恢复提示。`wait` 传入 `once=True`，有时限时传入初次调用的单调时钟 `deadline`，恢复调用沿用剩余时间。
+
+安装和校验由后台任务处理。通用入口负责在安全点切换、沿用状态库、处理切换失败及重新调用角色。需要替换进程时，应用可提供 `restart(launcher)`。参数为新程序的绝对路径，配置更新时为 `None`。可选的 `install(record, stage, lifetime)` 使用目标自己的工具目录，框架通过 `lifetime` 保护安装直到切换完成。可选的 `report(commit, running)` 将实际版本报告给共享管理目标。
+
+发布符合性检查另用 `agent-control apps test-publication APP`，原有业务用例格式仍为版本 1。实现 `entry.publication_fixture(directory)`，在给定临时目录提供 `(source, publish, validate)`。夹具使用实际发布适配器的离线来源。`publish()` 推进同一个分支到配置有改动且运行版本相同的提交，返回变化的文件名列表。`validate` 执行应用真实的配置校验。检查用正式运行入口验证新版本已切换、只发一条带正确文件名的通知、下次启动完成待办并且不重复通知。未提供夹具或未接上发布切换时，命令会失败。

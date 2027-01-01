@@ -1,6 +1,6 @@
 {
   "name": "github",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "requires_framework": "0.4.0",
   "description": "GitHub collaboration for lead, implementer, and reviewer sessions",
   "guide": "README.md",

@@ -16,9 +16,11 @@ class BooksPublication:
         self.rule = b"First edition"
         self.offline = False
 
-    def latest(self):
+    def latest(self, branch=None):
         if self.offline:
             raise PublicationUnavailable("publisher unavailable")
+        if branch not in (None, "published"):
+            raise PublicationUnavailable(f"unknown publication branch: {branch}")
         return "published", self.current
 
     def read(self, app, branch=None):

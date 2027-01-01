@@ -14,11 +14,7 @@
 
 ### 发布源接口
 
-希望支持运行中更新的应用用 `entry.publication(project)` 提供自己的发布源。实现 `latest()`，返回正式发布的分支名和完整提交标识。实现 `read(app, branch)`，返回分支名、提交标识、已发布的文件名到字节的字典，以及略过的文件名列表。调用者会校验读取的提交与先前查到的一致。暂时无法访问发布源时抛出 `PublicationUnavailable`，下一轮重新查询。
-
-正式角色用 `PublishedUpdates(deployment, source, role, record, validate)` 接入 `run(..., updates=...)`。`record` 是角色当前使用的部署记录。应用提供只读的 `validate(directory)`，在切换之前校验该副本的流程及其引用。应用还可提供 `report(commit, running)`，把角色的实际版本报到自己的共享管理目标。框架在保存更新待办后输出通知，业务完成条件仍由原有流程判断。
-
-接入时用实际的 `run` 核对独立角色、更新前后状态、无效发布和重启。虚拟图书馆通过自己的发布源完成这些用例，见[虚拟场景的发布更新验收](../examples/scenarios/README.md#发布更新验收)。
+要让运行中的角色接收新版，请实现[应用发布协议](application-protocol.md#发布与运行中更新)，然后运行 `agent-control apps test-publication APP` 验收。可参考[虚拟场景的发布更新验收](../examples/scenarios/README.md#发布更新验收)。
 
 ## 先检查应用
 

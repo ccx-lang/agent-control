@@ -2,6 +2,7 @@
 
 from io import StringIO
 import json
+import fcntl
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -129,9 +130,9 @@ class VersionUpdatesTest(unittest.TestCase):
         polled = Event()
         original = self.publisher.latest
 
-        def latest():
+        def latest(branch=None):
             polled.set()
-            return original()
+            return original(branch)
 
         self.enter_patch(self.publisher, "latest", latest)
         stop = Event()
@@ -211,6 +212,29 @@ class VersionUpdatesTest(unittest.TestCase):
         task = store.deployment_update()[1]
         self.assertIn("uv tool install --reinstall git+" + BooksPublication.url + "@" + "b" * 40, task["data"]["install"])
         self.assertEqual(deployment.role_status("reader")["commit"], "1" * 40)
+
+    def test_managed_releases_reclaim_capacity_and_respect_live_install_lease(self):
+        deployment, _ = self.role("reader")
+        in_flight = deployment.root / "runtime-inflight"
+        in_flight.mkdir()
+        with (in_flight / ".lease").open("w") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for sequence in range(2, 13):
+                self.publisher.current = f"{sequence:040x}"
+                self.publisher.runtime = f"{sequence + 100:040x}"
+                with deployment.prepare(self.publisher, "published") as (stage, record, _):
+                    launcher = deployment.root / f"runtime-version{sequence}" / "bin/agent-control"
+                    launcher.parent.mkdir(parents=True)
+                    launcher.touch()
+                    record["launcher"] = launcher.relative_to(deployment.root).as_posix()
+                    (stage / ".deployment.json").write_text(json.dumps(record))
+                    deployed = deployment.apply(stage, record, "reader")
+                    self.assertEqual(deployment.launcher(deployed), launcher)
+                    self.assertTrue(in_flight.exists())
+            self.assertLessEqual(len(list(deployment.root.glob("runtime-*"))), 3)
+        with deployment.changing():
+            deployment.prune_tools()
+        self.assertFalse(in_flight.exists())
 
     @staticmethod
     def signal_delivery(mark, done):

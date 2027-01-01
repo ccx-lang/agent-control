@@ -3,15 +3,16 @@
 import argparse
 import os
 from pathlib import Path
+from shutil import copytree
 import subprocess
 import sys
 import time
 from tempfile import TemporaryDirectory
 
-from agent_control import cli
+from agent_control import __version__, cli
 from agent_control.applications import configuration_root, read_metadata
-from agent_control.deployment import (Deployment, GitPublication, PublishedUpdates, RuntimeMismatch,
-                                      installed_runtime, matches_runtime, runtime_command, validate_references)
+from agent_control.deployment import (Deployment, GitPublication, git, installed_runtime, matches_runtime,
+                                      run_published_role, runtime_command, validate_references)
 from agent_control.store import Store
 from agent_control.workflow import Application, Workflow, parse_workflow
 
@@ -44,6 +45,41 @@ def validate_candidate(directory, project):
         validate_references(role_application(directory, role))
 
 
+def publication_fixture(directory):
+    from agent_control.api import json_text
+
+    checkout = directory / "publisher"
+    checkout.mkdir()
+    git(checkout, "init", "-q", "-b", "main", "--template=")
+    package = Path(__file__).resolve().parent
+    config = checkout / ".agent-control/github"
+    copytree(package / "config", config)
+    url = "https://github.com/example/fixture"
+    manifest = {"name": "github", "version": read_metadata(package)["version"], "files": {},
+                "runtime": {"framework": __version__, "url": url, "commit": "a" * 40}}
+    (config / ".installed.json").write_text(json_text(manifest), encoding="utf-8")
+
+    def commit(message):
+        git(checkout, "add", ".agent-control")
+        git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", message)
+
+    commit("Publish initial GitHub configuration")
+
+    def publish():
+        guide = config / "github-skills.md"
+        guide.write_text(guide.read_text(encoding="utf-8") + "\n## Publication test\n\nRead again.\n", encoding="utf-8")
+        commit("Publish revised skills")
+        return ["github-skills.md"]
+
+    def validate(candidate):
+        github_app.configure(candidate, checkout, fixture=True)
+        for role in github_app.ROLES:
+            validate_references(role_application(candidate, role, offline=True))
+
+    return GitPublication("example/fixture", url, str(checkout)), publish, validate
+
+
 def validate_publication(directory, project, python=None):
     script = ("from pathlib import Path; import sys; from agent_control._apps.github.entry "
               "import validate_candidate; validate_candidate(Path(sys.argv[1]), Path(sys.argv[2]))")
@@ -66,49 +102,6 @@ def run_role(directory, role, arguments, *, deployment=None, updates=None):
                                 deployment=deployment)
 
     return cli.main([role, *arguments], application_loader=load, updates=updates)
-
-
-def run_publication(deployment, source, role, version, validate, invoke, arguments, *, once=False,
-                    report=None, install=None, store=None):
-    restarted = False
-    while True:
-        try:
-            with deployment.use(version, role=role, pin=True) as record:
-                updates = PublishedUpdates(deployment, source, role, record, validate, report=report, install=install)
-                if restarted:
-                    updates.next_poll = time.monotonic() + 60
-                result = invoke(record, updates, restarted)
-        except RuntimeMismatch:
-            # A manually installed tool only adopts a matching release from the official branch.
-            current = deployment.role_status(role)
-            branch, commit = source.latest()
-            if branch != current["branch"] or commit == current["commit"]:
-                raise
-            with deployment.prepare(source, branch, commit) as (stage, record, _):
-                if not matches_runtime(record, installed_runtime(version)):
-                    raise
-                validate(stage)
-                with store.claim():
-                    deployment.apply(stage, record, role)
-            continue
-        if not updates.reload:
-            return result
-        try:
-            with store.claim():
-                applied = updates.apply(updates.reload)
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            print(f"github: cannot apply publication update: {error}", file=sys.stderr)
-            if not isinstance(error, RuntimeMismatch):
-                updates.reload["data"]["error"] = str(error)
-                store.save_deployment_update(updates.reload)
-            applied = False
-        if once:
-            return result
-        if applied:
-            launcher = (str(updates.launcher),) if updates.launcher else runtime_command()
-            command = (*launcher, *COMMAND[1:], "role", role, *resumed_arguments(arguments))
-            os.execvp(command[0], command)
-        restarted = True
 
 
 def resumed_arguments(arguments):
@@ -173,23 +166,38 @@ def run(argv):
         if "--auto-install" in args.arguments:
             args.arguments.remove("--auto-install")
 
-            def install(record, stage):
-                return deployment.install_program(record, stage, validate)
+            def install(record, stage, lifetime):
+                return deployment.install_program(record, stage, validate, lifetime=lifetime)
 
         def validate(path, python=None):
             validate_publication(path, project, python)
 
+        parsed = cli.parse([args.role, *args.arguments])
+        deadline = time.monotonic() + parsed.timeout if wait and parsed.timeout is not None else None
+
+        def remaining_arguments(arguments):
+            if not wait:
+                return resumed_arguments(arguments)
+            if deadline is None:
+                return arguments
+            return [*arguments, "--timeout", str(max(0, deadline - time.monotonic()))]
+
         def invoke(record, updates, restarted):
             if restarted:
-                args.arguments = resumed_arguments(args.arguments)
+                args.arguments = remaining_arguments(args.arguments)
             return run_with_configuration(args, Path(record["configuration"]), project,
                                           deployment=record, updates=updates)
 
-        state = cli.parse([args.role, *args.arguments]).state
+        def restart(managed_launcher):
+            launcher = (str(managed_launcher),) if managed_launcher else runtime_command()
+            command = (*launcher, *COMMAND[1:], "role", args.role, *remaining_arguments(watch_arguments))
+            os.execvp(command[0], command)
+
+        state = parsed.state
         if state is None:
             state = Path.home() / ".local/state/agent-control" / source.target / f"{args.role}.sqlite3"
-        return run_publication(deployment, source, args.role, version, validate, invoke, watch_arguments,
-                               once=wait, report=report, install=install, store=Store(state))
+        return run_published_role(deployment, source, args.role, version, validate, invoke, Store(state),
+                                  once=wait, deadline=deadline, restart=restart, report=report, install=install)
     with deployment.use(version, role=role) as record:
         directory = Path(record["configuration"])
         print(f"github: deployed {record['commit']} from {record['branch']} "
@@ -198,7 +206,7 @@ def run(argv):
             from .versions import running_versions
 
             github_app.configure(directory, project)
-            cli.emit_json(running_versions(*source.latest()))
+            cli.emit_json(running_versions(*source.latest(record["branch"])))
             return 0
         return run_with_configuration(args, directory, project, deployment=record)
 

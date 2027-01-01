@@ -189,6 +189,8 @@ def main(argv):
     deploy.add_argument("--expect-commit", help="refuse deployment unless the published branch has this commit")
     status = modes.add_parser("status", help="show the active deployment and its versions")
     status.add_argument("app")
+    publication_test = modes.add_parser("test-publication", help="verify an application's offline publication protocol")
+    publication_test.add_argument("app")
     run = modes.add_parser("run", help="run a packaged application")
     run.add_argument("app")
     run.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -209,6 +211,23 @@ def main(argv):
                          f"installed version is {__version__}; run uv tool upgrade agent-control")
     if args.mode == "run":
         return import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry").main(args.arguments)
+    if args.mode == "test-publication":
+        from .conformance import FixtureFailure, run_publication_suite
+
+        entry = import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry")
+        fixture = getattr(entry, "publication_fixture", None)
+        if fixture is None:
+            raise ValueError(f"{args.app}: provide entry.publication_fixture(directory) to test publication updates")
+        try:
+            report = run_publication_suite(args.app, metadata["version"], fixture)
+        except FixtureFailure as error:
+            print(json.dumps({"status": "failed", **error.report}, sort_keys=True))
+            return 4
+        except (ValueError, OSError) as error:
+            print(json.dumps({"status": "failed", "detail": str(error)}, sort_keys=True))
+            return 4
+        print(json.dumps(report, sort_keys=True))
+        return 0
     if args.mode in {"deploy", "status"}:
         from .deployment import Deployment, installed_runtime, matches_runtime
 

@@ -340,3 +340,60 @@ def run_suite(application, path):
             report["detail"] = f"补充能验证此要求的用例：{REQUIREMENTS[identifier]}"
         reports.append(report)
     return reports
+
+
+def run_publication_suite(app, version, fixture):
+    """Exercise an application's offline publication through the real role lifecycle."""
+    from io import StringIO
+    import json
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from threading import Event
+    from unittest.mock import patch
+
+    from .api import Controller
+    from .deployment import Deployment, run_published_role
+    from .runner import run
+    from .store import Store
+    from .workflow import Application, Workflow
+
+    with TemporaryDirectory(prefix="agent-control-publication-test-") as temporary:
+        root = Path(temporary)
+        source, publish, validate = fixture(root)
+        deployment = Deployment(app, source.target, data_directory=root / "data")
+        original = deployment.deploy(source)
+        store = Store(root / "role.sqlite3")
+        role = "publication-test"
+        baseline = source.latest(original["branch"])
+        compare((original["branch"], original["commit"]), baseline, "initial published version")
+
+        timeout = 5
+
+        def wait(record, updates, resumed):
+            application = Application(Path(record["configuration"]), Controller(role), Workflow((), {}), deployment=record)
+            return run(application, store, Event(), once=True, timeout=timeout, interval=0.1, out=out, updates=updates)
+
+        files = publish()
+        branch, commit = source.latest(original["branch"])
+        if branch != original["branch"] or commit == original["commit"] or not files:
+            raise FixtureFailure("publication fixture", "publish a changed configuration on the same branch")
+        pin = original["runtime_url"], original["runtime_commit"]
+        with patch("agent_control.deployment.installed_source", return_value=pin):
+            out = StringIO()
+            result = run_published_role(deployment, source, role, version, validate, wait, store, once=True)
+            compare(0, result, "first wait exit")
+            notices = list(map(json.loads, out.getvalue().splitlines()))
+            compare(1, len(notices), "number of update notices")
+            notice = notices[0]
+            compare("deployment_update", notice.get("kind"), "update notice kind")
+            compare(sorted(files), notice["message"]["files"], "changed configuration files")
+            compare(commit, deployment.role_status(role)["commit"], "activated publication")
+            out = StringIO()
+            timeout = 0
+            result = run_published_role(deployment, source, role, version, validate, wait, store, once=True)
+            compare(3, result, "restarted wait exit")
+            compare("", out.getvalue(), "restarted wait output")
+            running, task, written, _ = store.deployment_update()
+            compare(commit, running["commit"], "running publication")
+            compare(("done", notice["task"], True), (task["state"], task["id"], written), "completed update task")
+    return {"case": "published configuration update", "status": "passed"}

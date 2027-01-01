@@ -1,6 +1,6 @@
 """Deploy a published application configuration and pin it for each role process."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 from importlib import metadata
@@ -27,6 +27,7 @@ CONFIG_SUFFIXES = {".json", ".md", ".rules", ".toml", ".txt", ".yaml", ".yml"}
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_CONFIGURATION_BYTES = 32 * 1024 * 1024
 MAX_MANAGED_TOOLS = 8
+RUNTIME_FIELDS = ("framework", "app_version", "runtime_url", "runtime_commit")
 
 
 class RuntimeMismatch(ValueError):
@@ -175,10 +176,18 @@ class GitPublication:
     url: str
     remote: str
 
-    def latest(self):
+    def latest(self, branch=None):
         with TemporaryDirectory(prefix="agent-control-publication-") as directory:
             git(directory, "init", "--bare", "--template=")
-            return self.default_head(directory)
+            if branch is None:
+                return self.default_head(directory)
+            ref = f"refs/heads/{branch}"
+            git(directory, "check-ref-format", ref)
+            reply = git(directory, "ls-remote", "--exit-code", "--refs", "--", self.remote, ref)
+            revision, _, actual = reply.strip().partition(b"\t")
+            if actual != ref.encode() or not COMMIT.fullmatch(revision.decode()):
+                raise PublicationUnavailable(f"the remote did not report the published branch {branch}")
+            return branch, revision.decode()
 
     def default_head(self, directory):
         head = git(directory, "ls-remote", "--symref", "--exit-code", "--", self.remote, "HEAD")
@@ -215,6 +224,27 @@ class GitPublication:
                 files[path] = git(directory, "cat-file", "blob", blob.decode())
         return branch, commit, files, skipped
 
+    def program_identity(self, commit):
+        if not COMMIT.fullmatch(commit):
+            raise ValueError("program identity requires a complete commit identifier")
+        with TemporaryDirectory(prefix="agent-control-program-") as directory:
+            git(directory, "init", "--bare", "--template=")
+            git(directory, "fetch", "--depth=1", "--no-tags", "--", self.remote, commit)
+            tree = git(directory, "ls-tree", "-rz", "FETCH_HEAD", "--",
+                       "agent_control", "apps", "pyproject.toml", "setup.cfg", "setup.py", "MANIFEST.in")
+            inputs = []
+            for entry in filter(None, tree.split(b"\0")):
+                header, _, filename = entry.partition(b"\t")
+                if filename.lower().endswith((b".md", b".rst")) or re.match(rb"^apps/[^/]+/config/", filename):
+                    continue
+                if re.fullmatch(rb"apps/[^/]+/app\.json", filename):
+                    metadata = json.loads(git(directory, "cat-file", "blob", header.split()[-1].decode()))
+                    program = {key: value for key, value in metadata.items()
+                               if key not in {"version", "description", "guide", "setup"}}
+                    entry = filename + b"\t" + json_text(program).encode()
+                inputs.append(entry)
+            return digest(b"\0".join(inputs))
+
 
 def publication_record(app, source, branch, commit, directory):
     if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
@@ -227,20 +257,23 @@ def publication_record(app, source, branch, commit, directory):
     framework = runtime.get("framework")
     release(framework, location=f"published {app} framework version")
     url, revision = package_url(runtime.get("url")), runtime.get("commit")
+    identity = None
     if revision == "publication":
         if url != package_url(source.url):
             raise ValueError("a publication runtime pin must name the repository supplying the configuration")
         revision = commit
+        if identity_for := getattr(source, "program_identity", None):
+            identity = identity_for(commit)
     if not url or not isinstance(revision, str) or not COMMIT.fullmatch(revision):
         raise ValueError(f"published {app} runtime must name an HTTPS Git repository and a complete commit")
     return {"app": app, "target": source.target, "branch": branch, "commit": commit,
             "framework": framework, "app_version": record["version"], "runtime_url": url,
-            "runtime_commit": revision}
+            "runtime_commit": revision, **({"program_identity": identity} if identity else {})}
 
 
 class Deployment:
-    def __init__(self, app, target, project=None):
-        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    def __init__(self, app, target, project=None, *, data_directory=None):
+        data = Path(data_directory or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         self.app = app
         self.target = target
         self.root = (data / "agent-control/deployments" / app).resolve() / digest(target.encode())
@@ -314,17 +347,20 @@ class Deployment:
             raise ValueError(f"managed tool missing from deployment: {path}")
         return path
 
-    def install_program(self, record, stage, validate):
+    def install_program(self, record, stage, validate, *, lifetime=None):
         with self.changing():
+            self.prune_tools()
             if len(list(self.root.glob("runtime-*"))) >= MAX_MANAGED_TOOLS:
-                raise ValueError("managed tool limit reached; stop the roles and deploy explicitly to retire old tools")
+                raise ValueError("all managed tool slots are in use; wait for an existing role or install to finish")
             folder = Path(mkdtemp(prefix="runtime-", dir=self.root))
+            lease = os.open(folder / ".lease", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         launcher = folder / "bin/agent-control"
         try:
             result = subprocess.run(
                 ["uv", "tool", "install", "--reinstall", f"git+{record['runtime_url']}@{record['runtime_commit']}"],
                 env={**os.environ, "UV_TOOL_DIR": str(folder / "tools"), "UV_TOOL_BIN_DIR": str(launcher.parent)},
-                capture_output=True, timeout=120,
+                capture_output=True, timeout=120, pass_fds=(lease,),
             )
             if result.returncode or not launcher.is_file():
                 raise ValueError("uv could not install the project-owned tool; check access to the published program")
@@ -336,20 +372,28 @@ class Deployment:
             )
             probe = subprocess.run([str(python), "-I", "-c", script, self.app],
                                    capture_output=True, text=True, timeout=15, check=True)
-            expected = {field: record[field] for field in ("framework", "app_version", "runtime_url", "runtime_commit")}
+            expected = {field: record[field] for field in RUNTIME_FIELDS}
             if json.loads(probe.stdout) != expected:
                 raise ValueError("the installed program does not match the published runtime pin")
             validate(stage, python)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            rmtree(folder)
-            raise
-        record["launcher"] = launcher.relative_to(self.root).as_posix()
-        try:
+            record["launcher"] = launcher.relative_to(self.root).as_posix()
             (stage / DEPLOYMENT_RECORD).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
-        except OSError:
-            rmtree(folder)
+        except BaseException:
+            self.release_tool(lease)
             raise
+        if lifetime is not None:
+            lifetime.callback(self.release_tool, lease)
+        else:
+            os.close(lease)
         return launcher
+
+    def release_tool(self, lease):
+        os.close(lease)
+        try:
+            with self.changing():
+                self.prune_tools()
+        except PublicationUnavailable as error:
+            print(f"publication tool cleanup: {error}", file=sys.stderr, flush=True)
 
     @contextmanager
     def changing(self):
@@ -369,7 +413,7 @@ class Deployment:
             os.close(fd)
 
     @contextmanager
-    def prepare(self, source, branch, expected_commit=None):
+    def prepare(self, source, branch, expected_commit=None, *, previous=None):
         branch, commit, files, skipped = source.read(self.app, branch)
         if expected_commit is not None and commit != expected_commit:
             raise PublicationUnavailable(f"{branch} publishes {commit}, but --expect-commit names {expected_commit}; "
@@ -388,6 +432,18 @@ class Deployment:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(contents)
             record = publication_record(self.app, source, branch, commit, stage)
+            if (previous and record.get("program_identity") and record["framework"] == previous["framework"]
+                    and record["runtime_url"] == previous["runtime_url"]):
+                identity = previous.get("program_identity")
+                if identity is None:
+                    identity = source.program_identity(previous["runtime_commit"])
+                if identity == record["program_identity"]:
+                    record["runtime_commit"] = previous["runtime_commit"]
+                    if record["app_version"] != previous["app_version"]:
+                        record["configuration_version"] = record["app_version"]
+                        record["app_version"] = previous["app_version"]
+            if previous and previous.get("launcher") and all(previous[field] == record[field] for field in RUNTIME_FIELDS):
+                record["launcher"] = previous["launcher"]
             (stage / DEPLOYMENT_RECORD).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
             yield stage, record, sorted(skipped)
 
@@ -421,19 +477,41 @@ class Deployment:
 
     def prune_tools(self):
         running = Path(sys.prefix).resolve()
+        retained = set()
+        for release in self.root.glob("release-*"):
+            if release.is_symlink() or not release.is_dir():
+                continue
+            record = self.release_status(release)
+            if launcher := record.get("launcher"):
+                retained.add(PurePosixPath(launcher).parts[0])
         for tool in self.root.glob("runtime-*"):
-            if tool.is_dir() and not tool.is_symlink() and not running.is_relative_to(tool):
+            if tool.name in retained or not tool.is_dir() or tool.is_symlink() or running.is_relative_to(tool):
+                continue
+            lease = os.open(tool / ".lease", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
                 rmtree(tool)
+            finally:
+                os.close(lease)
 
     def apply(self, stage, record, role):
         with self.changing():
             current = self.status()
-            if current["commit"] == record["commit"]:
+            if record.get("launcher"):
+                self.launcher(record)
+            same_release = current["commit"] == record["commit"] and all(
+                current[field] == record[field] for field in RUNTIME_FIELDS
+            )
+            if same_release and (not record.get("launcher") or current.get("launcher")):
                 snapshot = self.configuration.resolve()
             else:
                 snapshot = self.activate(stage)
             self.point(self.role_pointer(role), snapshot)
             self.prune(keep_previous=True)
+            self.prune_tools()
             return self.release_status(snapshot)
 
     def deploy(self, source, branch=None, *, expected_commit=None):
@@ -475,7 +553,7 @@ class Deployment:
 def changed_configuration(previous, candidate):
     def files(root):
         return {path.relative_to(root).as_posix(): path.read_bytes()
-                for path in root.rglob("*") if path.is_file() and path.name != DEPLOYMENT_RECORD}
+                for path in root.rglob("*") if path.is_file() and path.name not in {DEPLOYMENT_RECORD, MANIFEST}}
 
     before, after = files(Path(previous)), files(candidate)
     return [name for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
@@ -489,9 +567,9 @@ class PublishedUpdates:
         self.record = record
         self.validate = validate
         self.query = None
-        self.queried = False
         self.next_poll = 0
         self.reload = False
+        self.printed = False
         self.error = None
         self.report = report
         self.reporting = None
@@ -501,9 +579,13 @@ class PublishedUpdates:
         self.desired = None
         self.install = install
         self.launcher = None
+        self.silent = None
+        self.preparing = None
+        self.prepared = None
+        self.retry_after = 0
 
     def inspect(self, known):
-        branch, commit = self.source.latest()
+        branch, commit = self.source.latest(self.record["branch"])
         if branch != self.record["branch"] or commit == self.record["commit"]:
             return (branch, commit), None
         if known and known["state"] == "active" and commit == known["data"]["commit"]:
@@ -511,11 +593,14 @@ class PublishedUpdates:
         ident = digest(json_text([self.record["app"], self.record["target"], self.role, branch, commit]).encode())[:24]
         data = {"branch": branch, "commit": commit, "current": self.record["commit"], "files": []}
         try:
-            with self.deployment.prepare(self.source, branch, commit) as (stage, record, _):
+            with self.deployment.prepare(self.source, branch, commit, previous=self.record) as (stage, record, _):
                 data["files"] = changed_configuration(self.record["configuration"], stage)
                 if matches_runtime(record, installed_runtime(self.record["app_version"])):
-                    self.validate(stage)
-                    data["action"] = "configuration"
+                    if data["files"]:
+                        self.validate(stage)
+                        data["action"] = "configuration"
+                    else:
+                        data["action"] = "metadata"
                 else:
                     data["action"] = "program"
                     data["install"] = install_command(record)
@@ -531,33 +616,50 @@ class PublishedUpdates:
             "title": "Published application update", "configuration": self.record["configuration"],
         }
 
-    def apply(self, task):
+    def prepare_update(self, task):
         branch, commit = task["data"]["branch"], task["data"]["commit"]
-        if self.source.latest() != (branch, commit):
-            return False
-        with self.deployment.prepare(self.source, branch, commit) as (stage, record, _):
-            installed = None
+        with ExitStack() as resources:
+            stage, record, _ = resources.enter_context(
+                self.deployment.prepare(self.source, branch, commit, previous=self.record))
             if matches_runtime(record, installed_runtime(self.record["app_version"])):
-                self.validate(stage)
+                if task["data"]["action"] != "metadata":
+                    self.validate(stage)
             elif self.install is not None and record["runtime_url"] == self.record["runtime_url"]:
-                installed = self.install(record, stage)
+                self.install(record, stage, resources)
             else:
-                return False
-            try:
-                if self.source.latest() != (branch, commit):
-                    return False
-                deployed = self.deployment.apply(stage, record, self.role)
-                self.launcher = self.deployment.launcher(deployed)
-                return True
-            finally:
-                if installed is not None and self.launcher != installed:
-                    rmtree(installed.parent.parent)
+                raise RuntimeMismatch("the prepared program does not match the role's runtime")
+            if self.source.latest(branch) != (branch, commit):
+                raise PublicationUnavailable("the publication changed during preparation")
+            return task["id"], stage, record, resources.pop_all()
+
+    def apply(self, task):
+        if self.prepared is None or self.prepared[0] != task["id"]:
+            return False
+        _, stage, record, resources = self.prepared
+        self.prepared = None
+        with resources:
+            deployed = self.deployment.apply(stage, record, self.role)
+            self.launcher = self.deployment.launcher(deployed)
+        return True
+
+    def close(self):
+        if self.prepared is not None:
+            self.prepared[3].close()
+            self.prepared = None
+        if self.preparing is not None:
+            _, future = self.preparing
+            self.preparing = None
+
+            def discard(finished):
+                if not finished.cancelled() and finished.exception() is None:
+                    finished.result()[3].close()
+
+            future.add_done_callback(discard)
 
     def advance(self, store, workers, now, interval, out, *, idle, once=False, command=()):
         _, task, written, ready = store.deployment_update()
         if self.query is not None and self.query.done():
             query, self.query = self.query, None
-            self.queried = True
             try:
                 self.desired, result = query.result()
             except Exception as error:
@@ -566,17 +668,13 @@ class PublishedUpdates:
                     print(f"publication: {error}", file=sys.stderr, flush=True)
             else:
                 self.error = None
-                if result is not None and result != task:
+                self.silent = result if result and result["data"]["action"] == "metadata" else None
+                if result is not None and not self.silent and result != task:
                     store.save_deployment_update(result)
                     _, task, written, ready = store.deployment_update()
-                elif result is None and task and task["state"] == "active":
+                elif (result is None or self.silent) and task and task["state"] == "active":
                     store.cancel_deployment_update(task)
-                    task = None
-                if result and (idle or ready):
-                    data = task["data"]
-                    automated = self.install is not None and data.get("runtime_url") == self.record["runtime_url"]
-                    if data["action"] == "configuration" or (data["action"] == "program" and automated):
-                        self.reload = task
+                    task, written, ready = None, False, False
 
         if task and not written:
             data = task["data"]
@@ -588,9 +686,34 @@ class PublishedUpdates:
                 notice["check"] = [*command, "task", task["id"], "--state", str(store.path)]
             print(json_text(notice), file=out, flush=True)
             store.mark_deployment_update(task["id"])
-            if once:
+            self.printed = True
+
+        desired_task = self.silent or task
+        can_prepare = self.can_prepare(desired_task)
+        if self.preparing is not None and self.preparing[1].done():
+            preparing, future = self.preparing
+            self.preparing = None
+            try:
+                self.prepared = future.result()
+            except Exception as error:
+                if desired_task and preparing == desired_task["id"]:
+                    self.retry_after = now + max(1, interval)
+                    if not self.silent:
+                        desired_task["data"]["error"] = str(error)
+                        desired_task["data"]["retry_at"] = time.time() + max(1, interval)
+                        store.save_deployment_update(desired_task)
+                    print(f"publication preparation: {error}", file=sys.stderr, flush=True)
+        if self.prepared is not None:
+            if not can_prepare or self.prepared[0] != desired_task["id"]:
+                self.prepared[3].close()
+                self.prepared = None
+            elif idle or ready or self.silent:
+                self.reload = desired_task
                 return True
-        if self.reload:
+        if (can_prepare and self.prepared is None and self.preparing is None and now >= self.retry_after
+                and time.time() >= desired_task["data"].get("retry_at", 0)):
+            self.preparing = desired_task["id"], workers.submit(self.prepare_update, desired_task)
+        if once and self.printed and self.preparing is None:
             return True
         if self.query is None and now >= self.next_poll:
             self.next_poll = now + interval
@@ -598,6 +721,14 @@ class PublishedUpdates:
         if self.report is not None:
             self.publish_version(workers, now)
         return False
+
+    def can_prepare(self, task):
+        if not task or task["state"] != "active" or (task["data"]["branch"], task["data"]["commit"]) != self.desired:
+            return False
+        data = task["data"]
+        return (data["action"] in {"metadata", "configuration"}
+                or (data["action"] == "program" and self.install is not None
+                    and data["runtime_url"] == self.record["runtime_url"]))
 
     def publish_version(self, workers, now):
         if self.reporting is not None and self.reporting[1].done():
@@ -617,3 +748,51 @@ class PublishedUpdates:
             if branch == self.record["branch"] and commit != self.reported:
                 self.next_report = now + 60
                 self.reporting = commit, workers.submit(self.report, commit, self.record)
+
+
+def run_published_role(deployment, source, role, version, validate, invoke, store, *,
+                       once=False, deadline=None, restart=None, report=None, install=None):
+    """Run an application role and switch its prepared release at a safe point."""
+    if install is not None and restart is None:
+        raise ValueError("automatic program installation requires a restart callback")
+    resumed = False
+    retry = False
+    while True:
+        try:
+            with deployment.use(version, role=role, pin=True) as record:
+                updates = PublishedUpdates(deployment, source, role, record, validate, report=report, install=install)
+                if retry:
+                    updates.next_poll = time.monotonic() + 60
+                result = invoke(record, updates, resumed)
+        except RuntimeMismatch:
+            current = deployment.role_status(role)
+            branch, commit = source.latest(current["branch"])
+            if branch != current["branch"] or commit == current["commit"]:
+                raise
+            with deployment.prepare(source, branch, commit, previous=current) as (stage, record, _):
+                if not matches_runtime(record, installed_runtime(version)):
+                    raise
+                validate(stage)
+                with store.claim():
+                    deployment.apply(stage, record, role)
+            continue
+        if not updates.reload:
+            return result
+        try:
+            with store.claim():
+                applied = updates.apply(updates.reload)
+                if applied and updates.reload["data"]["action"] == "metadata":
+                    store.running_deployment(deployment.role_status(role))
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            print(f"publication activation: {error}", file=sys.stderr)
+            applied = False
+        finally:
+            updates.close()
+        if once and (result != 3 or not applied or deadline is not None and time.monotonic() >= deadline):
+            return result
+        if applied and restart is not None and (
+            not once or updates.reload["data"]["action"] != "metadata"
+        ):
+            return restart(updates.launcher)
+        resumed = True
+        retry = not applied

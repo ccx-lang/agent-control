@@ -317,6 +317,181 @@ class PublishedDeploymentTest(unittest.TestCase):
             _, task, _, _ = Store(self.root / "wait.sqlite3").deployment_update()
             self.assertEqual((task["id"], task["state"]), (notice["task"], "done"))
 
+    def test_repeated_install_failure_does_not_starve_wait_business_notices(self):
+        self.deploy()
+        self.write_config(".installed.json", {
+            "name": "github", "version": self.version, "files": {},
+            "runtime": {"framework": __version__, "url": URL, "commit": "b" * 40},
+        })
+        self.git("add", ".agent-control/github/.installed.json")
+        self.git("commit", "-qm", "Pin an unavailable runtime")
+        self.git("push", "-q", str(self.remote), "main")
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO)
+        args = ("run", "github", "role", "implementer", "wait", "--auto-install",
+                "--timeout", "2", "--state", str(self.root / "wait.sqlite3"))
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
+                patch.object(deployment.Deployment, "install_program", side_effect=ValueError("uv failed")):
+            code, out, err = self.invoke(*args)
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(json.loads(out)["kind"], "deployment_update")
+            fixture.issues = [issue(4, "status:ready")]
+            fixture.histories[4] = [label_event(4, "status:ready")]
+            code, out, err = self.invoke(*args)
+            self.assertEqual(code, 0, out + err)
+            self.assertTrue(out, err)
+            self.assertEqual(json.loads(out)["event"], "issue.ready")
+            code, out, err = self.invoke(*args)
+            self.assertEqual((code, out), (3, ""), err)
+
+    def test_wait_delivers_business_while_publication_source_is_blocked(self):
+        self.deploy()
+        done = Event()
+
+        def slow_head(*args):
+            done.wait(3)
+            return "main", self.published
+
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO, issues=[issue(2, "status:ready")], histories={2: [label_event(2, "status:ready")]})
+        try:
+            with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                    patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
+                    patch.object(deployment.GitPublication, "latest", side_effect=slow_head):
+                code, out, err = self.invoke("run", "github", "role", "implementer", "wait", "--timeout", "1",
+                                             "--state", str(self.root / "wait.sqlite3"))
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(json.loads(out)["event"], "issue.ready")
+        finally:
+            done.set()
+
+    def test_wait_observes_the_configured_release_branch_and_ignores_main(self):
+        self.git("branch", "release", self.published)
+        self.git("push", "-q", str(self.remote), "release")
+        self.deploy("--branch", "release")
+        self.git("switch", "-q", "release")
+        guide = self.config / "github-skills.md"
+        guide.write_text(guide.read_text() + "\n# Release update\n")
+        self.git("add", ".agent-control/github/github-skills.md")
+        self.git("commit", "-qm", "Publish release branch skill")
+        self.git("push", "-q", str(self.remote), "release")
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO)
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                patch.object(entry, "validate_publication"), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0):
+            code, out, err = self.invoke("run", "github", "role", "implementer", "wait", "--timeout", "2",
+                                         "--state", str(self.root / "wait.sqlite3"))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(json.loads(out)["message"]["branch"], "release")
+        self.assertEqual(deployment.Deployment("github", REPO).role_status("implementer")["commit"],
+                         self.git("rev-parse", "HEAD"))
+
+    def test_wait_records_a_docs_only_publication_without_requiring_program_install(self):
+        guide = self.checkout / "notes.md"
+        guide.write_text("Old project notes")
+        package = self.checkout / "agent_control"
+        package.mkdir()
+        (package / "cli.py").write_text("# program")
+        self.write_config(".installed.json", {
+            "name": "github", "version": self.version, "files": {},
+            "runtime": {"framework": __version__, "url": URL, "commit": "publication"},
+        })
+        self.git("add", ".agent-control/github/.installed.json", "notes.md", "agent_control")
+        self.git("commit", "-qm", "Publish self-hosted release")
+        self.git("push", "-q", str(self.remote), "main")
+        program = self.git("rev-parse", "HEAD")
+        self.deploy()
+        guide.write_text("New project notes")
+        manifest_path = self.config / ".installed.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["version"] = "9.9.9"
+        self.write_config(".installed.json", manifest)
+        self.git("add", "notes.md", ".agent-control/github/.installed.json")
+        self.git("commit", "-qm", "Change project notes only")
+        self.git("push", "-q", str(self.remote), "main")
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO)
+        args = ("run", "github", "role", "implementer", "wait", "--timeout", "2",
+                "--state", str(self.root / "wait.sqlite3"))
+        with patch.object(deployment, "installed_source", return_value=(URL, program)), \
+                patch.object(entry, "validate_publication"), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0):
+            code, out, err = self.invoke(*args)
+            self.assertEqual((code, out), (3, ""), err)
+            active = deployment.Deployment("github", REPO).role_status("implementer")
+            self.assertEqual((active["commit"], active["runtime_commit"]), (self.git("rev-parse", "HEAD"), program))
+            self.assertEqual((active["configuration_version"], active["app_version"]), ("9.9.9", self.version))
+
+            (package / "cli.py").write_text("# new program")
+            self.git("add", "agent_control/cli.py")
+            self.git("commit", "-qm", "Change program")
+            self.git("push", "-q", str(self.remote), "main")
+            code, out, err = self.invoke(*args)
+            self.assertEqual(code, 0, err)
+            notice = json.loads(out)
+            self.assertEqual(notice["message"]["action"], "program")
+            self.assertEqual(notice["message"]["runtime_commit"], self.git("rev-parse", "HEAD"))
+
+    def test_auto_install_recovers_capacity_without_removing_a_peers_install(self):
+        self.deploy()
+        from agent_control import deployment
+        runtime = deployment.Deployment("github", REPO)
+        retained = runtime.root / "runtime-retained"
+        launcher = retained / "bin" / "agent-control"
+        launcher.parent.mkdir(parents=True)
+        launcher.touch()
+        with runtime.prepare(self.publication(self.checkout), "main") as (stage, record, _):
+            record["launcher"] = launcher.relative_to(runtime.root).as_posix()
+            (stage / ".deployment.json").write_text(json.dumps(record))
+            runtime.apply(stage, record, "lead")
+        for number in range(deployment.MAX_MANAGED_TOOLS):
+            (runtime.root / f"runtime-abandoned{number}").mkdir()
+
+        def uv_and_probe(command, **options):
+            if command[0] == "uv":
+                binary = Path(options["env"]["UV_TOOL_BIN_DIR"]) / "agent-control"
+                binary.parent.mkdir()
+                binary.touch()
+                return subprocess.CompletedProcess(command, 0)
+            expected = {field: record[field] for field in ("framework", "app_version", "runtime_url", "runtime_commit")}
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(expected))
+
+        with runtime.prepare(self.publication(self.checkout), "main") as (stage, record, _), \
+                patch.object(deployment.subprocess, "run", side_effect=uv_and_probe):
+            installed = runtime.install_program(record, stage, lambda *_: None)
+        self.assertEqual(runtime.launcher(runtime.role_status("lead")), launcher)
+        self.assertTrue(installed.exists())
+        self.assertEqual(set(runtime.root.glob("runtime-*")), {retained, installed.parent.parent})
+
+    def test_auto_install_preserves_new_launcher_when_peer_adopted_same_publication_manually(self):
+        self.deploy()
+        from agent_control import deployment
+        runtime = deployment.Deployment("github", REPO)
+        self.git("commit", "--allow-empty", "-qm", "Publish another release")
+        self.git("push", "-q", str(self.remote), "main")
+        with runtime.prepare(self.publication(self.checkout), "main") as (stage, record, _):
+            lead = runtime.apply(stage, record, "lead")
+        self.assertIsNone(runtime.launcher(lead))
+        with runtime.prepare(self.publication(self.checkout), "main") as (stage, record, _):
+            launcher = runtime.root / "runtime-new" / "bin" / "agent-control"
+            launcher.parent.mkdir(parents=True)
+            launcher.touch()
+            record["launcher"] = launcher.relative_to(runtime.root).as_posix()
+            (stage / ".deployment.json").write_text(json.dumps(record))
+            implementation = runtime.apply(stage, record, "implementer")
+        self.assertEqual(runtime.launcher(implementation), launcher)
+        self.assertIsNone(runtime.launcher(runtime.role_status("lead")))
+
     def test_wrong_package_revision_cannot_start_a_role(self):
         self.deploy()
         from agent_control import deployment
@@ -441,3 +616,9 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("preview", err)
         self.assertIn("implement-issue", json.loads(out)["steps"])
+
+    def test_published_application_runs_its_offline_conformance_command(self):
+        with patch.dict(vars(github_app)):
+            code, out, err = self.invoke("test-publication", "github")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(json.loads(out), {"case": "published configuration update", "status": "passed"})
