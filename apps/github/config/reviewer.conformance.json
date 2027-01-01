@@ -538,6 +538,44 @@
           }
         }
       ]
+    },
+    {
+      "name": "修订评论按 PR 作者送达，主管跟进两项",
+      "moments": [
+        {
+          "at": 1767225604,
+          "queries": {"github-comments":{"input":{},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [],
+            "notices": []
+          }
+        },
+        {
+          "at": 1767225606,
+          "queries": {"github-comments":{"input":{"issues":[],"issues/comments":[{"id":712,"html_url":"https://github.com/example/fixture/pull/71#issuecomment-712","created_at":"2026-01-01T00:00:05Z","updated_at":"2026-01-01T00:00:05Z","user":{"login":"fixture-maintainer"},"body":"请说明这项修改的验证依据。","issue_url":"https://api.github.com/repos/example/fixture/issues/71"},{"id":722,"html_url":"https://github.com/example/fixture/pull/72#issuecomment-722","created_at":"2026-01-01T00:00:05Z","updated_at":"2026-01-01T00:00:05Z","user":{"login":"fixture-maintainer"},"body":"请说明这项修改的验证依据。","issue_url":"https://api.github.com/repos/example/fixture/issues/72"}],"pulls/comments":[],"collaborators/fixture-maintainer/permission":[{"role_name":"maintain","permission":"write"}],"issues/71/timeline":[{"id":711,"event":"labeled","created_at":"2026-01-01T00:00:00Z","label":{"name":"status:changes"}},{"id":712,"event":"commented","created_at":"2026-01-01T00:00:05Z","user":{"login":"fixture-maintainer"}}],"pulls/71":[{"user":{"login":"fixture-lead[bot]"}}],"issues/72/timeline":[{"id":721,"event":"labeled","created_at":"2026-01-01T00:00:00Z","label":{"name":"status:changes"}},{"id":722,"event":"commented","created_at":"2026-01-01T00:00:05Z","user":{"login":"fixture-maintainer"}}],"pulls/72":[{"user":{"login":"fixture-implementer[bot]"}}]},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [],
+            "notices": []
+          }
+        },
+        {
+          "at": 1767225607,
+          "queries": {"github-comments":{"input":{"issues":[],"issues/comments":[{"id":712,"html_url":"https://github.com/example/fixture/pull/71#issuecomment-712","created_at":"2026-01-01T00:00:05Z","updated_at":"2026-01-01T00:00:05Z","user":{"login":"fixture-maintainer"},"body":"请说明这项修改的验证依据。","issue_url":"https://api.github.com/repos/example/fixture/issues/71"},{"id":722,"html_url":"https://github.com/example/fixture/pull/72#issuecomment-722","created_at":"2026-01-01T00:00:05Z","updated_at":"2026-01-01T00:00:05Z","user":{"login":"fixture-maintainer"},"body":"请说明这项修改的验证依据。","issue_url":"https://api.github.com/repos/example/fixture/issues/72"}],"pulls/comments":[],"collaborators/fixture-maintainer/permission":[{"role_name":"maintain","permission":"write"}],"issues/71/timeline":[{"id":711,"event":"labeled","created_at":"2026-01-01T00:00:00Z","label":{"name":"status:changes"}},{"id":712,"event":"commented","created_at":"2026-01-01T00:00:05Z","user":{"login":"fixture-maintainer"}}],"pulls/71":[{"user":{"login":"fixture-lead[bot]"}}],"issues/72/timeline":[{"id":721,"event":"labeled","created_at":"2026-01-01T00:00:00Z","label":{"name":"status:changes"}},{"id":722,"event":"commented","created_at":"2026-01-01T00:00:05Z","user":{"login":"fixture-maintainer"}}],"pulls/72":[{"user":{"login":"fixture-implementer[bot]"}}]},"error":null}},
+          "push": [],
+          "expect": {
+            "observations": [],
+            "events": [],
+            "tasks": [],
+            "notices": []
+          }
+        }
+      ]
     }
   ]
 }

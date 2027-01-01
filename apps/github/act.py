@@ -76,15 +76,17 @@ def input_file(path):
     return content
 
 
-def item(args, kind, *statuses, allow_closed=False):
+def item(args, kind, *statuses, allow_closed=False, number=None):
     """Read an Issue or pull request and check its state and status label."""
-    raw = api(args.role, "GET", f"repos/{REPO}/issues/{args.number}")
+    if number is None:
+        number = args.number
+    raw = api(args.role, "GET", f"repos/{REPO}/issues/{number}")
     actual = "pull" if "pull_request" in raw else "issue"
-    require(kind in (None, actual), f"#{args.number} is not {'a pull request' if kind == 'pull' else 'an Issue'}")
-    require(allow_closed or raw["state"] == "open", f"#{args.number} is closed")
-    found = [label["name"] for label in raw["labels"] if label["name"].startswith("status:")]
+    require(kind in (None, actual), f"#{number} is not {'a pull request' if kind == 'pull' else 'an Issue'}")
+    require(allow_closed or raw["state"] == "open", f"#{number} is closed")
+    found = status_labels(raw)
     require(not statuses or (len(found) == 1 and found[0] in statuses),
-            f"#{args.number} has {', '.join(found) or 'no status label'}; {args.action} needs {' or '.join(statuses)}")
+            f"#{number} has {', '.join(found) or 'no status label'}; {args.action} needs {' or '.join(statuses)}")
     return {**raw, "kind": actual, "status": found[0] if found else None}
 
 
@@ -394,14 +396,19 @@ def set_draft(args, raw, draft):
 
 
 def open_pull(args):
+    body = args.text if args.number is None else f"Closes #{args.number}\n\n{args.text}"
     if args.role == "implementer":
         item(args, "issue", "status:in-progress")
-    elif args.number is not None:
-        item(args, "issue")
+    else:
+        for number in dict.fromkeys(closed_issues(body)):
+            statuses = status_labels(item(args, "issue", number=number))
+            require("status:in-progress" not in statuses,
+                    f"#{number} was already claimed by the implementer; coordinate with the implementer or open for different work")
+            require("status:ready" not in statuses,
+                    f"#{number} is ready for the implementer; use lead take-back {number} before opening this PR")
     branch = git("branch", "--show-current")
     require(branch, "switch to a feature branch; HEAD is detached")
     owner = REPO.split("/")[0]
-    body = args.text if args.number is None else f"Closes #{args.number}\n\n{args.text}"
     existing = api(args.role, "GET", f"repos/{REPO}/pulls?state=open&head={owner}:{quote(branch)}&per_page=100")
     for raw in existing:
         statuses = status_labels(raw)

@@ -183,7 +183,9 @@ class ConformanceTest(unittest.TestCase):
         def drops_task(app, batch):
             result = decide(app, batch)
             if not batch["sources"]["github"]["available"]:
-                result.tasks.clear()
+                for identifier, task in list(result.tasks.items()):
+                    if task.get("route_source") == "github":
+                        del result.tasks[identifier]
             return result
 
         def repeats_notice(app, batch):

@@ -187,6 +187,7 @@ class UpdateBaseTest(unittest.TestCase):
         self.check_lead_pull_cycle(drafts=True, linked=False)
 
     def test_lead_owns_the_pull_cycle_with_an_issue(self):
+        self.action("lead", "take-back", 1)
         self.check_lead_pull_cycle(drafts=False, linked=True)
 
     def test_lead_owns_open_retry_without_an_issue(self):
@@ -207,6 +208,27 @@ class UpdateBaseTest(unittest.TestCase):
         self.assertEqual(self.hub.status(2), ["status:review"])
         self.assertEqual(sum(method == "POST" and path == f"repos/{REPO}/pulls"
                              for _, method, path, _ in self.hub.writes), 1)
+
+    def test_lead_open_refuses_a_ready_issue_until_it_is_taken_back(self):
+        opening = ("lead", "open", 1, "--base", "main", "--title", "Plan")
+        self.action(*opening, text="Document the decision", error="use lead take-back 1")
+        self.assertEqual((self.pushes, self.hub.writes), ([], []))
+        self.action("lead", "take-back", 1)
+        self.action(*opening, text="Document the decision")
+        self.assertEqual(self.hub.status(2), ["status:review"])
+
+    def test_lead_open_refuses_an_issue_claimed_by_the_implementer(self):
+        self.action("implementer", "claim", 1)
+        before = list(self.hub.writes)
+        self.action("lead", "open", 1, "--base", "main", "--title", "Plan", text="Document the decision",
+                    error="already claimed by the implementer")
+        self.assertEqual(self.pushes, [])
+        self.assertEqual(self.hub.writes, before)
+
+    def test_lead_open_checks_issues_linked_in_the_body(self):
+        self.action("lead", "open", "--base", "main", "--title", "Plan", text="Closes #1\n\nDocument the decision",
+                    error="use lead take-back 1")
+        self.assertEqual((self.pushes, self.hub.writes), ([], []))
 
     def test_update_before_release_keeps_draft_until_new_head_is_approved(self):
         self.open_reviewed(draft=True, release=False)
