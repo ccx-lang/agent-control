@@ -1,6 +1,7 @@
 """Read and evaluate the GitHub state of an opt-in draft release."""
 
 from datetime import datetime
+from hashlib import sha256
 import json
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -39,7 +40,12 @@ def reader(repository, role):
         try:
             return github_app.request_json("GET", f"repos/{repository}/{path}", token, timeout=15)
         except HTTPError as error:
+            headers = error.headers or {}
+            limited = headers.get("X-RateLimit-Remaining") == "0" or headers.get("Retry-After")
             error.close()
+            if path.startswith("actions/runs?") and error.code in {403, 404} and not limited:
+                # Workflow identity is optional. Keep unmatched check results as merge blockers.
+                return {"workflow_runs": []}
             raise RuntimeError(f"GitHub GET {path}: HTTP {error.code}") from None
 
     return get
@@ -96,26 +102,49 @@ def epoch(value):
 
 def observed_after_release(entry, existing, since):
     created = entry.get("created_at")
-    return (entry["id"] not in existing and entry.get("suite") not in existing
-            and (since is None or created is None or created >= since))
+    return entry.get("rerun_after_release", False) or (
+        entry["id"] not in existing and entry.get("suite") not in existing
+        and (since is None or created is None or created >= since)
+    )
 
 
-def commit_checks(get, head, existing, since):
+def reruns_after_release(get, path, runs, existing, since):
+    # A job can start late in an old suite without having been rerun.
+    recent = [run for run in runs if f"run:{run['id']}" not in existing
+              and (epoch(run.get("started_at")) or 0) >= since]
+    if not recent:
+        return set()
+    earlier = {run["name"] for run in pages(get, f"{path}?filter=all", "check_runs")
+               if f"run:{run['id']}" in existing or (epoch(run.get("started_at")) or since) < since}
+    return {run["id"] for run in recent if run["name"] in earlier}
+
+
+def commit_checks(get, head, *, existing=frozenset(), since=None):
     checks = []
-    for suite in pages(get, f"commits/{head}/check-suites", "check_suites"):
+    suites = list(pages(get, f"commits/{head}/check-suites", "check_suites"))
+    workflows = {}
+    if since is not None and any((suite.get("app") or {}).get("slug") == "github-actions" for suite in suites):
+        actions = pages(get, f"actions/runs?head_sha={head}", "workflow_runs")
+        workflows = {run["check_suite_id"]: run["workflow_id"] for run in actions if run["head_sha"] == head}
+    for suite in suites:
         number = suite["id"]
         record = {"id": f"suite:{number}", "state": "suite", "status": suite["status"],
-                  "created_at": epoch(suite.get("created_at"))}
-        if not observed_after_release(record, existing, since):
-            continue
+                  "created_at": epoch(suite.get("created_at")), "workflow": workflows.get(number)}
         checks.append(record)
         # GitHub's latest view replaces reruns within this suite. Querying
         # suites individually keeps same-named jobs from different workflows.
-        for run in pages(get, f"check-suites/{number}/check-runs?filter=latest", "check_runs"):
+        path = f"check-suites/{number}/check-runs"
+        runs = list(pages(get, f"{path}?filter=latest", "check_runs"))
+        reruns = set()
+        if since is not None and not observed_after_release(record, existing, since):
+            reruns = reruns_after_release(get, path, runs, existing, since)
+        for run in runs:
             state = "running" if run["status"] != "completed" else "passed" if run["conclusion"] in PASSED else "failed"
             checks.append({"id": f"run:{run['id']}", "name": run["name"], "state": state,
                            "app": (run.get("app") or {}).get("id"), "suite": record["id"],
-                           "created_at": record["created_at"] or epoch(run.get("started_at"))})
+                           "created_at": record["created_at"] or epoch(run.get("started_at")),
+                           "started_at": run.get("started_at"), "completed_at": run.get("completed_at"),
+                           "workflow": record["workflow"], "rerun_after_release": run["id"] in reruns})
     statuses = pages(get, f"commits/{head}/statuses")
     for status in latest(statuses, lambda entry: (entry["context"], (entry.get("creator") or {}).get("id"))):
         state = "passed" if status["state"] == "success" else "running" if status["state"] == "pending" else "failed"
@@ -124,29 +153,28 @@ def commit_checks(get, head, existing, since):
     return checks
 
 
-def pull_checks(get, head, merge_sha, *, existing=frozenset(), since=None):
-    at_head = commit_checks(get, head, existing, since)
-    at_merge = commit_checks(get, merge_sha, existing, since) if merge_sha and merge_sha != head else []
-    # Both SHAs can have current check results. Only identical records
-    # returned by both GitHub lookups can be collapsed.
-    return list({entry["id"]: entry for entry in at_head + at_merge}.values())
-
-
 def assess(checks, existing, required, expired, *, since=None):
-    current = [entry for entry in checks if observed_after_release(entry, existing, since)]
-    fresh = [entry for entry in current if entry["state"] != "suite"]
-    suites_with_checks = {entry.get("suite") for entry in fresh}
-    active_suite = any(entry["state"] == "suite" and (
-        entry["status"] == "in_progress" or
-        (entry["status"] != "completed" and entry["id"] in suites_with_checks)
-    ) for entry in current)
+    jobs = [entry for entry in checks if entry["state"] != "suite"]
+    fresh = [entry for entry in jobs if observed_after_release(entry, existing, since)]
+    replacements = {(entry["workflow"], entry["name"]) for entry in fresh if entry.get("workflow")}
+    older = [entry for entry in jobs if not observed_after_release(entry, existing, since)]
+    replaced = {entry["id"] for entry in older if (entry.get("workflow"), entry["name"]) in replacements}
+    older_blockers = [entry for entry in older if entry["id"] not in replaced and entry["state"] != "passed"]
+    effective = fresh + older_blockers
+    suites_with_checks = {entry.get("suite") for entry in jobs}
+    suites_with_unreplaced_checks = {entry.get("suite") for entry in jobs if entry["id"] not in replaced}
+    active_suites = [
+        entry for entry in checks if entry["state"] == "suite" and entry["status"] != "completed"
+        and (entry["status"] == "in_progress" or entry.get("workflow") or entry["id"] in suites_with_checks)
+        and (entry["id"] not in suites_with_checks or entry["id"] in suites_with_unreplaced_checks)
+    ]
     completed = {(entry["name"], entry["app"]) for entry in fresh if entry["state"] == "passed"}
     any_app = {name for name, _ in completed}
     missing = sorted({name for name, app in required
                       if (name not in any_app if app is None else (name, app) not in completed)})
-    running = sorted({entry["name"] for entry in fresh if entry["state"] == "running"})
-    failed = sorted({entry["name"] for entry in fresh if entry["state"] == "failed"})
-    if active_suite or running:
+    running = sorted({entry["name"] for entry in effective if entry["state"] == "running"})
+    failed = sorted({entry["name"] for entry in effective if entry["state"] == "failed"})
+    if active_suites or running:
         state = "running"
     elif failed:
         state = "failed"
@@ -154,7 +182,17 @@ def assess(checks, existing, required, expired, *, since=None):
         state = "missing" if expired else "waiting"
     else:
         state = "passed"
-    return {"state": state, "missing": missing, "running": running, "failed": failed}
+    blockers = [{"id": entry["id"], "name": entry["name"], "state": entry["state"]} for entry in older_blockers]
+    named_running = {entry.get("suite") for entry in older_blockers if entry["state"] == "running"}
+    blockers.extend({"id": suite["id"], "name": "check suite", "state": "running"} for suite in active_suites
+                    if suite["id"] not in named_running and not observed_after_release(suite, existing, since))
+    result = {"state": state, "missing": missing, "running": running, "failed": failed,
+              "blocked_before_release": sorted(blockers, key=lambda entry: entry["id"])}
+    if state in {"passed", "failed"}:
+        evidence = sorted((entry["id"], entry.get("started_at"), entry.get("completed_at"), entry["state"])
+                          for entry in effective)
+        result["result_revision"] = sha256(json.dumps(evidence, separators=(",", ":")).encode()).hexdigest()
+    return result
 
 
 def review_round(timeline):
@@ -207,6 +245,21 @@ def released(timeline, lead, head, base):
     return {**recorded, "ready_id": event["id"], "since": elapsed_from}
 
 
+def draft_transition_since(timeline, lead, head, base, approved_at):
+    prepared = preparation(timeline, lead, head, base)
+    if prepared is None:
+        return None
+    position, _ = prepared
+    last = next((row for row in reversed(timeline[position + 1:])
+                 if row.get("event") in {"ready_for_review", "convert_to_draft"}), None)
+    if last and last["event"] == "convert_to_draft" and (last.get("actor") or {}).get("login") == lead:
+        if last.get("commit_id") in (None, head):
+            converted_at = epoch(last.get("created_at"))
+            if converted_at is not None and (approved_at is None or converted_at > approved_at):
+                return converted_at
+    return approved_at
+
+
 def inspect_release(item, timeline, lead, read, now, timeout):
     if item["draft"]:
         return {"state": "draft"}
@@ -215,7 +268,7 @@ def inspect_release(item, timeline, lead, read, now, timeout):
         return {"state": "untracked"}
     existing = set(release["existing"])
     since = release["since"]
-    checks = pull_checks(read, item["head"], item.get("merge_sha"), existing=existing, since=since)
+    checks = commit_checks(read, item["head"], existing=existing, since=since)
     required = branch_requirements(read, item["base"])
     return {**assess(checks, existing, required, now - since >= timeout, since=since),
             "ready_id": release["ready_id"], "since": release["since"]}

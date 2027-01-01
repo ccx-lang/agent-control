@@ -1,16 +1,18 @@
 """Tests for the opt-in release gate and its GitHub-owned state."""
 
 from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from agent_control import Controller, SourceResult
 from agent_control._apps.github import draft_release, github_app
 from agent_control.engine import decide
+from agent_control.runner import public_notice
 from agent_control.store import Store
 from agent_control.workflow import Application, parse_workflow
 from test_github_actions import BASE, REPO, FakeGitHub, bot
@@ -36,33 +38,44 @@ def suite(number, status="completed"):
     return {"id": number, "status": status, "created_at": RELEASE_TIME}
 
 
-def release_timeline():
+def release_timeline(existing=()):
     return [
         {"event": "labeled", "id": 5, "label": {"name": "status:review"}},
         {"event": "commented", "id": 6, "user": {"login": LEAD},
-         "body": draft_release.release_comment(HEAD, "main", 5, [])},
+         "body": draft_release.release_comment(HEAD, "main", 5, [{"id": ident} for ident in existing])},
         {"event": "ready_for_review", "id": 7, "actor": {"login": LEAD}, "created_at": RELEASE_TIME},
     ]
 
 
 class CheckResponses:
-    def __init__(self, runs, suites, *, required=("build",), at_merge=(), suites_without_checks=()):
+    def __init__(self, runs, suites, *, required=("build",), at_merge=(), suites_without_checks=(), workflows=None):
         self.refs = {HEAD: list(runs), "b" * 40: list(at_merge)}
         self.suites = suites
         self.suites_without_checks = suites_without_checks
         self.required = required
+        self.workflows = workflows or {}
+        for entry in self.suites:
+            if entry["id"] in self.workflows:
+                entry["app"] = {"slug": "github-actions"}
         self.suite_runs = {entry["id"]: [row for values in self.refs.values() for row in values
                                         if row["check_suite"]["id"] == entry["id"]] for entry in suites}
+        self.suite_history = {}
 
     def read(self, path):
         url = path.split("?")[0]
+        if url == "actions/runs":
+            assert f"?head_sha={HEAD}&" in path, path
+            return {"workflow_runs": [{"check_suite_id": number, "workflow_id": workflow, "head_sha": HEAD}
+                                      for number, workflow in self.workflows.items()]}
         if url == "rules/branches/main":
             return [{"type": "required_status_checks", "parameters": {
                 "required_status_checks": [{"context": context} for context in self.required]}}]
         if url == "branches/main":
             return {"protected": True, "protection": {"enabled": False}}
         if url.startswith("check-suites/"):
-            return {"check_runs": self.suite_runs[int(url.split("/")[1])]}
+            number = int(url.split("/")[1])
+            current = self.suite_runs[number]
+            return {"check_runs": current + self.suite_history.get(number, []) if "filter=all" in path else current}
         ref, resource = url.split("/")[1:]
         rows = self.refs[ref]
         if resource == "check-runs":
@@ -76,10 +89,10 @@ class CheckResponses:
             return []
         raise AssertionError(path)
 
-    def inspect(self, *, expired=False, merge_sha=None):
+    def inspect(self, *, expired=False, merge_sha=None, existing=()):
         item = {"draft": False, "head": HEAD, "base": "main", "merge_sha": merge_sha}
         now = draft_release.epoch(RELEASE_TIME) + (61 if expired else 1)
-        return draft_release.inspect_release(item, release_timeline(), LEAD, self.read, now, 60)
+        return draft_release.inspect_release(item, release_timeline(existing), LEAD, self.read, now, 60)
 
 
 class DraftReleaseTest(unittest.TestCase):
@@ -102,7 +115,7 @@ class DraftReleaseTest(unittest.TestCase):
         self.assertEqual(late["state"], "missing")
         self.assertEqual(late["missing"], ["build"])
         old_pending = check(1, state="running")
-        self.assertEqual(draft_release.assess([old_pending], {"run:1"}, required, True)["state"], "missing")
+        self.assertEqual(draft_release.assess([old_pending], {"run:1"}, required, True)["state"], "running")
         after_release = previous + [check(2, name="full")]
         result = draft_release.assess(after_release, {"run:1"}, required, True)
         self.assertEqual((result["state"], result["missing"]), ("missing", ["build"]))
@@ -180,6 +193,65 @@ class DraftReleaseTest(unittest.TestCase):
         fake.suite_runs[30] = [run(3, 30)]
         self.assertEqual(fake.inspect()["state"], "passed")
 
+    def test_new_report_replaces_an_old_check_from_the_same_workflow(self):
+        for old in ("success", "skipped", "failure", "cancelled", None):
+            for new, expected in (("success", "passed"), ("failure", "failed"), (None, "running")):
+                with self.subTest(old=old, new=new):
+                    before = run(1, 30, "in_progress" if old is None else "completed", old)
+                    after = run(2, 31, "in_progress" if new is None else "completed", new)
+                    fake = CheckResponses([before, after], [suite(30, "in_progress" if old is None else "completed"),
+                                                            suite(31)],
+                                          workflows={30: "build-workflow", 31: "build-workflow"})
+                    self.assertEqual(fake.inspect(existing=("suite:30", "run:1"))["state"], expected)
+
+    def test_old_check_without_a_replacement_still_blocks_if_failed_or_running(self):
+        for prior, required, same_name, expected in (
+            ("failure", False, False, "failed"), (None, False, False, "running"),
+            ("success", False, False, "passed"), ("skipped", False, False, "passed"),
+            ("success", True, False, "missing"), ("skipped", True, False, "missing"),
+            ("failure", False, True, "failed"),
+        ):
+            with self.subTest(prior=prior, required=required, same_name=same_name):
+                before = run(1, 30, "in_progress" if prior is None else "completed", prior, "lint")
+                after = run(2, 31, name="lint" if same_name else "full")
+                fake = CheckResponses([before, after], [suite(30), suite(31)], required=("lint",) if required else (),
+                                      workflows={30: "other-workflow", 31: "full-workflow"})
+                self.assertEqual(fake.inspect(existing=("suite:30", "run:1"), expired=True)["state"], expected)
+
+    def test_checks_from_a_different_commit_do_not_count(self):
+        fake = CheckResponses([run(1, 30)], [suite(30), suite(31)], at_merge=[run(2, 31, conclusion="failure")])
+        self.assertEqual(fake.inspect(merge_sha="b" * 40)["state"], "passed")
+
+    def test_unreadable_workflow_identity_preserves_the_old_failure(self):
+        fake = CheckResponses([run(1, 30, conclusion="failure"), run(2, 31)], [suite(30), suite(31)],
+                              workflows={30: "build-workflow", 31: "build-workflow"})
+
+        def reply(method, path, token, body=None, *, timeout):
+            path = path.removeprefix(f"repos/{REPO}/")
+            if path.startswith("actions/runs?") or path == "graphql":
+                self.assertEqual(method, "GET")
+                raise HTTPError(path, status, "Resource not accessible by integration", {}, BytesIO())
+            return fake.read(path)
+
+        for status in (403, 404):
+            with self.subTest(status=status), patch.object(github_app, "installation_token", return_value="token"), \
+                    patch.object(github_app, "request_json", side_effect=reply):
+                item = {"head": HEAD, "base": "main", "draft": False}
+                timeline = release_timeline(("suite:30", "run:1"))
+                result = draft_release.inspect_release(item, timeline, LEAD, draft_release.reader(REPO, "lead"),
+                                                       draft_release.epoch(RELEASE_TIME) + 61, 60)
+                self.assertEqual(result["state"], "failed")
+                self.assertEqual(result["blocked_before_release"], [{"id": "run:1", "name": "build", "state": "failed"}])
+
+    def test_rerun_in_an_old_suite_counts_but_a_first_late_report_does_not(self):
+        old = run(1, 30, conclusion="failure")
+        new = {**run(2, 30), "started_at": "2026-12-31T00:00:03Z"}
+        fake = CheckResponses([new], [suite(30)])
+        existing = ("suite:30", "run:1")
+        self.assertEqual(fake.inspect(existing=existing, expired=True)["state"], "missing")
+        fake.suite_history[30] = [old]
+        self.assertEqual(fake.inspect(existing=existing, expired=True)["state"], "passed")
+
     def test_suite_still_running_after_its_first_job_prevents_pass_or_missing(self):
         for required in ((), ("build", "full")):
             with self.subTest(required=required):
@@ -199,17 +271,27 @@ class ReleaseTrackingTest(unittest.TestCase):
             from agent_control._apps.github import control
         self.control = control
 
-    def observe_release(self, elapsed, *, draft=True, head=HEAD):
+    def observe_release(self, elapsed, *, draft=True, head=HEAD, returning=False, returned=False):
         timeline = release_timeline()[:2]
         timeline.append({"event": "labeled", "id": 7, "label": {"name": "status:approved"},
                          "actor": {"login": LEAD}, "created_at": RELEASE_TIME})
-        if not draft:
+        status = "status:approved"
+        if not draft or returning:
             timeline.append({"event": "ready_for_review", "id": 8, "actor": {"login": LEAD},
                              "created_at": "2026-12-31T00:00:08Z"})
+        if returning:
+            timeline.append({"event": "convert_to_draft", "id": 9, "actor": {"login": LEAD},
+                             "created_at": "2026-12-31T01:00:02Z"})
+            elapsed += 3600
+        if returned:
+            status = "status:changes"
+            timeline.append({"event": "labeled", "id": 10, "label": {"name": status},
+                             "actor": {"login": LEAD}, "created_at": "2026-12-31T01:00:08Z"})
         responses = {
             "issues?state=open&per_page=100": [],
             "pulls?state=open&per_page=100": [{"number": 2, "title": "Draft trial", "html_url": "pull/2",
-                                              "labels": [{"name": "status:approved"}], "draft": draft,
+                                              "labels": [{"name": status}], "draft": draft,
+                                              "user": {"login": "fixture-implementer[bot]"},
                                               "head": {"sha": head}, "base": {"ref": "main"}}],
             "issues/2/timeline?per_page=100": timeline,
         }
@@ -241,12 +323,69 @@ class ReleaseTrackingTest(unittest.TestCase):
         self.assertEqual(mismatch["event"], "pull.release_check")
         self.assertEqual(mismatch["message"]["release_check"], {"state": "draft"})
 
-    def snapshot(self, state):
+    def test_normal_return_does_not_dispatch_while_the_label_is_still_approved(self):
+        during = self.observe_release(2, returning=True)
+        self.assertNotIn("event", during)
+        returned = self.observe_release(6, returning=True, returned=True)
+        self.assertEqual(returned["event"], "pull.changes")
+
+    def test_interrupted_return_dispatches_after_the_grace_period(self):
+        interval = self.control.QUERY_INTERVAL
+        self.assertNotIn("event", self.observe_release(interval - 1, returning=True))
+        expired = self.observe_release(interval, returning=True)
+        self.assertEqual(expired["event"], "pull.release_check")
+        self.assertEqual(expired["message"]["release_check"], {"state": "draft"})
+
+    def snapshot(self, state, result=None):
         item = {"key": "reviewed-head", "repo": REPO, "kind": "pull", "number": 2, "head": HEAD,
                 "status": "status:approved", "work_revision": [15, None], "release_check": {"state": state}}
         if state != "unavailable":
             item["release_check"]["ready_id"] = 7
+        if result is not None:
+            item["release_check"].update(result)
         return {"2": self.control.observation(item)}
+
+    def test_notice_follows_new_check_results_and_ignores_a_lookup_failure(self):
+        cases = (
+            (("failed", "running", "failed"), (1, 2, 2), ["failed", "failed"]),
+            (("failed", "running", "passed"), (1, 2, 2), ["failed", "passed"]),
+            (("failed", "unavailable", "failed"), (1, 1, 1), ["failed"]),
+            (("passed", "unavailable", "passed"), (1, 1, 1), ["passed"]),
+            (("failed", "unavailable", "failed"), (1, 2, 2), ["failed", "failed"]),
+        )
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / "workflow.md"
+            workflow.write_text("## Checks\n- id: checks\n- needs: github\n", encoding="utf-8")
+            (root / "events.json").write_text(json.dumps({"github": {"pull.release_check": "@workflow.md#Checks"}}),
+                                             encoding="utf-8")
+            controller = Controller("lead", event_table="events.json", notice_message=self.control.item_message)
+            controller.source("github", lambda cursor, now: SourceResult(), status=self.control.task_status)
+            application = Application(root, controller, parse_workflow(workflow, controller))
+            for index, (states, ids, expected) in enumerate(cases):
+                with self.subTest(states=states, ids=ids):
+                    store = Store(root / f"case-{index}.sqlite3")
+                    store.initialize()
+                    received = []
+                    for now, (state, number) in enumerate(zip(states, ids)):
+                        result = None
+                        if state != "unavailable":
+                            status = "in_progress" if state == "running" else "completed"
+                            conclusion = {"passed": "success", "failed": "failure"}.get(state)
+                            result = CheckResponses([run(number, 30, status, conclusion)], [suite(30)]).inspect()
+                        store.collect("github", SourceResult(snapshot=self.snapshot(state, result)), now)
+                        batch = store.batch(controller, now)
+                        decision = decide(application, batch)
+                        store.commit(controller.role, batch, decision)
+                        for notice in decision.notices:
+                            task = decision.tasks[notice["task"]]
+                            emitted = public_notice(notice, task, task["step_ref"], controller.role,
+                                                    notice_message=controller.notice_message)
+                            received.append(emitted["message"]["release_check"]["state"])
+                    self.assertEqual(received, expected)
+                    active = [task for task in decision.tasks.values() if task["state"] == "active"]
+                    self.assertEqual(len(active), 1)
+                    self.assertFalse(active[0]["blocked"])
 
     def test_result_task_survives_a_transient_ci_lookup_failure(self):
         with TemporaryDirectory() as tmp:
@@ -466,3 +605,12 @@ class DraftActionTest(unittest.TestCase):
         before = self.hub.writes[:]
         self.run_action("implementer", "submit", "2", text="Ready for review")
         self.assertEqual(self.hub.writes, before)
+
+    def test_merge_refusal_names_the_check_blocking_since_before_release(self):
+        self.open()
+        self.approve()
+        self.hub.check_run(1, "lint", "failure")
+        self.run_action("lead", "release", "2")
+        self.hub.check_run(2, "Light check", "success")
+        self.hub.check_run(3, "Full check", "success")
+        self.refuse_merge("Blocking checks from before release: lint [run:1, failed]")

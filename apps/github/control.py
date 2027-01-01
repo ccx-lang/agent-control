@@ -155,13 +155,11 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
             if status == "status:approved" and item["draft"]:
                 item["release_check"] = {"state": "draft"}
                 if __package__:
-                    # The installed release command applies the label before marking the PR ready.
-                    approved_at = draft_release.epoch(label_event.get("created_at"))
-                    prepared = draft_release.preparation(timeline, account("lead"), item["head"], item["base"])
-                    if prepared is not None and approved_at is not None and 0 <= clock() - approved_at < QUERY_INTERVAL:
+                    since = draft_release.draft_transition_since(timeline, account("lead"), item["head"], item["base"],
+                                                                 draft_release.epoch(label_event.get("created_at")))
+                    if since is not None and 0 <= clock() - since < QUERY_INTERVAL:
                         item["release_check"]["state"] = "waiting"
             elif status == "status:approved":
-                item["merge_sha"] = raw.get("merge_commit_sha")
                 try:
                     item["release_check"] = draft_release.inspect_release(item, timeline, account("lead"),
                                                                        read_ci, clock(), timeout)
@@ -216,7 +214,7 @@ def item_event(item):
     if item.get("withdrawn"):
         return "item.withdrawn"
     if release := item.get("release_check"):
-        return "pull.release_check" if release["state"] not in {"waiting", "running"} else None
+        return "pull.release_check" if release["state"] not in RELEASE_WAITING else None
     if item.get("review"):
         return "pull.reviewed"
     return f"{item['kind']}.{item['status'].removeprefix('status:')}"
@@ -231,6 +229,8 @@ def observation(item):
         elif event == "pull.release_check":
             release = item["release_check"]
             row["key"] = f"{item['key']}:{release.get('ready_id', '')}:{release['state']}"
+            if "result_revision" in release:
+                row["key"] += f":{release['result_revision']}"
     return row
 
 
@@ -302,6 +302,8 @@ def stall_clocks(snapshot, pulls, cursor, now, prior_poll, implementer):
         phase = [item["key"], item["status"], label]
         if release:
             phase.extend((release.get("ready_id"), release_state))
+            if "result_revision" in release:
+                phase.append(release["result_revision"])
         old = previous.get(number)
         since, elapsed = now, 0
         if old and old.get("phase") == phase and old["comment"] == comment:

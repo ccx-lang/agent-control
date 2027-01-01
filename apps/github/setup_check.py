@@ -254,7 +254,7 @@ def check_installation(report, role, repository, jwt):
     return details
 
 
-def check_permissions(report, role, installation):
+def check_permissions(report, role, installation, *, draft_release_enabled=False):
     name = f"{role} permissions"
     if installation is None:
         report.add("NOT CHECKED", name, "Verify the App installation first.", "各角色的权限")
@@ -275,6 +275,13 @@ def check_permissions(report, role, installation):
                        "and approve the change in GitHub's installation settings.", "各角色的权限")
         else:
             report.add("READY", label, level)
+    if draft_release_enabled and role == "lead":
+        level = granted.get("actions")
+        if level in ("read", "write", "admin"):
+            report.add("READY", f"{name}.actions", level)
+        else:
+            report.add("OPTIONAL", f"{name}.actions", "Grant Actions read access to match workflow runs in private "
+                       "repositories. The lead keeps unmatched checks from before release as blockers.", "草稿放行")
 
 
 def label_names(entries):
@@ -370,6 +377,7 @@ def check(project, roles):
     try:
         draft_timeout = draft_release.start_timeout(directory)
     except ValueError:
+        draft_timeout = None
         report.add("MISSING", "drafts.json", "Set enabled to a boolean and start_timeout_seconds to a positive integer.",
                    "草稿放行")
     else:
@@ -389,7 +397,7 @@ def check(project, roles):
         jwt = check_key(report, key_directory, role, slug, client_id, tools.get("openssl"))
         verified = check_identity(report, role, jwt, slug)
         installation = check_installation(report, role, repository, jwt if verified else None)
-        check_permissions(report, role, installation)
+        check_permissions(report, role, installation, draft_release_enabled=draft_timeout is not None)
         if installation is not None:
             installations.append((jwt, installation))
     check_labels(report, directory, repository, installations)

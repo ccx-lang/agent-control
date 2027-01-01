@@ -102,7 +102,7 @@ def pull(args, *statuses):
     raw = item(args, "pull", *statuses)
     detail = api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}")
     return {**raw, "head": detail["head"]["sha"], "branch": detail["head"]["ref"],
-            "base": detail["base"]["ref"], "merge_sha": detail.get("merge_commit_sha"),
+            "base": detail["base"]["ref"],
             "draft": detail.get("draft", False), "node_id": detail.get("node_id")}
 
 
@@ -392,7 +392,7 @@ def release(args):
                 "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"})
     if args.release_timeout and draft_release.preparation(timeline, login("lead"), raw["head"], raw["base"]) is None:
         read = draft_release.reader(REPO, args.role)
-        checks = draft_release.pull_checks(read, raw["head"], raw["merge_sha"])
+        checks = draft_release.commit_checks(read, raw["head"])
         comment_once(args, draft_release.release_comment(raw["head"], raw["base"], cycle, checks))
     if raw["status"] != "status:approved":
         set_status(args, raw, "status:approved")
@@ -432,6 +432,10 @@ def merge(args):
                                                  draft_release.reader(REPO, args.role), time.time(), args.release_timeout)
             details = sorted({name for field in ("missing", "running", "failed") for name in gate.get(field, [])})
             suffix = f" ({', '.join(details)})" if details else ""
+            older = ", ".join(f"{entry['name']} [{entry['id']}, {entry['state']}]"
+                              for entry in gate.get("blocked_before_release", []))
+            if older:
+                suffix += f". Blocking checks from before release: {older}"
             require(gate["state"] == "passed", f"release checks have not passed: {gate['state']}{suffix}")
         else:
             require_checks(args, raw["head"])

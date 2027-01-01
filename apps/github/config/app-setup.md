@@ -54,7 +54,8 @@
 | Checks | Read-only | 可选 | 可选 | 合并前核对检查结果 |
 | Commit statuses | Read-only | 可选 | 可选 | 合并前核对提交状态 |
 | Metadata | Read-only | Read-only | Read-only | GitHub 自动选中，不能取消 |
-| Actions、Discussions、Merge queues | 可选 | 可选 | 可选 | 现有流程不使用 |
+| Actions | Read-only（可选） | 可选 | 可选 | 私有仓库启用草稿放行时关联工作流检查 |
+| Discussions、Merge queues | 可选 | 可选 | 可选 | 现有流程不使用 |
 | Workflows | 可选 | 可选 | 可选 | 推送或合并 `.github/workflows/` 中的改动时需要 Read and write |
 
 公开仓库允许任何人读取，缺少只读权限时也可能正常工作，换成私有仓库才会返回 403 或 404，所以请按表设置。
@@ -134,13 +135,15 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 {"enabled": true, "start_timeout_seconds": 600}
 ```
 
-主管仍需要权限表中的 **Checks** 和 **Commit statuses** 读取权限。应用读取目标分支的规则集与经典保护要求。使用 `agent-control apps run github setup-check` 核对配置，并由维护者确认工作流包含 `pull_request` 的 `ready_for_review` 活动。
+主管需要权限表中的 **Checks** 和 **Commit statuses** 读取权限。应用读取目标分支的规则集与经典保护要求。私有仓库可以给主管 App 开启 **Actions: Read-only**，以关联同一工作流的不同检查组。公开仓库的工作流数据可直接读取。使用 `agent-control apps run github setup-check` 核对配置，并由维护者确认工作流包含 `pull_request` 的 `ready_for_review` 活动。 [GitHub 工作流运行接口](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository)
 
 工作流可以在 `opened`、`synchronize` 和 `ready_for_review` 都触发，让轻量任务总是运行。完整任务的 `if` 设为 `${{ !github.event.pull_request.draft }}`，并将完整检查的名称设为目标分支的必需检查。这样可以观察草稿期间跳过完整任务，放行后才实际执行。任务名称要稳定。目标分支要求的每项检查都须在 `ready_for_review` 时重新报告。只在推送时报告的必需检查会被视为本轮缺失并阻止合并。 [GitHub 工作流触发器](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) · [GitHub 必需检查](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
 
-主管放行后，应用按本次放行和当前头提交核对新检查。旧的已跳过检查不能替代新结果。仍在运行的检查或已有运行迹象的检查组继续等待，后续任务可能尚未创建。到 `start_timeout_seconds` 仍无所需检查且没有运行中的工作时，主管收到提示。出现失败、缺失或草稿状态不一致后，主管迟迟没有处理会收到停滞提醒。短暂的查询失败会保留已有待办，恢复后继续。运行中、失败或有必需检查未报告时，合并命令会拒绝。收到状态不一致提示时，主管核对 PR 与标签，按原操作重试，或退回草稿后重新审核和放行。
+主管放行后，应用核对当前头提交的检查。放行前的失败或运行中检查继续阻止合并，直到同一检查重新报告或状态改变。GitHub Actions 以工作流身份和检查名识别跨检查组的重新报告，不同工作流的同名检查逐一核对。缺少跨检查组的对应关系时，合并命令会列出仍阻塞的旧检查及其编号。可重跑该检查，或推送新提交后重新送审。只有本次放行后的通过或跳过结果能满足必需检查。仍在运行的检查组可能还有任务尚未创建。达到 `start_timeout_seconds` 时，缺失的检查在没有运行中的工作后通知主管。
 
-放行先加 `status:approved`，再将草稿设为可评审。有当前放行记录时，从 GitHub 应用该标签起等 60 秒，再对仍处于草稿的 PR 发出提示。重启监听沿用标签时间。缺少当前放行记录时，已批准但仍为草稿的 PR 在发现时即提示。
+重跑产生新的检查结果会通知主管，包括再次失败。查询失败期间保留已有待办，查询恢复且结果相同时沿用同一待办。外部供应方原地覆盖结果且沿用原标识和时间时，查询中断期间的重跑会沿用原待办。出现失败、缺失或草稿状态持续不一致后，主管迟迟没有处理会收到停滞提醒。运行中、失败或有必需检查未报告时，合并命令会拒绝。收到状态不一致提示时，主管核对 PR 与标签，按原操作重试，或退回草稿后重新审核和放行。
+
+放行先加 `status:approved`，再将草稿设为可评审。主管退回时先恢复草稿，再换成 `status:changes`。有当前放行记录时，这两种操作分别从 GitHub 记录批准标签、主管转为草稿的时间起等 60 秒。期满仍是已批准草稿时发送提示。重启沿用 GitHub 的事件时间。缺少当前放行记录时，已批准但仍为草稿的 PR 在发现时即提示。
 
 ## 在会话中使用角色
 
