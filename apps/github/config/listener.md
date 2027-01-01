@@ -14,6 +14,8 @@ GitHub 应用默认使用 `~/.local/state/agent-control/OWNER/REPO/ROLE.sqlite3`
 
 用 `agent-control apps run github role ROLE status --state STATE` 查看监听和 `deployment`。`running: true` 表示状态锁被占用，`pid` 是控制器进程。沿用当前监听。如果它属于另一个会话，先决定继续用原会话还是交接。`running: false` 时才启动。
 
+`sources` 显示各查询源的上次成功时间 `last_success_at`、连续失败的起点 `failure_since` 和最近的失败原因 `error`。时间为 Unix 秒。`error` 为 `null` 表示最近一次查询成功。GitHub 查询遇到暂时的网络故障会重试失败的请求，仍须查完所需数据才更新快照。单页超时后，重试可使用本次查询剩余的时间。遇到限流按 GitHub 给出的时间暂停请求，监听会在恢复后继续补查，无需重启。
+
 ## 已打开会话的密钥目录
 
 使用自定义私钥目录时，在会话执行的每条角色命令与监听启动命令上加同一环境变量。下面以实现者为例，将 `KEY_DIR` 和 `STATE` 换成实际绝对路径。其他角色使用自己的 App 和状态库。
@@ -45,6 +47,8 @@ Codex 把 `env AGENT_CONTROL_KEYS="KEY_DIR"` 放在 `codex-monitor` 前。Claude
 正式的 `watch` 和 `wait` 会查询部署记录指定的发布分支，发现实质变化时用 `deployment_update` 通知该角色。`check` 给出读取更新待办的命令，`message.files` 列出更改或删除的配置文件。先完成手上的操作。有尚未结束的业务待办时，可用更新待办的 `ready` 命令确认已经到达可切换的时点。没有正在执行的待办时，兼容的配置直接切换。同仓库的其他角色继续使用各自的配置，直到到达自己的切换时点。
 
 已验证的更新沿用原状态库。持续监听保留同一个监控进程。一次性 `wait` 返回更新通知后，下次调用接续。用角色的 `status` 核对 `running_deployment`，再按完成的更新待办中的 `configuration` 重读列出的文件。无效或程序不兼容的更新留在 `pending`，继续使用原配置。用更新待办查看原因或针对当前工具目录的 `install` 命令。手动安装程序前结束使用该工具的监听，完成后用同一个状态库启动。
+
+`apps status github` 和角色的 `status` 若显示 `next_action.action: start_listener`，已安装的程序符合当前发布，按[启动与重启](#启动与重启)沿用原状态文件启动即可。
 
 经部署者选择，可在 `watch` 或 `wait` 后加 `--auto-install`，允许在该项目的数据目录中安装同一 Git 来源的新程序。程序与配置都通过校验后才切换。安装失败时更新待办保留错误并会重试，业务通知照常送达。系统会回收不再使用的项目安装。独立安装仍可按[安装指定版本](README.md#安装指定版本)手动维护。
 

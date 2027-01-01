@@ -12,7 +12,8 @@ from tempfile import TemporaryDirectory
 from agent_control import __version__, cli
 from agent_control.applications import configuration_root, read_metadata
 from agent_control.deployment import (Deployment, GitPublication, git, installed_runtime, matches_runtime,
-                                      run_published_role, running_launcher, runtime_command, validate_references)
+                                      publication_next_action, run_published_role, running_launcher, runtime_command,
+                                      validate_references)
 from agent_control.store import Store
 from agent_control.workflow import Application, Workflow, parse_workflow
 
@@ -148,6 +149,20 @@ def run(argv):
         launcher = deployment.launcher(selected)
         if launcher and not running_launcher(launcher) and not matches_runtime(selected, installed_runtime(version)):
             os.execv(str(launcher), (str(launcher), *COMMAND[1:], *argv))
+    if args.mode == "role" and args.arguments[:1] == ["status"]:
+        parsed = cli.parse([role, *args.arguments])
+        state = parsed.state or Path.home() / ".local/state/agent-control" / source.target / f"{role}.sqlite3"
+        with deployment.locked():
+            record = deployment.role_status(role) if deployment.role_pointer(role).is_symlink() else deployment.status()
+        action = publication_next_action(record, source, installed_runtime(version))
+        if action and action["action"] == "install":
+            raise ValueError(f"published GitHub release {action['commit']} needs program {action['runtime_commit']}. "
+                             f"Stop roles using this tool environment, then run {action['command']}")
+        status = cli.listener_status(Store(state), record)
+        if action:
+            status["next_action"] = action
+        cli.emit_json(status)
+        return 0
     watch = args.mode == "role" and (not args.arguments or args.arguments[0] == "watch"
                                      or args.arguments[0].startswith("-"))
     wait = args.mode == "role" and args.arguments[:1] == ["wait"]

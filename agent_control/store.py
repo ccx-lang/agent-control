@@ -88,11 +88,26 @@ def source_record(previous, result, now, error=None):
     record = dict(previous)
     record.update(available=error is None, checked_at=now, error=error)
     if error is None:
+        record["last_success_at"] = now
+        record.pop("failure_since", None)
         if result.snapshot is not MISSING:
             record.update(snapshot=result.snapshot, observed_at=now)
         if result.cursor is not MISSING:
             record["cursor"] = result.cursor
+    else:
+        health = source_health(previous)
+        since = health["failure_since"]
+        record.update(last_success_at=health["last_success_at"], failure_since=now if since is None else since)
     return record
+
+
+def source_health(record):
+    error = record.get("error")
+    checked = record.get("checked_at")
+    legacy_success = checked if error is None else record.get("observed_at")
+    return {"last_success_at": record.get("last_success_at", legacy_success),
+            "failure_since": record.get("failure_since", checked) if error is not None else None,
+            "error": error}
 
 
 def digest(body):
@@ -174,6 +189,9 @@ class Store:
 
     def listener_status(self):
         status = {"state": str(self.path), "running": False, "pid": None}
+        sources = self.query_health()
+        if sources:
+            status["sources"] = sources
         try:
             owner = self.lock_path.open()
         except FileNotFoundError:
@@ -185,6 +203,17 @@ class Store:
                 pid = owner.read().strip()
                 status.update(running=True, pid=int(pid) if pid.isdecimal() else None)
         return status
+
+    def query_health(self):
+        if not self.path.is_file():
+            return {}
+        with self.connect(readonly=True) as database:
+            if not database.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sources'"
+            ).fetchone():
+                return {}
+            return {name: source_health(json.loads(record))
+                    for name, record in database.execute("SELECT name, record FROM sources")}
 
     @contextmanager
     def claim(self):

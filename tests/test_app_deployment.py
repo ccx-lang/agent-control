@@ -244,7 +244,9 @@ class PublishedDeploymentTest(unittest.TestCase):
             report = json.loads(out)
             self.assertTrue(report["matches"])
             self.assertEqual(report["installed"]["runtime_commit"], RUNTIME_COMMIT)
-        code, out, err = self.invoke("status", "github", checkout=self.other)
+        with patch.object(deployment, "installed_source", return_value=None), \
+                patch.object(deployment.GitPublication, "read", side_effect=AssertionError("status fetched a release")):
+            code, out, err = self.invoke("status", "github", checkout=self.other)
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), deployed)
 
@@ -772,6 +774,32 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.assertIn(RUNTIME_COMMIT, err)
         self.assertIn("uv tool install --reinstall", err)
         configure.assert_not_called()
+
+    def test_status_points_to_listener_start_when_the_new_runtime_is_installed(self):
+        from agent_control import deployment
+
+        self.deploy()
+        existing = deployment.Deployment("github", REPO)
+        original = existing.status()
+        runtime = "b" * 40
+        self.write_config(".installed.json", {
+            "name": "github", "version": self.version, "files": {},
+            "runtime": {"framework": __version__, "url": URL, "commit": runtime},
+        })
+        self.git("add", ".agent-control/github/.installed.json")
+        self.git("commit", "-qm", "Publish configuration for the new runtime")
+        self.git("push", "-q", str(self.remote), "main")
+        state = self.root / "status.sqlite3"
+        expected = {"action": "start_listener", "commit": self.git("rev-parse", "HEAD"), "runtime_commit": runtime}
+        with patch.object(deployment, "installed_source", return_value=(URL, runtime)):
+            for args in (("status", "github"), ("run", "github", "role", "implementer", "status", "--state", str(state))):
+                with self.subTest(args=args):
+                    code, out, err = self.invoke(*args)
+                    self.assertEqual(code, 0, out + err)
+                    self.assertEqual(json.loads(out)["next_action"], expected)
+                    self.assertNotIn("uv tool install", err)
+        self.assertFalse(state.exists())
+        self.assertEqual(existing.status(), original)
 
     def test_wrong_revision_names_the_uv_directories_of_this_installation(self):
         self.deploy()
