@@ -77,7 +77,9 @@ agent-control apps status github
 agent-control apps run github setup-check
 ```
 
-`deploy` 读取远端发布分支上的提交。部署副本位于检出之外，按仓库隔离，不复制私钥和状态库。`apps status` 显示配置路径、发布提交、框架、应用版本和运行提交。同一用户的各工作树共用该副本。角色启动时校验安装的框架、应用和 Git 提交，版本不符时按诊断中的安装命令切换。正式监听和角色命令以部署后的版本为准。准备替换部署时先按[更新步骤](#更新-github-应用)停止本机相关监听和接收器。
+`deploy` 读取远端发布分支上的提交。HTTPS 私有仓库使用部署账号自己配置的 Git 凭据助手。先在目标检出确认 `GIT_TERMINAL_PROMPT=0 git ls-remote origin` 能成功读取，再部署。Git 访问使用运行账号的配置，角色查询和操作继续使用对应的 App。
+
+部署副本位于检出之外，按仓库隔离。部署结果的 `skipped` 列出未复制的文件名，例如私钥、状态库、扩展名不支持的文件或文件名不符合要求的文件。核对该列表，将工作流和 Skill 所需的文件发布成部署支持的格式。`apps status` 显示配置路径、发布提交、框架、应用版本和运行提交。同一用户的各工作树共用该副本。角色启动时校验安装的框架、应用和 Git 提交，版本不符时按诊断中的安装命令切换。正式监听和角色命令以部署后的版本为准。准备替换部署时先按[更新步骤](#更新-github-应用)停止本机相关监听和接收器。
 
 跨机器部署时，第一台机器记录发布 `commit`，其他机器执行 `agent-control apps deploy github --expect-commit COMMIT`，用同一发布分支和完整提交号。分支已更新时，命令拒绝切换，部署者应先确认各机器要使用的发布提交。
 
@@ -116,6 +118,17 @@ agent-control apps status github
 ```
 
 `agent-control --version` 显示框架版本，`apps list` 显示工具包内的 GitHub 应用版本，项目 `.agent-control/github/.installed.json` 记录待发布配置的模板版本及运行版本。`apps status github` 的 `installed.runtime_commit` 是实际安装的 Git 提交，切换或回退前记录它。有部署副本时，`matches` 显示实际安装是否符合发布要求。首次部署前也可核对 `installed`，此时 `configuration` 为空。 [uv 命令说明](https://docs.astral.sh/uv/reference/cli/#uv-tool-install)
+
+同一台机器上的项目固定到不同运行提交时，为每个项目分配独立的 `UV_TOOL_DIR` 和 `UV_TOOL_BIN_DIR`。在各项目的目标检出执行下列命令，将 `PROJECT` 换成该安装的独立目录名，`COMMIT` 换成该项目要求的运行提交。
+
+```sh
+TOOL_ROOT="$HOME/.local/share/agent-control/tools/PROJECT"
+UV_TOOL_DIR="$TOOL_ROOT/tools" UV_TOOL_BIN_DIR="$TOOL_ROOT/bin" \
+  uv tool install --reinstall 'git+https://github.com/ccx-lang/agent-control@COMMIT'
+"$TOOL_ROOT/bin/agent-control" apps status github
+```
+
+部署、启动监听以及执行角色命令时，均用该项目安装的 `"$TOOL_ROOT/bin/agent-control"`。监控工具的命令也使用这个绝对路径。用各自的 `apps status github` 核对 `matches: true`。更新其中一份安装时，只需停止使用该安装的监听及接收器。
 
 ## 更新 GitHub 应用
 

@@ -1,6 +1,8 @@
 """Run the installed GitHub entry from two local worktrees of one publication."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from base64 import b64encode
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
 import os
@@ -8,9 +10,10 @@ from pathlib import Path
 from shutil import copytree
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from agent_control import __version__, cli
 from agent_control._apps.github import entry, github_app
@@ -24,6 +27,50 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = "example/deployment"
 URL = "https://github.com/example/deployment"
 RUNTIME_COMMIT = "a" * 40
+FIXTURE_PASSWORD = "publication-test-secret"
+
+
+@contextmanager
+def authenticated_git(remote):
+    credentials = "Basic " + b64encode(f"fixture:{FIXTURE_PASSWORD}".encode()).decode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def serve_git(self):
+            if self.headers.get("Authorization") != credentials:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="publication fixture"')
+                self.end_headers()
+                return
+            address = urlsplit(self.path)
+            size = self.headers.get("Content-Length", "0")
+            result = subprocess.run(
+                ["git", "http-backend"], capture_output=True, timeout=10, check=True,
+                input=self.rfile.read(int(size)),
+                env={**os.environ, "GIT_PROJECT_ROOT": str(remote.parent), "GIT_HTTP_EXPORT_ALL": "1",
+                     "REQUEST_METHOD": self.command, "PATH_INFO": address.path, "QUERY_STRING": address.query,
+                     "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": size},
+            )
+            header, _, body = result.stdout.partition(b"\r\n\r\n")
+            headers = dict(line.decode().split(": ", 1) for line in header.splitlines())
+            self.send_response(int(headers.pop("Status", "200").split()[0]))
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = serve_git
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/{remote.name}"
+        finally:
+            server.shutdown()
+            worker.join(timeout=2)
 
 
 class PublishedDeploymentTest(unittest.TestCase):
@@ -56,6 +103,7 @@ class PublishedDeploymentTest(unittest.TestCase):
         for checkout in (self.checkout, self.other):
             (checkout / ".agent-control/github/apps.json").write_text("{}")
         self.patch(patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "data"),
+                                          "XDG_CONFIG_HOME": str(self.root / "config"),
                                           "HOME": str(self.root), "AGENT_CONTROL_KEYS": str(self.root / "keys")}))
         os.environ.pop("AGENT_CONTROL_REPO", None)
         self.patch(patch.object(entry, "publication", self.publication, create=True))
@@ -93,7 +141,63 @@ class PublishedDeploymentTest(unittest.TestCase):
     def deploy(self, *args):
         code, out, err = self.invoke("deploy", "github", *args, checkout=self.other)
         self.assertEqual(code, 0, out + err)
-        return json.loads(out)
+        report = json.loads(out)
+        report.pop("skipped", None)
+        return report
+
+    def test_deploy_uses_git_credentials_without_disclosing_helper_diagnostics(self):
+        from agent_control.deployment import GitPublication
+
+        with authenticated_git(self.remote) as url, \
+                patch.object(entry, "publication", return_value=GitPublication(REPO, URL, url)):
+            self.git("config", "--global", "credential.helper", "")
+            helper = f"credential.http://{urlsplit(url).netloc}.helper"
+            self.git("config", "--global", helper,
+                     f"!f() {{ if test \"$1\" = get; then echo {FIXTURE_PASSWORD} >&2; fi; }}; f")
+            code, out, err = self.invoke("deploy", "github")
+            self.assertEqual(code, 2, out + err)
+            self.assertNotIn(FIXTURE_PASSWORD, out + err)
+            self.assertIn("GIT_TERMINAL_PROMPT=0 git ls-remote origin", err)
+            self.git("config", "--global", helper,
+                     f"!f() {{ if test \"$1\" = get; then printf 'username=fixture\\npassword={FIXTURE_PASSWORD}\\n'; fi; }}; f")
+            code, out, err = self.invoke("deploy", "github")
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(out)
+        self.assertEqual(report["commit"], self.published)
+        self.assertNotIn(FIXTURE_PASSWORD, out + err)
+        self.assertNotIn(FIXTURE_PASSWORD, (Path(report["configuration"]) / ".deployment.json").read_text())
+
+    def test_deploy_through_a_symlinked_data_subdirectory(self):
+        data = Path(os.environ["XDG_DATA_HOME"])
+        data.mkdir()
+        destination = self.root / "data-volume"
+        destination.mkdir()
+        (data / "agent-control").symlink_to(destination, target_is_directory=True)
+        first = Path(self.deploy()["configuration"]).resolve(strict=True)
+        self.assertIn(destination.resolve(), first.parents)
+        code, out, err = self.invoke("status", "github")
+        self.assertEqual(code, 0, out + err)
+
+        self.git("commit", "--allow-empty", "-qm", "Publish a new release")
+        self.git("push", "-q", str(self.remote), "main")
+        report = self.deploy()
+        active = Path(report["configuration"]).resolve(strict=True)
+        self.assertEqual(report["commit"], self.git("rev-parse", "HEAD"))
+        self.assertFalse(first.exists())
+        self.assertEqual(list(active.parent.glob("release-*")), [active])
+
+    def test_deploy_lists_every_skipped_configuration_file(self):
+        for name in ("helper.sh", "说明.md"):
+            (self.config / name).write_text("Not copied\n", encoding="utf-8")
+        self.git("add", ".agent-control")
+        self.git("commit", "-qm", "Publish an unsupported extension and filename")
+        self.git("push", "-q", str(self.remote), "main")
+        code, out, err = self.invoke("deploy", "github")
+        self.assertEqual(code, 0, out + err)
+        report = json.loads(out)
+        skipped = ["helper.sh", "local.pem", "local.sqlite3", "说明.md"]
+        self.assertEqual(report["skipped"], skipped)
+        self.assertTrue(all(not (Path(report["configuration"]) / name).exists() for name in skipped))
 
     def test_two_role_worktrees_use_the_same_published_copy_and_notice_root(self):
         deployed = self.deploy()

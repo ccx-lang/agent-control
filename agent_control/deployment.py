@@ -100,20 +100,30 @@ def validate_references(application):
 
 
 def git(directory, *arguments):
-    # Use a fresh repository for the fetch. Inherited Git options cannot replace its objects or refs.
+    command = arguments[0]
+    access_remote = command in {"ls-remote", "fetch"}
+    # Remote reads use the account's credential helpers inside the temporary repository.
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_NO_REPLACE_OBJECTS="1", LC_ALL="C")
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1", LC_ALL="C")
+    if not access_remote:
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     try:
         result = subprocess.run(
-            ["git", "-C", str(directory), "-c", "protocol.ext.allow=never", *arguments],
+            ["git", "-C", str(directory), "-c", "protocol.ext.allow=never",
+             "-c", f"core.hooksPath={os.devnull}", *arguments],
             env=env, capture_output=True, timeout=90,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise ValueError(f"git {arguments[0]}: {error}; check Git and access to the publication source") from error
+    except OSError as error:
+        raise ValueError(f"git {command}: cannot run Git; check the Git installation") from error
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"git {command}: timed out after 90 seconds; check access to the publication source") from None
     if result.returncode:
+        if access_remote:
+            # Credential helpers and servers can include secrets in stderr.
+            raise ValueError(f"git {command}: cannot read the published repository; check the branch and verify "
+                             "that GIT_TERMINAL_PROMPT=0 git ls-remote origin succeeds in the target checkout")
         error = result.stderr.decode(errors="replace").strip()[:500]
-        raise ValueError(f"git {arguments[0]}: {error}; check the published branch and access to its repository")
+        raise ValueError(f"git {command}: {error}; check the published branch and configuration")
     return result.stdout
 
 
@@ -138,11 +148,12 @@ class GitPublication:
             commit = git(directory, "rev-parse", "FETCH_HEAD").decode().strip()
             tree = f"{commit}:.agent-control/{app}"
             entries = git(directory, "ls-tree", "-rlz", tree).split(b"\0")
-            files, total = {}, 0
+            files, skipped, total = {}, [], 0
             for entry in filter(None, entries):
                 header, raw_path = entry.split(b"\t", 1)
                 path = raw_path.decode(errors="surrogateescape")
                 if not config_file(path):
+                    skipped.append(path)
                     continue
                 mode, kind, blob, size = header.split()
                 if kind != b"blob" or mode not in {b"100644", b"100755"}:
@@ -151,7 +162,7 @@ class GitPublication:
                 if int(size) > MAX_FILE_BYTES or total > MAX_CONFIGURATION_BYTES:
                     raise ValueError(f"published configuration {path}: remove large files before deployment")
                 files[path] = git(directory, "cat-file", "blob", blob.decode())
-        return branch, commit, files
+        return branch, commit, files, skipped
 
 
 def publication_record(app, source, branch, commit, directory):
@@ -181,7 +192,7 @@ class Deployment:
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         self.app = app
         self.target = target
-        self.root = data.resolve() / "agent-control/deployments" / app / digest(target.encode())
+        self.root = (data / "agent-control/deployments" / app).resolve() / digest(target.encode())
         if project is not None and self.root.is_relative_to(project.resolve()):
             raise ValueError("deployment data directory is inside this checkout; set XDG_DATA_HOME outside it")
         self.configuration = self.root / "current"
@@ -232,7 +243,7 @@ class Deployment:
         with self.locked(install=True):
             if branch is None and self.configuration.is_symlink():
                 branch = self.status()["branch"]
-            branch, commit, files = source.read(self.app, branch)
+            branch, commit, files, skipped = source.read(self.app, branch)
             if expected_commit is not None and commit != expected_commit:
                 raise ValueError(f"{branch} publishes {commit}, but --expect-commit names {expected_commit}; "
                                  "use the intended published branch and confirm its current commit")
@@ -261,7 +272,7 @@ class Deployment:
             for previous in self.root.glob("release-*"):
                 if previous != snapshot and previous.is_dir() and not previous.is_symlink():
                     rmtree(previous)
-            return {**record, "configuration": str(self.configuration)}
+            return {**record, "configuration": str(self.configuration), "skipped": sorted(skipped)}
 
     @contextmanager
     def use(self, application_version):
