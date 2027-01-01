@@ -12,6 +12,32 @@ from tools.mutation_check import main
 
 
 class MutationCheckTest(unittest.TestCase):
+    def test_default_module_uses_the_installed_application_source(self):
+        relative = Path("apps/github/control.py")
+        source = Path(__file__).resolve().parents[1] / relative
+        cwd = Path.cwd()
+        with TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            module = root / relative
+            module.parent.mkdir(parents=True)
+            module.write_bytes(source.read_bytes())
+
+            def run(command, **kwargs):
+                if "baseline" in command:
+                    config = Path(command[-1]).read_text(encoding="utf-8")
+                    self.assertIn(f'module-path = "{relative.as_posix()}"', config)
+                    self.assertTrue((kwargs["cwd"] / relative).is_file())
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            try:
+                os.chdir(root)
+                with patch("tools.mutation_check.shutil.which", return_value="uv"), \
+                        patch("tools.mutation_check.subprocess.run", side_effect=run) as command, redirect_stdout(StringIO()):
+                    self.assertEqual(main(["--data-only"]), 0)
+                self.assertIn("baseline", command.call_args_list[0].args[0])
+            finally:
+                os.chdir(cwd)
+
     def test_copies_relative_project_links_but_excludes_external_links(self):
         cwd = Path.cwd()
         with TemporaryDirectory() as temporary:

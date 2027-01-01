@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 
 COSMIC_RAY = "cosmic-ray==8.10.0"
-GITHUB_MODULE = ".github/agent-control/control.py"
+GITHUB_MODULE = "apps/github/control.py"
 GITHUB_DATA_TEST = (
     "env PYTHONPATH=tests python3 -B -m unittest -f "
     "test_conformance.ConformanceTest.test_all_repository_github_roles_pass_without_reading_github_or_state"
