@@ -6,6 +6,8 @@
 
 用 `agent-control apps run github role implementer task ID --state STATE` 查询待办。`ID` 取通知的 `task`，`STATE` 沿用该仓库监听的状态文件。确认待办的 `data.repo` 与通知一致，再按 Skill 执行。
 
+启用[草稿放行](app-setup.md#草稿放行)时，开 PR 和再次送审均保持草稿。主管退回后，核对 PR 已为草稿再推进修订。
+
 ## 实现 Issue
 - id: implement-issue
 - needs: github

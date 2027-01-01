@@ -15,7 +15,7 @@ import time
 from agent_control import Candidate, Controller, Outcome, SourceResult
 from agent_control.workflow import parse_workflow
 if __package__:
-    from . import idle
+    from . import draft_release, idle
     from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
     from .github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
                              awaiting_stop, closed_issues, environment, login, tool)
@@ -46,6 +46,8 @@ last_query_started = None
 last_signal = None
 last_comment_query_started = None
 last_comment_signal = None
+DRAFT_TIMEOUT = None
+RELEASE_WAITING = {"waiting", "running", "unavailable"}
 STALL_POLL = {"observed_at": None}
 
 
@@ -108,7 +110,7 @@ def verdict(timeline, round_start, head, reviewer):
     return result
 
 
-def item_state(raw, kind, query, repository, account):
+def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=None, clock=None):
     statuses = sorted(label["name"] for label in raw["labels"] if label["name"].startswith("status:"))
     status = statuses[0] if len(statuses) == 1 else None
     item = {"repo": repository, "number": raw["number"], "kind": kind, "status": status,
@@ -121,15 +123,20 @@ def item_state(raw, kind, query, repository, account):
         if status == "status:review" and ROLE == "reviewer" and author(raw) == account("reviewer"):
             return item
         timeline = query(f"issues/{item['number']}/timeline?per_page=100")
-        event = latest_label(timeline, status)
-        if event is None or event["event"] != "labeled":
+        label_event = latest_label(timeline, status)
+        if label_event is None or label_event["event"] != "labeled":
             item["problem"] = "GitHub has not returned the current label application"
             return item
+        event = label_event
         if status == "status:review":
             item["review"] = verdict(timeline, event, item["head"], account("reviewer"))
         if STALL_LIMITS and status in WORK_OWNERS:
             position = next(index for index, entry in enumerate(timeline) if entry is event)
-            worker = account(WORK_OWNERS[status])
+            owner = WORK_OWNERS[status]
+            if (timeout is not None and ROLE == "lead" and kind == "pull"
+                    and status in {"status:review", "status:changes"} and not item["draft"]):
+                owner = "lead"
+            worker = account(owner)
             comment_id = next((entry["id"] for entry in reversed(timeline[position + 1:])
                                if entry.get("event") == "commented" and author(entry) == worker
                                and entry.get("id") is not None), None)
@@ -144,6 +151,22 @@ def item_state(raw, kind, query, repository, account):
         event = max([event, *reopened], key=event_order)
         key = json.dumps([repository, kind, item["number"], event["id"], item.get("head")], separators=(",", ":"))
         item["key"] = key
+        if timeout is not None and ROLE == "lead" and kind == "pull":
+            if status == "status:approved" and item["draft"]:
+                item["release_check"] = {"state": "draft"}
+                if __package__:
+                    since = draft_release.draft_transition_since(timeline, account("lead"), item["head"], item["base"],
+                                                                 draft_release.epoch(label_event.get("created_at")))
+                    if since is not None and 0 <= clock() - since < QUERY_INTERVAL:
+                        item["release_check"]["state"] = "waiting"
+            elif status == "status:approved":
+                try:
+                    item["release_check"] = draft_release.inspect_release(item, timeline, account("lead"),
+                                                                       read_ci, clock(), timeout)
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+                    item["release_check"] = {"state": "unavailable", "error": str(error)}
+            elif status in {"status:review", "status:changes"} and not item["draft"]:
+                item["release_check"] = {"state": "unexpected-ready"}
     return item
 
 
@@ -180,6 +203,8 @@ def item_message(item):
     for field in ("comment", "stall"):
         if field in item:
             message[field] = item[field]
+    if release := item.get("release_check"):
+        message["release_check"] = {"state": release["state"]}
     return message
 
 
@@ -188,6 +213,10 @@ def item_event(item):
         return None
     if item.get("withdrawn"):
         return "item.withdrawn"
+    if release := item.get("release_check"):
+        if release["state"] not in RELEASE_WAITING or "outage_since" in release:
+            return "pull.release_check"
+        return None
     if item.get("review"):
         return "pull.reviewed"
     return f"{item['kind']}.{item['status'].removeprefix('status:')}"
@@ -199,6 +228,13 @@ def observation(item):
         row.update(event=event, key=item["key"])
         if event == "pull.reviewed":
             row["key"] = f"{item['key']}:{item['review']['id']}"
+        elif event == "pull.release_check":
+            release = item["release_check"]
+            row["key"] = f"{item['key']}:{release.get('ready_id', '')}:{release['state']}"
+            if "result_revision" in release:
+                row["key"] += f":{release['result_revision']}"
+            if "outage_since" in release:
+                row["key"] += f":{release['outage_since']}"
     return row
 
 
@@ -220,6 +256,15 @@ def task_status(task, snapshot):
         return Outcome("cancelled", "GitHub item withdrawn")
     elif current["status"] == "status:blocked" and previous["status"] != "status:blocked":
         return Outcome("hold", "GitHub item is blocked")
+    elif event == "pull.release_check" and observed.get("key") != task["key"]:
+        release = current.get("release_check", {})
+        previous_check = previous["release_check"]
+        if (current.get("key") == previous["key"] and release.get("state") in RELEASE_WAITING
+                and previous_check["state"] != "unavailable"):
+            previous_release = previous_check.get("ready_id")
+            if release.get("ready_id") in (None, previous_release):
+                return Outcome("unknown", "GitHub release checks are pending or temporarily unavailable")
+        return Outcome("done", "GitHub release check state changed")
     elif current.get("key") == previous["key"]:
         if event == "pull.reviewed":
             if (current.get("review") or {}).get("id") != previous["review"]["id"]:
@@ -248,13 +293,23 @@ def stall_clocks(snapshot, pulls, cursor, now, prior_poll, implementer):
     for number, observation in snapshot.items():
         item = observation["data"]
         revision = item.pop("work_revision", None)
-        if "problem" in item and number in previous:
+        release = item.get("release_check")
+        release_state = release["state"] if release else None
+        if ("problem" in item or release_state == "unavailable") and number in previous:
             clocks[number] = previous[number]
             continue
-        if revision is None or item.get("review") or (item["status"] == "status:in-progress" and number in linked):
+        if release_state in RELEASE_WAITING:
+            continue
+        if revision is None or (item.get("review") and not release):
+            continue
+        if item["status"] == "status:in-progress" and number in linked:
             continue
         label, comment = revision
         phase = [item["key"], item["status"], label]
+        if release:
+            phase.extend((release.get("ready_id"), release_state))
+            if "result_revision" in release:
+                phase.append(release["result_revision"])
         old = previous.get(number)
         since, elapsed = now, 0
         if old and old.get("phase") == phase and old["comment"] == comment:
@@ -280,18 +335,47 @@ def stalled_candidates(ctx):
             yield Candidate(clock["key"], data, message=item_message(data))
 
 
-def observe(query, repository, account, cursor, clock, prior_poll):
+def release_lookup_failures(items, cursor, now, prior_poll, timeout):
+    cursor = cursor or {}
+    interval = max(0, now - prior_poll) if prior_poll is not None and prior_poll == cursor.get("observed_at") else 0
+    previous = cursor.get("release_lookup_failures", {})
+    failures = {}
+    for item in items:
+        release = item.get("release_check", {})
+        if release.get("state") != "unavailable":
+            continue
+        key = item["key"]
+        earlier = previous.get(key)
+        since = earlier["since"] if earlier else now
+        elapsed = earlier["elapsed"] + interval if earlier else 0
+        failures[key] = {"since": since, "elapsed": elapsed}
+        if elapsed >= timeout:
+            release["outage_since"] = since
+    return failures
+
+
+def observe(query, repository, account, cursor, clock, prior_poll, *, timeout=None, read_ci=None):
     issues = query("issues?state=open&per_page=100")
     pulls = query("pulls?state=open&per_page=100")
     items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
              + [(raw, "pull") for raw in pulls])
-    snapshot = {str(raw["number"]): observation(item_state(raw, kind, query, repository, account)) for raw, kind in items}
+    states = {str(raw["number"]): item_state(raw, kind, query, repository, account,
+                                            timeout=timeout, read_ci=read_ci, clock=clock)
+              for raw, kind in items}
+    updates = {}
+    if STALL_LIMITS or timeout is not None:
+        now = clock()
+        updates["observed_at"] = now
+        if timeout is not None:
+            updates["release_lookup_failures"] = release_lookup_failures(states.values(), cursor, now, prior_poll, timeout)
+    snapshot = {number: observation(item) for number, item in states.items()}
     if ROLE == "implementer":
         snapshot.update((str(item["number"]), observation(item))
                         for item in withdrawn_items(query, repository, account("implementer")))
     if STALL_LIMITS:
-        clocks = stall_clocks(snapshot, pulls, cursor, clock(), prior_poll, account("implementer"))
-        return SourceResult(snapshot=snapshot, cursor=clocks)
+        updates.update(stall_clocks(snapshot, pulls, cursor, now, prior_poll, account("implementer")))
+    if updates:
+        return SourceResult(snapshot=snapshot, cursor=updates)
     return SourceResult(snapshot=snapshot)
 
 
@@ -303,7 +387,9 @@ def fixture(responses, cursor, now):
         return response
 
     previous = (cursor or {}).get("observed_at")
-    return observe(query, "fixture:repository", lambda role: f"fixture-{role}[bot]", cursor, lambda: now, previous)
+    timeout = responses.get("draft_start_timeout")
+    return observe(query, "fixture:repository", lambda role: f"fixture-{role}[bot]", cursor, lambda: now, previous,
+                   timeout=timeout, read_ci=query)
 
 
 def query_for_repository(path):
@@ -328,8 +414,17 @@ def collect(cursor, now):
     prior_poll = STALL_POLL["observed_at"]
     STALL_POLL["observed_at"] = None
     last_query_started, last_signal = wait_for_poll(last_query_started, last_signal)
-    outcome = observe(query_for_repository, REPO, login, cursor, time.time, prior_poll)
-    if STALL_LIMITS:
+    ci_reader = None
+
+    def read_ci(path):
+        nonlocal ci_reader
+        if ci_reader is None:
+            ci_reader = draft_release.reader(REPO, ROLE)
+        return ci_reader(path)
+
+    outcome = observe(query_for_repository, REPO, login, cursor, time.time, prior_poll,
+                      timeout=DRAFT_TIMEOUT, read_ci=read_ci)
+    if STALL_LIMITS or DRAFT_TIMEOUT is not None:
         STALL_POLL["observed_at"] = outcome.cursor["observed_at"]
     return outcome
 
@@ -417,7 +512,7 @@ def register_lead(controller, directory, read_workflow, offline):
 
 
 def controller_for(role, labels, *, read_workflow=True, offline=False):
-    global ROLE, LABELS, SIGNAL_FILE, STALL_LIMITS, last_query_started, last_signal
+    global ROLE, LABELS, SIGNAL_FILE, STALL_LIMITS, DRAFT_TIMEOUT, last_query_started, last_signal
     global last_comment_query_started, last_comment_signal
     if role not in APPS:
         raise ValueError("select lead, implementer, or reviewer")
@@ -427,6 +522,7 @@ def controller_for(role, labels, *, read_workflow=True, offline=False):
     STALL_POLL["observed_at"] = None
     LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(labels.read_text(encoding="utf-8"))}
     directory = labels.parent if __package__ else Path(__file__).absolute().parent
+    DRAFT_TIMEOUT = draft_release.start_timeout(directory) if __package__ and role == "lead" else None
     stall_file = directory / "stalls.json"
     STALL_LIMITS = stall_limits(stall_file) if role == "lead" and stall_file.is_file() else {}
     print(f"GitHub repository: {REPO} ({ROLE})", file=sys.stderr, flush=True)

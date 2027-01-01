@@ -123,6 +123,21 @@ class GitHubSetupTest(unittest.TestCase):
         self.assertNotIn("lead private key", report)
         self.assertNotIn("implementer private key", report)
 
+    def test_actions_read_is_optional_for_draft_release(self):
+        self.configure()
+        self.assertNotIn("permissions.actions", self.check()[1])
+        path = self.config / "drafts.json"
+        path.write_text('{"enabled":true}')
+        code, report = self.check()
+        self.assertEqual(code, 0, report)
+        self.assertIn("OPTIONAL lead permissions.actions", report)
+        self.assertIn("private repositories", report)
+        self.assertNotIn("implementer permissions.actions", report)
+        self.permissions["lead"]["actions"] = "read"
+        code, report = self.check()
+        self.assertEqual(code, 0, report)
+        self.assertIn("READY lead permissions.actions", report)
+
     def test_multiple_gaps_across_tools_entries_keys_installation_permissions_and_labels(self):
         self.configure(keys=("lead", "implementer"))
         self.apps["lead"]["client_id"] = ""
