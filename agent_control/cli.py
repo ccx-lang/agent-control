@@ -175,6 +175,19 @@ def read_event(path):
     return json.loads(payload)
 
 
+def listener_status(store, deployment=None):
+    status = store.listener_status()
+    if deployment:
+        status["deployment"] = deployment
+        running, pending, _, _ = store.deployment_update()
+        if running:
+            running.pop("configuration_fingerprints", None)
+            running.pop("configuration_notice_baseline", None)
+        status["running_deployment"] = running
+        status["deployment_update"] = pending
+    return status
+
+
 def main(argv=None, *, application_loader=load_application, updates=None):
     args = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -212,16 +225,7 @@ def main(argv=None, *, application_loader=load_application, updates=None):
         store = Store(location or state_path(application))
         role = application.controller.role
         if args.mode == "status":
-            status = store.listener_status()
-            if application.deployment:
-                status["deployment"] = application.deployment
-                running, pending, _, _ = store.deployment_update()
-                if running:
-                    running.pop("configuration_fingerprints", None)
-                    running.pop("configuration_notice_baseline", None)
-                status["running_deployment"] = running
-                status["deployment_update"] = pending
-            emit_json(status)
+            emit_json(listener_status(store, application.deployment))
             return 0
         if args.mode in {"watch", "wait"}:
             notices = sys.stdout

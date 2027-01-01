@@ -218,7 +218,7 @@ class CommentSourceTest(unittest.TestCase):
                 patch.object(control, "wait_for_poll", return_value=(0, None)), \
                 patch.object(control, "environment", return_value={}), \
                 patch.object(control, "tool", return_value="gh"), \
-                patch.object(control.subprocess, "run", side_effect=replies) as run_command:
+                patch("subprocess.run", side_effect=replies) as run_command:
             baseline = control.collect_comments(None, moment(5) + 600)
             outcome = control.collect_comments(baseline.cursor, moment(20) + 600)
             with self.assertRaisesRegex(RuntimeError, "no valid Date header"):

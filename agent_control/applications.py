@@ -229,7 +229,7 @@ def main(argv):
         print(json.dumps(report, sort_keys=True))
         return 0
     if args.mode in {"deploy", "status"}:
-        from .deployment import Deployment, installed_runtime, matches_runtime
+        from .deployment import Deployment, installed_runtime, matches_runtime, publication_next_action
 
         entry = import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry")
         publication = getattr(entry, "publication", None)
@@ -245,7 +245,11 @@ def main(argv):
         else:
             report = {"app": args.app, "target": source.target, "configuration": None}
         running = installed_runtime(metadata["version"])
-        print(json.dumps({**report, "installed": running, "matches": matches_runtime(report, running)}, sort_keys=True))
+        status = {**report, "installed": running, "matches": matches_runtime(report, running)}
+        if args.mode == "status" and running["runtime_commit"]:
+            if action := publication_next_action(report, source, running):
+                status["next_action"] = action
+        print(json.dumps(status, sort_keys=True))
         return 0
     if args.mode == "template":
         if not CONFIG_NAME.fullmatch(args.file) or not package.joinpath("config", args.file).is_file():

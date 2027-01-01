@@ -6,7 +6,6 @@ App proves who opened a pull request or gave a verdict.
 
 from email.utils import parsedate_to_datetime
 import json
-import subprocess
 import sys
 import time
 
@@ -17,6 +16,7 @@ from . import draft_release, idle
 from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
 from .github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
                          awaiting_stop, closed_issues, environment, login, review_boundary, tool)
+from .poll_reads import PollReads, RateLimited, ReadError
 from .webhook import read_signal, signal_path
 
 
@@ -41,35 +41,24 @@ last_comment_signal = None
 DRAFT_TIMEOUT = None
 RELEASE_WAITING = {"waiting", "running", "unavailable"}
 STALL_POLL = {"observed_at": None}
+POLL_READS = PollReads()
 
 
 def github(path, *, repository=None, paginate=True):
-    command = tool("gh")
-    pages = ["--paginate", "--slurp"] if paginate else []
-    env = environment(ROLE) if repository is None else activity_environment(repository)
-    result = subprocess.run([command, "api", "--method", "GET", *pages, path],
-                            capture_output=True, text=True, timeout=90, env=env)
-    if result.returncode:
-        raise RuntimeError(f"GitHub GET {path}: {result.stderr.strip()[:300]}")
-    rows = json.loads(result.stdout)
-    return [entry for page in rows for entry in (page if isinstance(page, list) else [page])] if paginate else rows
+    def credentials():
+        return environment(ROLE) if repository is None else activity_environment(repository)
+
+    return POLL_READS.query(tool("gh"), path, credentials, paginate=paginate)
 
 
 def github_time():
-    command = tool("gh")
-    result = subprocess.run([command, "api", "--include", "--silent", "--header", "Cache-Control: no-cache",
-                             "rate_limit"], capture_output=True, text=True, timeout=30, env=environment(ROLE))
-    if result.returncode:
-        raise RuntimeError(f"GitHub GET rate_limit: {result.stderr.strip()[:300]}")
-    for line in result.stdout.splitlines():
-        header, _, value = line.partition(":")
-        if header.casefold() == "date":
-            try:
-                date = parsedate_to_datetime(value.strip())
-                if date.tzinfo is not None:
-                    return date.timestamp()
-            except (TypeError, ValueError):
-                break
+    headers, _ = POLL_READS.read(tool("gh"), "rate_limit", lambda: environment(ROLE), silent=True)
+    try:
+        date = parsedate_to_datetime(headers.get("date", ""))
+        if date.tzinfo is not None:
+            return date.timestamp()
+    except (TypeError, ValueError):
+        pass
     raise RuntimeError("GitHub GET rate_limit: no valid Date header; check the GitHub API connection")
 
 
@@ -408,13 +397,14 @@ def collect(cursor, now):
     prior_poll = STALL_POLL["observed_at"]
     STALL_POLL["observed_at"] = None
     last_query_started, last_signal = wait_for_poll(last_query_started, last_signal)
-    ci_reader = None
 
     def read_ci(path):
-        nonlocal ci_reader
-        if ci_reader is None:
-            ci_reader = draft_release.reader(REPO, ROLE)
-        return ci_reader(path)
+        try:
+            return github(f"repos/{REPO}/{path}", paginate=False)
+        except ReadError as error:
+            if path.startswith("actions/runs?") and error.status in {403, 404} and not isinstance(error, RateLimited):
+                return {"workflow_runs": []}
+            raise
 
     outcome = observe(query_for_repository, REPO, login, cursor, time.time, prior_poll,
                       timeout=DRAFT_TIMEOUT, read_ci=read_ci)
@@ -506,13 +496,14 @@ def register_lead(controller, directory, read_workflow, offline):
 
 
 def controller_for(role, labels, *, read_workflow=True, offline=False):
-    global ROLE, LABELS, SIGNAL_FILE, STALL_LIMITS, DRAFT_TIMEOUT, last_query_started, last_signal
+    global ROLE, LABELS, SIGNAL_FILE, STALL_LIMITS, DRAFT_TIMEOUT, POLL_READS, last_query_started, last_signal
     global last_comment_query_started, last_comment_signal
     if role not in APPS:
         raise ValueError("select lead, implementer, or reviewer")
     ROLE = role
     SIGNAL_FILE = signal_path(REPO)
     last_query_started = last_signal = last_comment_query_started = last_comment_signal = None
+    POLL_READS = PollReads()
     STALL_POLL["observed_at"] = None
     LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(labels.read_text(encoding="utf-8"))}
     directory = labels.parent

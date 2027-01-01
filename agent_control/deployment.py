@@ -312,6 +312,22 @@ def runtime_mismatch(record, running):
         f"Stop roles using this tool environment, then run {install_command(record)}")
 
 
+def publication_next_action(record, source, running):
+    if not record.get("configuration") or matches_runtime(record, running):
+        return None
+    try:
+        with TemporaryDirectory(prefix="agent-control-status-") as directory:
+            preview = Deployment(record["app"], record["target"], data_directory=directory)
+            with preview.locked(install=True), preview.prepare(source, record["branch"]) as (_, published, _):
+                use_equivalent_runtime(published, source, running)
+    except (OSError, ValueError) as error:
+        return {"action": "check_publication", "error": str(error)}
+    version = {"commit": published["commit"], "runtime_commit": published["runtime_commit"]}
+    if matches_runtime(published, running):
+        return {"action": "start_listener", **version}
+    return {"action": "install", **version, "command": install_command(published)}
+
+
 class Deployment:
     def __init__(self, app, target, project=None, *, data_directory=None):
         data = Path(data_directory or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")

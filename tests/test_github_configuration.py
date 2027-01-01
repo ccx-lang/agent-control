@@ -1,10 +1,12 @@
 from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
+from dataclasses import replace
 from importlib.util import find_spec, module_from_spec
 from io import StringIO
 import json
 import os
 from pathlib import Path
+from random import Random
 import re
 from shutil import copytree
 import subprocess
@@ -148,21 +150,154 @@ class GitHubConfigurationTest(unittest.TestCase):
         _, collect = self.load()
         github = collect.__globals__["github"]
         path = f"repos/{DEFAULT_REPO}/pulls?per_page=100"
-        command = ["gh", "api", "--method", "GET", "--paginate", "--slurp", path]
-        pages = [[{"number": 1}, {"number": 2}], [], {"number": 3}]
-        read_success = subprocess.CompletedProcess(command, 0, json.dumps(pages), "")
-        read_failure = subprocess.CompletedProcess(command, 1, "[]", "\n  temporarily unavailable\n")
+        page2, page3 = path + "&page=2", path + "&page=3"
+
+        def reply(body, next_path=None):
+            link = f'\nLink: <https://api.github.com/{next_path}>; rel="next"' if next_path else ""
+            return subprocess.CompletedProcess([], 0, f"HTTP/2.0 200 OK{link}\n\n" + json.dumps(body), "")
+
+        replies = (
+            reply([{"number": 1}, {"number": 2}], page2),
+            subprocess.CompletedProcess([], 1, "", "Get remote resource: unexpected EOF"),
+            reply([], page3),
+            reply({"number": 3}),
+            subprocess.CompletedProcess([], 1, "HTTP/2.0 403 Forbidden\n\n{}", "permission denied"),
+        )
         app_environment = {"GH_TOKEN": "test-token"}
         with patch.dict(github.__globals__, {"environment": lambda role: app_environment, "tool": lambda name: name}), \
-                patch("subprocess.run", side_effect=(read_success, read_failure)) as run:
+                patch("subprocess.run", side_effect=replies) as run, patch("time.sleep"):
             self.assertEqual(github(path), [{"number": 1}, {"number": 2}, {"number": 3}])
-            with self.assertRaisesRegex(RuntimeError, r"GitHub GET .*: temporarily unavailable$"):
+            with self.assertRaisesRegex(RuntimeError, r"GitHub GET .*: permission denied$"):
                 github(path)
+        self.assertEqual([invocation.args[0][-1] for invocation in run.call_args_list], [path, page2, page2, page3, path])
         for invocation in run.call_args_list:
-            self.assertEqual(invocation.args[0], command)
+            self.assertEqual(invocation.args[0][:-1], ["gh", "api", "--method", "GET", "--include"])
             self.assertEqual(invocation.kwargs["env"], app_environment)
             self.assertTrue(invocation.kwargs["capture_output"])
             self.assertTrue(invocation.kwargs["text"])
+
+    def test_intermittent_request_failures_still_deliver_a_complete_snapshot(self):
+        app, collect = self.load(role="implementer")
+        app.controller.sources.pop("github-comments")
+        app = replace(app, workflow=replace(app.workflow, steps=tuple(
+            step for step in app.workflow.steps if step.id == "implement-issue")))
+        fixture = GitHubFixture(issues=[issue(88, "status:ready")], histories={88: [label_event(1, "status:ready")]})
+        random = Random(4)
+        polls = []
+        failures = []
+
+        def poll(*args):
+            polls.append(len(failures))
+            return 0, None
+
+        def request(command, **kwargs):
+            path = command[-1]
+            if random.random() < 0.3:
+                failures.append(path)
+                return subprocess.CompletedProcess(command, 1, "", "Get remote resource: unexpected EOF")
+            body = fixture(path)
+            reply = json.dumps([body]) if "--slurp" in command else "HTTP/2.0 200 OK\n\n" + json.dumps(body)
+            return subprocess.CompletedProcess(command, 0, reply, "")
+
+        settings = {"environment": lambda role: {"GH_TOKEN": "fixture"}, "tool": lambda name: name, "wait_for_poll": poll}
+        stream = StringIO()
+        with patch.dict(collect.__globals__, settings), patch("subprocess.run", side_effect=request), patch("time.sleep"):
+            self.assertEqual(run(app, self.store, Event(), once=True, timeout=2, interval=0.01, out=stream), 0)
+            self.assertLessEqual(len(polls), 2)
+            self.assertGreater(len(failures), 0)
+            self.assertEqual(json.loads(stream.getvalue())["message"]["issue"], "#88")
+            duplicate = StringIO()
+            self.assertEqual(run(app, self.store, Event(), once=True, timeout=0.25, interval=0.01, out=duplicate), 3)
+            self.assertEqual(duplicate.getvalue(), "")
+
+    def test_rate_limit_defers_future_reads_until_githubs_deadline(self):
+        path = f"repos/{DEFAULT_REPO}/pulls?per_page=100"
+        cases = (
+            ("429 Too Many Requests", "Retry-After: 25"),
+            ("403 Forbidden", "X-RateLimit-Remaining: 0\nX-RateLimit-Reset: 125"),
+        )
+        for status, headers in cases:
+            with self.subTest(status=status):
+                _, collect = self.load()
+                github = collect.__globals__["github"]
+                replies = [
+                    subprocess.CompletedProcess([], 1, f"HTTP/2.0 {status}\n{headers}\n\n{{}}",
+                                                "gh: API rate limit exceeded"),
+                ]
+                clock = [100.0]
+                settings = {"environment": lambda role: {}, "tool": lambda name: name}
+
+                def request(command, **kwargs):
+                    if replies:
+                        return replies.pop()
+                    body = "[[]]" if "--slurp" in command else "HTTP/2.0 200 OK\n\n[]"
+                    return subprocess.CompletedProcess(command, 0, body, "")
+
+                with patch.dict(github.__globals__, settings), patch("time.time", side_effect=lambda: clock[0]), \
+                        patch("time.monotonic", side_effect=lambda: clock[0]), \
+                        patch("subprocess.run", side_effect=request) as requests:
+                    with self.assertRaisesRegex(RuntimeError, "rate limit"):
+                        github(path)
+                    clock[0] = 124
+                    with self.assertRaisesRegex(RuntimeError, "rate limit"):
+                        github(f"repos/{DEFAULT_REPO}/issues?state=open")
+                    self.assertEqual(requests.call_count, 1)
+                    clock[0] = 125
+                    self.assertEqual(github(path), [])
+                    self.assertEqual(requests.call_count, 2)
+
+    def test_outage_keeps_pending_work_until_a_complete_query_recovers(self):
+        app, collect = self.load(role="implementer")
+        app.controller.sources.pop("github-comments")
+        app = replace(app, workflow=replace(app.workflow, steps=tuple(
+            step for step in app.workflow.steps if step.id == "implement-issue")))
+        fixture = GitHubFixture(issues=[issue(88, "status:ready")],
+                                histories={88: [label_event(1, "status:ready")], 89: [label_event(2, "status:ready")]})
+        unavailable = False
+
+        def query(path, **kwargs):
+            if unavailable and "/timeline?" in path:
+                raise OSError("connection reset")
+            return fixture(path, **kwargs)
+
+        def wait(timeout):
+            output = StringIO()
+            status = run(app, self.store, Event(), once=True, timeout=timeout, interval=0.01, out=output)
+            return status, [json.loads(line) for line in output.getvalue().splitlines()]
+
+        with patch.dict(collect.__globals__, {"github": query, "QUERY_INTERVAL": 0}):
+            code, notices = wait(1)
+            self.assertEqual(code, 0)
+            self.assertEqual([notice["message"]["issue"] for notice in notices], ["#88"])
+            fixture.issues = [issue(89, "status:ready")]
+            unavailable = True
+            self.assertEqual(wait(0.25), (3, []))
+            self.assertEqual([task["data"]["number"] for task in self.store.tasks()], [88])
+            record = self.store.batch(app.controller, 0)["sources"]["github"]
+            self.assertFalse(record["available"])
+            self.assertEqual(set(record["snapshot"]), {"88"})
+            unavailable = False
+            code, notices = wait(1)
+            self.assertEqual(code, 0)
+            self.assertEqual([notice["message"]["issue"] for notice in notices], ["#89"])
+            self.assertEqual(wait(0.25), (3, []))
+
+    def test_status_reports_last_success_and_continuous_query_failure(self):
+        app, _ = self.load(role="implementer")
+
+        def status():
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(["implementer", "status", "--state", str(self.store.path)],
+                                      application_loader=lambda *args, **kwargs: app), 0)
+            return json.loads(output.getvalue())["sources"]["github"]
+
+        self.store.collect("github", SourceResult(snapshot={}), 60)
+        self.store.collect("github", None, 120, "connection reset")
+        self.store.collect("github", None, 180, "connection timed out")
+        self.assertEqual(status(), {"last_success_at": 60, "failure_since": 120, "error": "connection timed out"})
+        self.store.collect("github", SourceResult(), 240)
+        self.assertEqual(status(), {"last_success_at": 240, "failure_since": None, "error": None})
 
     def test_legacy_withdrawal_completes_after_acknowledgment(self):
         app, _ = self.load(role="implementer")
