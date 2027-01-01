@@ -173,6 +173,22 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 | 返回 404 | App 没有安装到目标仓库，按[增加仓库](#给已有的-app-增加仓库)处理 |
 | 返回 403 `Resource not accessible by integration` | App 缺少该项权限，或安装后没有批准新权限。这也是越权操作被拒绝时的正常结果 |
 
+## 送审前检查
+
+在要推送的提交中加入 `.agent-control/github/pre-push.json`，为 `open`、`submit` 和 `submit-update` 启用检查。配置文件缺省时跳过检查。项目可以在提交中更新或移除检查配置，合并门禁仍由 GitHub 上的必需检查负责。
+
+```json
+{
+  "image": "alpine:3.22",
+  "command": ["/bin/sh", "-n", "scripts/check-release.sh"],
+  "timeout_seconds": 2700
+}
+```
+
+把 `command` 换成项目的检查命令和参数。示例检查已提交的 `scripts/check-release.sh` 的语法。`timeout_seconds` 是正整数，默认 1,800 秒。执行超时、命令找不到或退出失败时，命令在推送前停止，将原因和检查输出的最后 8 KiB 写入标准错误。修正后重新执行送审命令即可。
+
+这项检查会执行提交里的项目代码。实现者机器需要运行本地 Docker，并预先装好所选的 Linux 镜像。镜像需提供 `/bin/sh`、`cp` 和检查所需的工具与依赖。容器只收到待推送提交的临时浅检出，在可写的临时目录运行检查，网络关闭，宿主的工作目录、App 私钥、令牌及 Docker 套接字均未挂载。检查写出的文件随容器清理。执行成功后，App 以同一个提交 SHA 推送，Git 钩子保持停用。可以用主机的排队工具调度整条送审命令，或在镜像内执行包含等待的检查，把相应时间计入检查时限。 [Docker 容器运行选项](https://docs.docker.com/reference/cli/docker/container/run/)
+
 ## 可选的 Webhook 唤醒
 
 没有运行 Webhook 接收器的机器每 60 秒查询 GitHub，无需准备 Webhook Secret。启停接收器时，正在运行的角色监听可以继续工作。每个 App 有一个 Webhook 地址。角色分布在不同机器时，各机器选本机角色的 App，配置自己的 Secret 和隧道地址。所有角色在同一台机器时，只配置一个 App。

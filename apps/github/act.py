@@ -8,6 +8,7 @@ when one of them does not fit. `act.py --help` lists the actions.
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,12 +19,13 @@ from urllib.parse import quote
 
 try:
     if __package__:
-        from . import draft_release
-        from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
+        from . import draft_release, pre_push
+        from .github_app import (HANDOFF_MARKER, REPO, TOOL_PATH, awaiting_stop, closed_issues, environment, git_environment,
                                  login, review_boundary, tool, verify_checkout, withdrawal_label)
     else:
-        from github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
-                                login, review_boundary, verify_checkout, withdrawal_label)
+        import pre_push
+        from github_app import (HANDOFF_MARKER, REPO, TOOL_PATH, awaiting_stop, closed_issues, environment, git_environment,
+                                login, review_boundary, tool, verify_checkout, withdrawal_label)
 except ValueError as error:
     if __name__ == "__main__":
         sys.exit(f"act: {error}")
@@ -42,6 +44,8 @@ class Refused(Exception):
 def run(role, command, body=None):
     if __package__:
         command = [tool(command[0]), *command[1:]]
+    elif command[:2] == ["git", "push"]:
+        command = ["git", "-c", "core.hooksPath=/dev/null", *command[1:]]
     result = subprocess.run(command, input=body, capture_output=True, text=True, timeout=120, env=environment(role))
     if result.returncode:
         raise Refused(f"{' '.join(command[:4])}: {(result.stderr or result.stdout).strip()[:500]}")
@@ -58,8 +62,7 @@ def api(role, method, path, body=None):
 
 
 def git(*arguments, env=None, binary=False):
-    command = ([tool("git"), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
-               if __package__ else ["git"])
+    command = [tool("git"), "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
     process_env = env if env is not None else git_environment()
     result = subprocess.run([*command, *arguments], env=process_env, capture_output=True, text=not binary, timeout=30)
     if result.returncode:
@@ -205,25 +208,36 @@ def push(args, base=None, *, update=None):
         require((branch, head) == (expected_branch, expected_head), "the checkout changed after the update was checked")
         lease.append(f"--force-with-lease=refs/heads/{branch}:{previous_head}")
     target = f"https://github.com/{REPO}.git"
-    if __package__:
+    config = pre_push.configuration(lambda *arguments: git("--no-replace-objects", *arguments), head)
+    if __package__ or config is not None:
         # Read the checkout's index and objects using a temporary Git config and an inert hook path.
         objects = str(Path(git("rev-parse", "--git-path", "objects")).resolve())
         index = str(Path(git("rev-parse", "--git-path", "index")).resolve())
+        isolated = {"PATH": TOOL_PATH, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_NO_REPLACE_OBJECTS": "1"}
+
+        def clean_git(*arguments):
+            return git(*arguments, env=isolated)
+
         with TemporaryDirectory(prefix="agent-control-push-") as directory:
-            git("init", "--bare", "--template=", directory)
-            location = f"--git-dir={directory}"
-            values = {**git_environment(), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
-                      "GIT_INDEX_FILE": index, "GIT_OPTIONAL_LOCKS": "0"}
-            git(location, "update-ref", "HEAD", head, env=values)
+            bare = Path(directory) / "push.git"
+            clean_git("init", "--bare", "--template=", str(bare))
+            (bare / "objects/info/alternates").write_text(f"{objects}\n", encoding="utf-8")
+            location = f"--git-dir={bare}"
+            values = {**isolated, "GIT_INDEX_FILE": index, "GIT_OPTIONAL_LOCKS": "0"}
+            clean_git(location, "update-ref", "HEAD", head)
             require(not git(location, f"--work-tree={Path.cwd()}", "status", "--porcelain", "--untracked-files=no",
                             "--ignore-submodules=all", env=values), "commit the changes first")
-            command = [tool("git"), location, "push", *lease, target, f"{head}:refs/heads/{branch}"]
-            result = subprocess.run(command, env={**values, **environment(args.role)},
+            if config is not None:
+                pre_push.check(clean_git, Path(directory), head, config, TOOL_PATH)
+            command = [tool("git"), "-c", "core.hooksPath=/dev/null", location, "push", *lease,
+                       target, f"{head}:refs/heads/{branch}"]
+            result = subprocess.run(command, env={**environment(args.role), **isolated},
                                     capture_output=True, text=True, timeout=120)
             require(result.returncode == 0, f"git push: {(result.stderr or result.stdout).strip()[:500]}")
     else:
         require(not git("status", "--porcelain", "--untracked-files=no"), "commit the changes first")
-        run(args.role, ["git", "push", *lease, target, f"{head if lease else 'HEAD'}:refs/heads/{branch}"])
+        run(args.role, ["git", "push", *lease, target, f"{head}:refs/heads/{branch}"])
     return branch, head
 
 
