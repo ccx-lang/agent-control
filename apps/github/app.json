@@ -4,5 +4,5 @@
   "requires_framework": "0.4.0",
   "description": "GitHub collaboration for lead, implementer, and reviewer sessions",
   "guide": "README.md",
-  "setup": "Next run: agent-control apps run github --preview setup-check"
+  "setup": "Next run: {program} apps run github --use-invoked-program --preview setup-check"
 }

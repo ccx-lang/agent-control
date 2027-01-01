@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+from shlex import join
 import sys
 from tempfile import NamedTemporaryFile
 
@@ -115,7 +116,8 @@ def lock_configuration(directory):
         os.close(owner)
 
 
-def install_configuration(directory, files, *, version, update=False, accept_merged=(), runtime=None):
+def install_configuration(directory, files, *, version, update=False, accept_merged=(), runtime=None,
+                          program=("agent-control",)):
     """Apply template changes after checking all affected files for conflicts."""
     if any(not CONFIG_NAME.fullmatch(name) for name in files):
         raise ValueError("packaged configuration must contain ordinary filenames")
@@ -152,9 +154,11 @@ def install_configuration(directory, files, *, version, update=False, accept_mer
             elif name not in accepted:
                 conflicts.append(name)
         if conflicts:
+            export = join((*program, "apps", "template", app, "FILE", "--use-invoked-program"))
+            retry = join((*program, "apps", "update", app, "--use-invoked-program"))
             raise ValueError(f"{directory}: conflicting files: {', '.join(conflicts)}; "
-                             f"show incoming content with agent-control apps template {app} FILE; "
-                             f"merge it into your local file and rerun agent-control apps update {app} "
+                             f"show incoming content with {export}; "
+                             f"merge it into your local file and rerun {retry} "
                              "with --accept-merged FILE for each resolved conflict")
         directory.mkdir(exist_ok=True)
         for name, (expected, data) in changes.items():
@@ -290,19 +294,21 @@ def main(argv):
     files = {path.name: path.read_bytes() for path in package.joinpath("config").iterdir() if path.is_file()}
     previous = read_install_record(directory / MANIFEST, args.app)
     version = metadata["version"]
-    from .deployment import runtime_pin
+    from .deployment import runtime_command, runtime_pin
 
+    program = runtime_command()
     pin = previous.get("runtime") if previous else None
     if pin and pin.get("commit") != "publication" and previous["version"] != version:
         pin = None
     changes = install_configuration(directory, files, version=version, update=args.mode == "update",
-                                    accept_merged=getattr(args, "accept_merged", ()), runtime=runtime_pin(pin))
+                                    accept_merged=getattr(args, "accept_merged", ()), runtime=runtime_pin(pin), program=program)
     if args.mode == "install" and previous is not None:
-        print(f"{args.app} {previous['version']} already installed; use agent-control apps update {args.app} for new templates")
+        update = join((*program, "apps", "update", args.app, "--use-invoked-program"))
+        print(f"{args.app} {previous['version']} already installed; use {update} for new templates")
     else:
         transition = f"{previous['version']} -> {version}" if previous and previous["version"] != version else version
         detail = ", ".join(changes) if changes else "no configuration changes"
         print(f"{args.app} {transition}: {detail}")
     print(f"Read {directory.relative_to(Path.cwd()) / metadata['guide']}")
-    print(metadata["setup"])
+    print(metadata["setup"].replace("{program}", join(program)))
     return 0

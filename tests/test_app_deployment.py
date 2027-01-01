@@ -920,6 +920,28 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIsNone(json.loads(out)["configuration"])
 
+    def test_mismatched_managed_program_reports_the_required_version_without_relaunching(self):
+        from agent_control import deployment
+
+        self.deploy()
+        target = deployment.Deployment("github", REPO)
+        environment = target.root / "runtime-current"
+        launcher = environment / "bin" / "agent-control"
+        launcher.parent.mkdir(parents=True)
+        launcher.touch()
+        path = target.configuration / deployment.DEPLOYMENT_RECORD
+        record = json.loads(path.read_text())
+        record["launcher"] = launcher.relative_to(target.root).as_posix()
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with patch.object(sys, "prefix", str(environment)), \
+                patch.object(deployment, "installed_source", return_value=(URL, "b" * 40)), \
+                patch.object(deployment.os, "execve") as relaunch:
+            code, out, err = self.invoke("update", "github")
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn(f"app {self.version} from {RUNTIME_COMMIT}", err)
+        self.assertIn("--use-invoked-program", err)
+        relaunch.assert_not_called()
+
     def test_reference_section_is_checked_in_preview_offline_tests_and_deploy(self):
         from agent_control import deployment
 

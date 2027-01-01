@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -76,7 +77,9 @@ class PackagedApplicationTest(unittest.TestCase):
         self.assertIn("github\t", self.checked(self.cli, "apps", "list"))
         result = self.checked(self.cli, "apps", "install", "github")
         self.assertIn(".agent-control/github/README.md", result)
-        self.assertIn("agent-control apps run github --preview setup-check", result)
+        next_run, = (line.removeprefix("Next run: ") for line in result.splitlines() if line.startswith("Next run: "))
+        self.assertEqual(shlex.split(next_run), [self.cli, "apps", "run", "github",
+                                                "--use-invoked-program", "--preview", "setup-check"])
         report = self.run_command(self.cli, "apps", "run", "github", "--preview", "setup-check", "--role", "implementer")
         self.assertEqual(report.returncode, 1, report.stderr + report.stdout)
         self.assertIn("MISSING implementer apps.json.client_id", report.stdout)

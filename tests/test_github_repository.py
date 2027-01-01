@@ -1,4 +1,5 @@
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from hashlib import sha256
 from io import StringIO
 import json
 import os
@@ -119,8 +120,94 @@ class RepositorySelectionTest(unittest.TestCase):
         for root, version, revision in ((self.root, "9.1.0", first), (other, "9.2.0", second)):
             args = ("apps", "template", "github", "events.json")
             self.assert_maintenance_program(root, args, version=version, revision=revision)
-        args = ("apps", "run", "github", "--preview", "role", "reviewer", "check")
-        self.assert_maintenance_program(self.root, args, version="9.3.0", revision=reviewer)
+        for command in (("role", "reviewer", "check"), ("act", "reviewer", "state-path")):
+            with self.subTest(command=command):
+                args = ("apps", "run", "github", "--preview", *command)
+                self.assert_maintenance_program(self.root, args, version="9.3.0", revision=reviewer)
+
+    def use_older_deployed_templates(self):
+        old_template = self.root / "released-readme.md"
+        old_template.write_text("# Released README\n", encoding="utf-8")
+        self.deploy_program(ALTERNATE, "a" * 40, "1.0.0")
+        deployment = Deployment("github", ALTERNATE, data_directory=self.env["XDG_DATA_HOME"])
+        launcher = deployment.launcher(deployment.status())
+        launcher.write_text(
+            f'#!/bin/sh\nif [ "$1 $2" = "apps template" ]; then\n'
+            f'    cat {shlex.quote(str(old_template))}\nelse\n'
+            f'    printf "%s\\n" "dispatched to 1.0.0"\nfi\n',
+            encoding="utf-8",
+        )
+        # A bare command on PATH starts the candidate, whose default would forward to the old deployment.
+        candidate = self.root / "candidate bin" / "agent-control"
+        candidate.parent.mkdir()
+        candidate.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -m agent_control "$@"\n',
+                             encoding="utf-8")
+        candidate.chmod(0o700)
+        self.env["PATH"] = str(candidate.parent) + os.pathsep + self.env["PATH"]
+        guide = self.app / "README.md"
+        guide.write_bytes(old_template.read_bytes())
+        manifest = self.app / ".installed.json"
+        record = json.loads(manifest.read_text())
+        record["version"] = "1.0.0"
+        record["files"]["README.md"] = sha256(guide.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(record), encoding="utf-8")
+        return guide, manifest
+
+    def follow_hint(self, command):
+        return subprocess.run(shlex.split(command), cwd=self.root, env=self.env, timeout=5,
+                              capture_output=True, text=True)
+
+    def test_maintenance_conflict_hints_apply_the_candidate_template(self):
+        guide, manifest = self.use_older_deployed_templates()
+        local = "\nLocal note to keep.\n"
+        guide.write_text(guide.read_text() + local, encoding="utf-8")
+        original = manifest.read_bytes()
+        result = self.command("-m", "agent_control", "apps", "update", "github", "--use-invoked-program")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("conflicting files: README.md", result.stderr)
+        self.assertEqual(manifest.read_bytes(), original)
+
+        export = re.search(r"show incoming content with (.*?);", result.stderr)
+        self.assertIsNotNone(export, result.stderr)
+        incoming = self.follow_hint(export[1].replace("FILE", "README.md"))
+        self.assertEqual(incoming.returncode, 0, incoming.stderr)
+        candidate = (ROOT / "apps/github/config/README.md").read_text()
+        self.assertEqual(incoming.stdout, candidate)
+        guide.write_text(incoming.stdout + local, encoding="utf-8")
+
+        confirm = re.search(r"rerun (.*?) with --accept-merged FILE", result.stderr)
+        self.assertIsNotNone(confirm, result.stderr)
+        updated = self.follow_hint(confirm[1] + " --accept-merged README.md")
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        record = json.loads(manifest.read_text())
+        self.assertEqual(record["version"], entry.read_metadata(ROOT / "apps/github")["version"])
+        self.assertEqual(record["files"]["README.md"], sha256(candidate.encode()).hexdigest())
+        self.assertEqual(guide.read_text(), candidate + local)
+
+    def test_maintenance_update_setup_hint_uses_the_candidate(self):
+        self.use_older_deployed_templates()
+        updated = self.command("-m", "agent_control", "apps", "update", "github", "--use-invoked-program")
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        next_run = re.search(r"^Next run: (.*)$", updated.stdout, re.MULTILINE)
+        self.assertIsNotNone(next_run, updated.stdout)
+        # Missing keys and an empty label list keep this setup check offline.
+        (self.app / "labels.json").write_text("[]", encoding="utf-8")
+        checked = self.follow_hint(next_run[1])
+        self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+        self.assertIn("using invoked program", checked.stderr)
+        self.assertIn("MISSING labels.json", checked.stdout)
+
+    def test_maintenance_install_hint_updates_with_the_same_program(self):
+        guide, manifest = self.use_older_deployed_templates()
+        installed = self.command("-m", "agent_control", "apps", "install", "github")
+        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        self.assertEqual(json.loads(manifest.read_text())["version"], "1.0.0")
+        update = re.search(r"already installed; use (.*?) for new templates", installed.stdout)
+        self.assertIsNotNone(update, installed.stdout)
+        updated = self.follow_hint(update[1])
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertEqual(json.loads(manifest.read_text())["version"], entry.read_metadata(ROOT / "apps/github")["version"])
+        self.assertEqual(guide.read_bytes(), (ROOT / "apps/github/config/README.md").read_bytes())
 
     def test_maintenance_can_explicitly_use_the_invoked_program_to_prepare_an_upgrade(self):
         self.deploy_program(ALTERNATE, "a" * 40, "9.1.0")
