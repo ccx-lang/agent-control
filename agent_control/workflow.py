@@ -19,6 +19,9 @@ SETTINGS = {
     "只通知": "notify_only", "编号": "id",
 }
 REFERENCE = re.compile(r"@[^#\s]+#[^#\r\n]+")
+ATX_HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
+SETEXT_UNDERLINE = re.compile(r" {0,3}(=+|-+)[ \t]*")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 CAPACITY = re.compile(r"\s*([\w.-]+)\s*[:：]\s*(-?\d+)\s*")
 LEGACY_CAPACITY = re.compile(r"\s*-\s+(?:capacity|组名额)\s*[:：]\s*([\w.-]+)\s*=\s*(-?\d+)\s*")
 REMINDER = re.compile(
@@ -107,7 +110,7 @@ def read_step(title, settings, body, controller, groups, filename, routes):
     unknown = set(needs) - controller.sources.keys()
     if unknown:
         raise ValueError(f"unknown sources: {', '.join(sorted(unknown))}")
-    refs = split_values(settings.get("refs", ""))
+    refs = tuple(ref.strip() for ref in re.split(r"[,，]\s*(?=@)", settings["refs"])) if "refs" in settings else ()
     if any(not REFERENCE.fullmatch(ref) for ref in refs):
         raise ValueError("references must use @file#section")
     group = settings.get("group")
@@ -132,18 +135,53 @@ def read_step(title, settings, body, controller, groups, filename, routes):
                 report_to, notify_only, "\n".join(body).strip(), f"@{filename}#{title}", tuple(routes))
 
 
+def title_key(title):
+    return " ".join(title.split()).casefold()
+
+
+def markdown_lines(lines):
+    fence = ""
+    for number, line in enumerate(lines, 1):
+        marker = FENCE.fullmatch(line)
+        outside = not fence and marker is None
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker:
+            fence = marker[1]
+        yield number, line, outside
+
+
+def atx_title(match):
+    return re.sub(r"[ \t]+#+[ \t]*$", "", match[2] or "").strip()
+
+
+def markdown_headings(lines):
+    previous = None
+    for number, line, outside in markdown_lines(lines):
+        if not outside or not line.strip():
+            previous = None
+        elif match := ATX_HEADING.fullmatch(line):
+            yield number, atx_title(match)
+            previous = None
+        elif SETEXT_UNDERLINE.fullmatch(line):
+            if previous:
+                yield previous
+            previous = None
+        else:
+            previous = (number, line.strip()) if line == line.lstrip() else None
+
+
 def workflow_sections(lines):
     sections = []
     preamble = []
-    fenced = False
-    for number, line in enumerate(lines, 1):
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-        if line.startswith("## ") and not fenced:
-            sections.append((number, line[3:].strip(), []))
+    for number, line, outside in markdown_lines(lines):
+        match = ATX_HEADING.fullmatch(line) if outside else None
+        if match and match[1] == "##":
+            sections.append((number, atx_title(match), []))
         elif sections:
             sections[-1][2].append(line)
-        elif not fenced:
+        elif outside:
             preamble.append((number, line))
     return sections, preamble
 
@@ -171,10 +209,11 @@ def read_prompt_refs(root, filename):
             raise ValueError(f"{path}:{line}: use a nonempty prompt title without '#'")
         if not any(text.strip() for text in body):
             raise ValueError(f"{path}:{line}: empty prompt {title!r}; add its instructions")
-        if reference in references:
-            raise ValueError(f"{path}:{line}: duplicate prompt heading {title!r}; use a distinct title")
-        references[reference] = None
-    return tuple(references)
+        key = title_key(title)
+        if key in references:
+            raise ValueError(f"{path}:{line}: duplicate prompt heading {reference}; use a distinct title")
+        references[key] = reference
+    return tuple(references.values())
 
 
 class ObjectPairs(list):
@@ -224,15 +263,18 @@ def read_event_table(table_path, workflow_path, sections, controller):
             filename, title = value[1:].split("#", 1)
             if filename not in headings:
                 peer = workflow_path.parent / filename
-                if peer.name != filename or not peer.is_file():
+                if (peer.name != filename or not peer.is_file()
+                        or peer.resolve().parent != workflow_path.parent.resolve()):
                     choices = [file.name for file in workflow_path.parent.glob("*.md")]
-                    raise ValueError(f"{entry}: unknown workflow file {filename!r}{suggest(filename, choices)}")
+                    raise ValueError(f"{entry}: {value}: unknown workflow file {filename!r}{suggest(filename, choices)}")
                 peer_sections, _ = workflow_sections(peer.read_text(encoding="utf-8").splitlines())
                 headings[filename] = [heading for _, heading, _ in peer_sections]
-            if title not in headings[filename]:
-                raise ValueError(f"{entry}: unknown step {title!r}{suggest(title, headings[filename])}")
-            if headings[filename].count(title) != 1:
-                raise ValueError(f"{entry}: step title {title!r} is ambiguous in {filename}")
+            matches = [heading for heading in headings[filename] if title_key(heading) == title_key(title)]
+            if not matches:
+                raise ValueError(f"{entry}: {value}: unknown step {title!r}{suggest(title, headings[filename])}")
+            if len(matches) != 1:
+                raise ValueError(f"{entry}: {value}: ambiguous step title in {filename}; use a unique title")
+            title, = matches
             known_events.add((source, event))
             if done is not None:
                 known_events.add((source, done))
@@ -257,7 +299,10 @@ def read_event_table(table_path, workflow_path, sections, controller):
 
 def parse_workflow(path, controller):
     if controller.prompt_file is not None:
-        controller.prompt_refs = read_prompt_refs(path.parent, controller.prompt_file)
+        try:
+            controller.prompt_refs = read_prompt_refs(path.parent, controller.prompt_file)
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
     sections, preamble = workflow_sections(path.read_text(encoding="utf-8").splitlines())
     groups = {}
     for number, line in preamble:

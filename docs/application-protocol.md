@@ -38,7 +38,7 @@
 
 ## 条件回调选择提示词
 
-用 `Controller(..., prompt_file="prompts.md")` 声明工作流同目录的提示词文件。每条提示词使用一个唯一的二级标题，标题下写正文。`check` 会检查文件、重复标题和空章节。应用条件用 `controller.prompt_refs` 取得按文件顺序排列的引用，选中后通过 `Candidate(..., prompts=引用)` 返回。
+用 `Controller(..., prompt_file="prompts.md")` 声明工作流同目录的提示词文件。每条提示词使用一个唯一的二级标题，标题下写正文。配置检查、离线测试和部署会检查文件、重复标题和空章节。应用条件用 `controller.prompt_refs` 取得按文件顺序排列的引用，选中后通过 `Candidate(..., prompts=引用)` 返回。[引用匹配规则](design.md#处理步骤与-skill)
 
 通知用独立的可选 `prompts` 字段传递一个 `@文件#章节` 引用，Agent 按引用读取正文。应用须从自己声明的引用中选择，任务数据和外部事件只提供业务输入。若条件派发需要标明事件，可以填写 `Candidate(..., event=事件类型)`，该类型须声明在步骤的触发项中，同时消费至少一条对应事件。
 

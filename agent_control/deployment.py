@@ -20,6 +20,7 @@ from . import __version__
 from .api import json_text
 from .applications import (CONFIG_NAME, MANIFEST, digest, read_configuration_file, read_install_record, release,
                            write_configuration_file)
+from .workflow import markdown_headings, title_key
 
 
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -135,14 +136,38 @@ def validate_contents(path, contents):
 
 
 def validate_references(application):
-    references = list(application.controller.prompt_refs)
-    for step in application.workflow.steps:
-        references.extend((step.reference, *step.refs))
-    for reference in references:
+    root = application.root.resolve()
+    headings = {}
+
+    def referenced_file(reference, location):
         filename = reference[1:].split("#", 1)[0]
-        if not config_file(filename) or not (application.root / filename).is_file():
-            raise ValueError(f"{reference}: publish the referenced file inside the application's configuration "
+        path = root / filename
+        if not config_file(filename) or not path.is_file() or not path.resolve().is_relative_to(root):
+            raise ValueError(f"{location}: {reference}: publish the referenced file inside the application's configuration "
                              "and deploy it again")
+        return path
+
+    for reference in application.controller.prompt_refs:
+        referenced_file(reference, application.controller.prompt_file)
+    for step in application.workflow.steps:
+        workflow = step.reference[1:].split("#", 1)[0]
+        location = f"{root / workflow}: step {step.title!r} ({step.id})"
+        referenced_file(step.reference, location)
+        for reference in step.refs:
+            path = referenced_file(reference, location)
+            if path not in headings:
+                indexed = {}
+                for line, title in markdown_headings(path.read_text(encoding="utf-8").splitlines()):
+                    indexed.setdefault(title_key(title), []).append(line)
+                headings[path] = indexed
+            section = reference.split("#", 1)[1]
+            matches = headings[path].get(title_key(section), [])
+            if not matches:
+                raise ValueError(f"{location}: {reference}: missing heading in {path.name}; restore it or update refs")
+            if len(matches) != 1:
+                lines = ", ".join(map(str, matches))
+                raise ValueError(f"{location}: {reference}: ambiguous heading at {path.name} lines {lines}; "
+                                 "use unique headings and update refs")
 
 
 def git(directory, *arguments):
@@ -612,13 +637,15 @@ class Deployment:
             self.prune_tools()
             return self.release_status(snapshot)
 
-    def deploy(self, source, branch=None, *, expected_commit=None):
+    def deploy(self, source, branch=None, *, expected_commit=None, validate=None):
         if expected_commit is not None and not COMMIT.fullmatch(expected_commit):
             raise ValueError("--expect-commit requires a complete published commit identifier")
         with self.locked(install=True):
             if branch is None and self.configuration.is_symlink():
                 branch = self.status()["branch"]
             with self.prepare(source, branch, expected_commit) as (stage, record, skipped):
+                if validate is not None:
+                    validate(stage)
                 with self.changing():
                     self.activate(stage)
                     for pointer in self.root.glob("role-*"):

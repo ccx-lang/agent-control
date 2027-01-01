@@ -209,7 +209,7 @@ def main(argv=None, *, application_loader=load_application, updates=None):
         suite_path = Path(args.item).resolve() if args.mode == "test" and args.item is not None else None
         with redirect_stdout(sys.stderr):
             application = application_loader(args.control, read_workflow=args.mode not in {"cancel", "status"})
-        if application.deployment:
+        if application.deployment or args.mode in {"check", "test"}:
             from .deployment import validate_references
 
             validate_references(application)

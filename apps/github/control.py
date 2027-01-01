@@ -508,7 +508,14 @@ def controller_for(role, labels, *, read_workflow=True, offline=False):
     last_query_started = last_signal = last_comment_query_started = last_comment_signal = None
     POLL_READS = PollReads()
     STALL_POLL["observed_at"] = None
-    LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(labels.read_text(encoding="utf-8"))}
+    entries = json.loads(labels.read_text(encoding="utf-8"))
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
+        or not isinstance(entry.get("kinds"), list) or not all(isinstance(kind, str) for kind in entry["kinds"])
+        for entry in entries
+    ):
+        raise ValueError(f"{labels}: give each label a name and a list of kinds")
+    LABELS = {entry["name"]: set(entry["kinds"]) for entry in entries}
     directory = labels.parent
     DRAFT_TIMEOUT = draft_release.start_timeout(directory) if role == "lead" else None
     stall_file = directory / "stalls.json"

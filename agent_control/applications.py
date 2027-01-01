@@ -238,7 +238,15 @@ def main(argv):
         source = publication(Path.cwd())
         deployment = Deployment(args.app, source.target, Path.cwd())
         if args.mode == "deploy":
-            report = deployment.deploy(source, args.branch, expected_commit=args.expect_commit)
+            validate_candidate = getattr(entry, "validate_candidate", None)
+            validate = None
+            if validate_candidate is not None:
+                project = Path.cwd()
+
+                def validate(directory):
+                    validate_candidate(directory, project, offline=True)
+
+            report = deployment.deploy(source, args.branch, expected_commit=args.expect_commit, validate=validate)
         elif deployment.configuration.is_symlink():
             with deployment.locked():
                 report = deployment.status()

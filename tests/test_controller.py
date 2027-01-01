@@ -94,6 +94,34 @@ class IntegrationTest(unittest.TestCase):
         workflow.write_text(workflow.read_text(encoding="utf-8").split("\n\n", 1)[0], encoding="utf-8")
         self.assertEqual(self.control("check"), [{"role": "reviewer", "steps": ["review-document"]}])
 
+    def test_check_rejects_missing_and_ambiguous_skill_references(self):
+        workflow = self.project / "workflow.md"
+        original = workflow.read_text()
+        skills = self.project / "skills.md"
+        for reference, contents, error in (
+            ("@typo.md#review", "## review\nReview it.\n", "publish the referenced file inside"),
+            ("@skills.md#review", "## renamed\n~~~markdown\n## review\n~~~\n", "missing heading"),
+            ("@skills.md#review", "## review\nReview it.\n### REVIEW\nReview again.\n", "ambiguous heading"),
+        ):
+            with self.subTest(reference=reference, error=error):
+                workflow.write_text(original.replace("@skills.md#review", reference))
+                skills.write_text(contents)
+                self.control("check", status=2, error=f"{reference}: {error}")
+
+    def test_check_accepts_section_titles_with_punctuation_spacing_and_case(self):
+        workflow = self.project / "workflow.md"
+        workflow.write_text(workflow.read_text().replace("## Review document", "## Review: document (PR)?")
+                            .replace("@skills.md#review", "@skills.md#READ,   then respond？"))
+        (self.project / "skills.md").write_text("### Read, then respond？ ###\nRead it.\n\n[Link](miss.md#absent)\n")
+        table = self.project / "events.json"
+        table.write_text(table.read_text().replace("@workflow.md#Review document", "@workflow.md#REVIEW:  Document (pr)?"))
+        self.assertEqual(self.control("check"), [{"role": "reviewer", "steps": ["review-document"]}])
+
+    def test_check_rejects_ambiguous_event_table_steps_after_normalizing_titles(self):
+        workflow = self.project / "workflow.md"
+        workflow.write_text(workflow.read_text() + "\n## REVIEW  DOCUMENT\n- id: other\n- needs: documents\n")
+        self.control("check", status=2, error="@workflow.md#Review document: ambiguous step title")
+
     def test_task_query_keeps_notice_diagnostics_and_lookup_command(self):
         data = {"title": "External message"}
         event = Event("documents", "one", "document.review_requested", {"key": "one", **data})
