@@ -14,6 +14,8 @@ python3 -B -m agent_control "$project/control.py" test
 
 从装好 GitHub 应用的目标检出运行 `agent-control apps run github test`。它会核对三角色用例。角色数据使用合成输入和身份，离线验收无需 GitHub 凭据。
 
+已有部署的仓库默认用部署程序运行用例。开发新程序或准备升级时，用 `python3 -B -m agent_control apps run github --use-invoked-program --preview test` 验证当前检出的程序和配置。标准错误会显示本次实际使用的版本。
+
 新增 GitHub 测试时，在用例输入里写清影响预期的模拟设置。主管的 `github` 查询可用 `input.stalls` 指定模拟停滞时限，键为完整状态标签，例如 `{"status:changes": 1800}`。空对象用于不涉及停滞的用例。`input.verify_project_stalls` 核对项目实际时限的前一秒与到期边界。空闲用例可用 `fixture_prompts: true` 选择内置的合成提示词，用 `interval_seconds` 指定模拟间隔。草稿放行用例用 `draft_start_timeout` 指定场景的等待时限。
 
 有独立发布源的应用再运行 `agent-control apps test-publication APP`。该命令用应用提供的离线来源发布一份更新，核对实际切换、通知和重启去重。夹具定义见[应用发布协议](application-protocol.md#发布与运行中更新)。

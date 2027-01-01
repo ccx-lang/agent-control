@@ -178,11 +178,15 @@ def main(argv):
         command = modes.add_parser(mode, help=f"{mode} an application's project configuration")
         command.add_argument("app")
         if mode == "update":
+            command.add_argument("--use-invoked-program", action="store_true",
+                                 help="use this executable's templates instead of the deployed program")
             command.add_argument("--accept-merged", action="append", default=[], metavar="FILE",
                                  help="record a manually merged file while preserving its contents")
     template = modes.add_parser("template", help="print one packaged configuration file")
     template.add_argument("app")
     template.add_argument("file")
+    template.add_argument("--use-invoked-program", action="store_true",
+                          help="use this executable's template instead of the deployed program")
     deploy = modes.add_parser("deploy", help="deploy the configuration from a published branch")
     deploy.add_argument("app")
     deploy.add_argument("--branch", help="published branch (defaults to the previous or remote default branch)")
@@ -209,6 +213,12 @@ def main(argv):
     if release(__version__, location="agent-control") < release(minimum, location=args.app):
         raise ValueError(f"{args.app} {metadata['version']} requires agent-control >= {minimum}; "
                          f"installed version is {__version__}; run uv tool upgrade agent-control")
+    if args.mode in {"update", "template"}:
+        from .deployment import maintenance_program
+
+        entry = import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry")
+        maintenance_program(args.app, metadata["version"], ("apps", *argv), getattr(entry, "publication", None),
+                            Path.cwd(), use_invoked=args.use_invoked_program)
     if args.mode == "run":
         return import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry").main(args.arguments)
     if args.mode == "test-publication":

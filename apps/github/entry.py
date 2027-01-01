@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from agent_control import __version__, cli
 from agent_control.applications import configuration_root, read_metadata
-from agent_control.deployment import (Deployment, GitPublication, git, installed_runtime, matches_runtime,
+from agent_control.deployment import (Deployment, GitPublication, git, installed_runtime, maintenance_program, matches_runtime,
                                       publication_next_action, run_published_role, running_launcher, runtime_command,
                                       validate_references)
 from agent_control.store import Store
@@ -124,6 +124,8 @@ def resumed_arguments(arguments):
 def run(argv):
     parser = argparse.ArgumentParser(prog=" ".join(COMMAND))
     parser.add_argument("--preview", action="store_true", help="read unpublished checkout configuration for validation")
+    parser.add_argument("--use-invoked-program", action="store_true",
+                        help="use this executable for preview or offline tests instead of the deployed program")
     modes = parser.add_subparsers(dest="mode", required=True)
     setup = modes.add_parser("setup-check", help="report GitHub setup gaps without changing configuration")
     setup.add_argument("--role", choices=github_app.ROLES, help="check local keys and GitHub access for one role")
@@ -145,8 +147,16 @@ def run(argv):
         act_help = args.mode == "act" and len(args.arguments) == 2 and args.arguments[1] in {"--help", "-h"}
         if not (fixture or args.mode == "setup-check" or role_read or act_read or act_help):
             raise ValueError("--preview is for tests and read-only setup checks, not for running roles or writing GitHub")
+        role = getattr(args, "role", None)
+        if (act_read or act_help) and args.arguments[0] in github_app.ROLES:
+            role = args.arguments[0]
+        version = read_metadata(Path(__file__).resolve().parent)["version"]
+        maintenance_program("github", version, (*COMMAND[1:], *argv), publication, project, role=role,
+                            use_invoked=args.use_invoked_program)
         print("github: preview using unpublished checkout configuration", file=sys.stderr)
         return run_with_configuration(args, configuration_root("github", project), project, fixture=fixture)
+    if args.use_invoked_program:
+        raise ValueError("--use-invoked-program requires --preview or test")
     source = publication(project)
     deployment = Deployment("github", source.target, project)
     version = read_metadata(Path(__file__).resolve().parent)["version"]

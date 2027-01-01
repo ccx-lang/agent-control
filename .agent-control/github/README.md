@@ -51,6 +51,8 @@ agent-control apps run github --preview role implementer check --probe
 
 `test` 用合成数据运行当前检出的未发布配置。`--preview` 也可用于手工配置检查，输出会注明预览模式。正常角色操作、监听和 Webhook 从部署副本运行。
 
+已有部署时，预览、离线测试、`apps update` 和 `apps template` 默认使用目标仓库的部署程序，仍从当前检出读取或更新配置。指定角色的预览和离线测试使用该角色的部署版本。命令转交给部署程序时，会在标准错误显示运行版本和提交。还没有部署的仓库沿用当前调用的程序。准备下一次升级时按[更新步骤](#更新-github-应用)显式选用新程序。
+
 内置用例在输入中声明模拟场景的时限、空闲范围、提示词和草稿放行设置。修改项目的 `stalls.json`、`idle.json`、`idle-prompts.md` 或 `drafts.json` 后，仍可运行同一套用例。主管用例还会用当前 `stalls.json` 核对每个阶段在到期前一秒保持安静、到期时产生提醒。流程和引用按当前检出校验。
 
 默认保留会话审批。若需要为状态检查减少确认，可参考同目录的 `codex-example.rules` 和 `claude-code-example.json`。用 `uv tool dir` 找到工具目录，在规则中写明安装解释器的绝对路径并指定一个角色。解释器使用 `-I` 以限制来自当前目录与 Python 环境变量的模块加载。该工具环境和依赖可执行文件应放在会话不可写的位置。项目不应默认启用放行规则。
@@ -71,7 +73,7 @@ Codex 会话需要公开的 [codex-monitor](https://github.com/ccx-lang/codex-mo
 
 ## 部署发布版本
 
-部署前，用[固定的 Git 提交](#安装指定版本)安装工具，然后在维护检出中执行 `agent-control apps install github` 或 `agent-control apps update github`，将生成的运行版本和配置一起提交，经审核合入发布分支。分支默认取远端默认分支。项目另定发布分支时，由部署者显式指定。
+部署前，用[固定的 Git 提交](#安装指定版本)安装工具。首次配置时，在维护检出中执行 `agent-control apps install github`。已有配置时，按[更新 GitHub 应用](#更新-github-应用)用指定版本更新模板。将生成的运行版本和配置一起提交，经审核合入发布分支。分支默认取远端默认分支。项目另定发布分支时，由部署者显式指定。
 
 各运行账号在对应机器的目标检出执行以下命令。指定其他发布分支时，在 `deploy github` 后加 `--branch BRANCH`，之后会沿用本机记录的分支。
 
@@ -137,13 +139,19 @@ UV_TOOL_DIR="$TOOL_ROOT/tools" UV_TOOL_BIN_DIR="$TOOL_ROOT/bin" \
 ## 更新 GitHub 应用
 
 1. 记下当前工具提交、每个受影响仓库的角色、状态路径及 `pending`。按[启动与重启](listener.md#启动与重启)停止所有使用该工具环境的监听及相应 Webhook 接收器。确认退出后[备份配置和状态](#备份状态)，配置备份中包含 `.installed.json`。
-2. 按[安装指定版本](#安装指定版本)切换工具包，并核对工具版本。在维护检出运行 `agent-control apps update github` 准备待发布的配置。
+2. 按[安装指定版本](#安装指定版本)切换工具包，并核对工具版本。在维护检出用新程序运行 `apps update github --use-invoked-program` 准备待发布的配置。此选项保留调用的程序，版本和提交写到标准错误。尚未支持该选项的旧入口需先更新工具。
 3. 如有冲突，导出新版模板并把需要的内容合入项目文件，再明确确认合并。以下以 `github-skills.md` 为例，多文件分别指定 `--accept-merged`。用预览配置检查和离线用例核对后，按仓库流程合入，再按[部署发布版本](#部署发布版本)部署到各角色的机器并检查。
 
    ```sh
-   agent-control apps template github github-skills.md > github-skills.incoming.md
+   "$TOOL_ROOT/bin/agent-control" apps template github github-skills.md --use-invoked-program > github-skills.incoming.md
    # 将需要的内容合入 .agent-control/github/github-skills.md 后执行
-   agent-control apps update github --accept-merged github-skills.md
+   "$TOOL_ROOT/bin/agent-control" apps update github --use-invoked-program --accept-merged github-skills.md
+   ```
+
+   用同一程序预览和验收待发布的配置。
+
+   ```sh
+   "$TOOL_ROOT/bin/agent-control" apps run github --use-invoked-program --preview test
    ```
 
 4. 启动相应 Webhook 接收器，用原绝对状态路径按[计划重启](listener.md#启动与重启)接续监听，核对就绪状态和未完成待办。
