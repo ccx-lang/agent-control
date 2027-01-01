@@ -66,6 +66,8 @@ def read_install_record(path, app):
            or not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
            for name, value in record["files"].items()):
         raise ValueError(f"{path}: invalid configuration file fingerprint")
+    if "runtime" in record and not isinstance(record["runtime"], dict):
+        raise ValueError(f"{path}: runtime pin must be an object")
     return record
 
 
@@ -113,7 +115,7 @@ def lock_configuration(directory):
         os.close(owner)
 
 
-def install_configuration(directory, files, *, version, update=False, accept_merged=()):
+def install_configuration(directory, files, *, version, update=False, accept_merged=(), runtime=None):
     """Apply template changes after checking all affected files for conflicts."""
     if any(not CONFIG_NAME.fullmatch(name) for name in files):
         raise ValueError("packaged configuration must contain ordinary filenames")
@@ -161,6 +163,8 @@ def install_configuration(directory, files, *, version, update=False, accept_mer
                 raise ValueError(f"{path}: changed during installation; reconcile this file before retrying")
             write_configuration_file(path, data)
         updated = {"name": app, "version": version, "files": incoming}
+        if runtime is not None:
+            updated["runtime"] = runtime
         if record != updated:
             write_configuration_file(manifest, (json.dumps(updated, sort_keys=True, indent=2) + "\n").encode())
         return list(changes)
@@ -179,6 +183,12 @@ def main(argv):
     template = modes.add_parser("template", help="print one packaged configuration file")
     template.add_argument("app")
     template.add_argument("file")
+    deploy = modes.add_parser("deploy", help="deploy the configuration from a published branch")
+    deploy.add_argument("app")
+    deploy.add_argument("--branch", help="published branch (defaults to the previous or remote default branch)")
+    deploy.add_argument("--expect-commit", help="refuse deployment unless the published branch has this commit")
+    status = modes.add_parser("status", help="show the active deployment and its versions")
+    status.add_argument("app")
     run = modes.add_parser("run", help="run a packaged application")
     run.add_argument("app")
     run.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -199,6 +209,25 @@ def main(argv):
                          f"installed version is {__version__}; run uv tool upgrade agent-control")
     if args.mode == "run":
         return import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry").main(args.arguments)
+    if args.mode in {"deploy", "status"}:
+        from .deployment import Deployment, installed_runtime, matches_runtime
+
+        entry = import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry")
+        publication = getattr(entry, "publication", None)
+        if publication is None:
+            raise ValueError(f"{args.app}: this application does not define a publication source")
+        source = publication(Path.cwd())
+        deployment = Deployment(args.app, source.target, Path.cwd())
+        if args.mode == "deploy":
+            report = deployment.deploy(source, args.branch, expected_commit=args.expect_commit)
+        elif deployment.configuration.is_symlink():
+            with deployment.locked():
+                report = deployment.status()
+        else:
+            report = {"app": args.app, "target": source.target, "configuration": None}
+        running = installed_runtime(metadata["version"])
+        print(json.dumps({**report, "installed": running, "matches": matches_runtime(report, running)}, sort_keys=True))
+        return 0
     if args.mode == "template":
         if not CONFIG_NAME.fullmatch(args.file) or not package.joinpath("config", args.file).is_file():
             raise ValueError(f"{args.app}: no packaged template named {args.file!r}")
@@ -208,8 +237,13 @@ def main(argv):
     files = {path.name: path.read_bytes() for path in package.joinpath("config").iterdir() if path.is_file()}
     previous = read_install_record(directory / MANIFEST, args.app)
     version = metadata["version"]
+    from .deployment import runtime_pin
+
+    pin = previous.get("runtime") if previous else None
+    if pin and pin.get("commit") != "publication" and previous["version"] != version:
+        pin = None
     changes = install_configuration(directory, files, version=version, update=args.mode == "update",
-                                    accept_merged=getattr(args, "accept_merged", ()))
+                                    accept_merged=getattr(args, "accept_merged", ()), runtime=runtime_pin(pin))
     if args.mode == "install" and previous is not None:
         print(f"{args.app} {previous['version']} already installed; use agent-control apps update {args.app} for new templates")
     else:

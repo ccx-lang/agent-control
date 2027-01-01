@@ -8,6 +8,8 @@
 
 项目安装记录 `.installed.json` 保存应用名称、已安装版本和模板指纹，可以随配置提交。更新会保留仅由项目改过的文件，也会更新项目未改过的文件。项目和上游同时改过的文件会列为冲突。更新 GitHub 工具与配置的顺序，以及冲突合并方式，见[更新 GitHub 应用](../.agent-control/github/README.md#更新-github-应用)。
 
+支持部署副本的应用用 `agent-control apps deploy APP` 从发布分支获取配置，用 `agent-control apps status APP` 查看生效目录、发布提交和配套的程序版本。默认数据目录为 `~/.local/share/agent-control/deployments/`，可用检出之外的 `XDG_DATA_HOME` 指定数据目录。框架按应用及目标隔离副本，启动时核对精确安装来源。普通模板安装和特意运行的离线用例继续读取维护检出的配置。 [GitHub 部署步骤](../.agent-control/github/README.md#部署发布版本)
+
 纳入 `apps/` 的应用在自己的目录内维护程序、`config/` 模板、指南和完整的离线测试数据，不从其他应用导入代码。其 `app.json` 声明与目录一致的 `name`、独立的 `version`、用途 `description`、框架最低版本 `requires_framework`、指南 `guide` 和安装后提示 `setup`。版本写成 `major.minor.patch`。模板发生变化时提升应用版本。这些应用可以从空检出安装后运行离线检查。学习用的独立例子放在 `examples/`。自己维护业务代码时，按 `init` 的约定维护控制器、流程和测试。
 
 ## 先检查应用

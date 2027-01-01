@@ -1,8 +1,8 @@
 {
   "name": "github",
-  "version": "1.9.1",
-  "requires_framework": "0.2.3",
+  "version": "2.0.0",
+  "requires_framework": "0.3.0",
   "description": "GitHub collaboration for lead, implementer, and reviewer sessions",
   "guide": "README.md",
-  "setup": "Next run: agent-control apps run github setup-check"
+  "setup": "Next run: agent-control apps run github --preview setup-check"
 }

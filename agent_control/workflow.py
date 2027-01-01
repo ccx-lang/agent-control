@@ -68,6 +68,7 @@ class Application:
     workflow: Workflow
     script: Optional[Path] = None
     command: tuple = ()
+    deployment: Optional[dict] = None
 
 
 def split_values(value):

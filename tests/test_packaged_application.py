@@ -28,7 +28,8 @@ class PackagedApplicationTest(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("PYTHON", "GIT_", "UV_", "AGENT_CONTROL_"))}
         self.env.update(UV_TOOL_DIR=str(self.temp / "tools"), UV_TOOL_BIN_DIR=str(self.temp / "bin"),
-                        UV_OFFLINE="1", UV_NO_CONFIG="1", UV_NO_PYTHON_DOWNLOADS="1")
+                        UV_OFFLINE="1", UV_NO_CONFIG="1", UV_NO_PYTHON_DOWNLOADS="1",
+                        XDG_DATA_HOME=str(self.temp / "data"))
         self.source = self.temp / "source"
         self.source.mkdir()
         for name in ("README.md", "pyproject.toml", "LICENSE"):
@@ -75,8 +76,8 @@ class PackagedApplicationTest(unittest.TestCase):
         self.assertIn("github\t", self.checked(self.cli, "apps", "list"))
         result = self.checked(self.cli, "apps", "install", "github")
         self.assertIn(".agent-control/github/README.md", result)
-        self.assertIn("agent-control apps run github setup-check", result)
-        report = self.run_command(self.cli, "apps", "run", "github", "setup-check", "--role", "implementer")
+        self.assertIn("agent-control apps run github --preview setup-check", result)
+        report = self.run_command(self.cli, "apps", "run", "github", "--preview", "setup-check", "--role", "implementer")
         self.assertEqual(report.returncode, 1, report.stderr + report.stdout)
         self.assertIn("MISSING implementer apps.json.client_id", report.stdout)
         self.assertIn("MISSING lead apps.json.client_id", report.stdout)
@@ -94,6 +95,7 @@ class PackagedApplicationTest(unittest.TestCase):
 
         self.checked("git", "init", "-q")
         self.checked("git", "remote", "add", "origin", "https://github.com/example/fixture")
+        self.check_install_revision_from_checkout()
         (config / "apps.json").write_text(json.dumps({
             role: {"slug": f"fixture-{role}", "client_id": f"fixture-{role}"}
             for role in ("lead", "implementer", "reviewer")
@@ -101,15 +103,33 @@ class PackagedApplicationTest(unittest.TestCase):
         # The installed isolated entry must ignore similarly named files and the project's Python lookup path.
         (self.project / "apps.py").write_text("not valid Python !\n")
         (config / "act.py").write_text("not valid Python !\n")
-        result = self.checked(self.python, "-I", "-m", "agent_control._apps.github.entry", "act", "implementer", "state-path",
+        result = self.checked(self.python, "-I", "-m", "agent_control._apps.github.entry", "--preview",
+                              "act", "implementer", "state-path",
                               extra={"PYTHONPATH": str(self.project), "GIT_DIR": str(config)})
         self.assertTrue(result.strip().endswith("/example/fixture/implementer.sqlite3"))
         apps = json.loads((config / "apps.json").read_text())
         apps["lead"]["command"] = ["unrecognized-setting"]
         (config / "apps.json").write_text(json.dumps(apps))
-        result = self.run_command(self.cli, "apps", "run", "github", "act", "lead", "state-path")
+        result = self.run_command(self.cli, "apps", "run", "github", "--preview", "act", "lead", "state-path")
         self.assertIn("accepts only slug and client_id", result.stderr)
         self.assertEqual(result.returncode, 2)
+
+    def check_install_revision_from_checkout(self):
+        packages = self.checked(self.python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))")
+        info, = Path(packages.strip()).glob("agent_control-*.dist-info")
+        revision = "a" * 40
+        (info / "direct_url.json").write_text(json.dumps({
+            "url": "https://github.com/example/tool",
+            "vcs_info": {"vcs": "git", "commit_id": revision},
+        }))
+        egg = self.project / "agent_control.egg-info"
+        egg.mkdir()
+        (egg / "PKG-INFO").write_text(f"Name: agent-control\nVersion: {__version__}\n")
+        report = self.checked(self.cli, "apps", "status", "github", extra={"PYTHONPATH": str(self.project)})
+        published = json.loads(report)
+        self.assertEqual(published["installed"]["runtime_commit"], revision)
+        self.assertIsNone(published["configuration"])
+        self.assertFalse(published["matches"])
 
     def test_project_apps_package_does_not_shadow_bundled_applications(self):
         self.build_and_install("namespaced-wheel")

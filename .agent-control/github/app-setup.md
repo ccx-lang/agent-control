@@ -2,7 +2,7 @@
 
 每个协作角色对应一个 GitHub App。安装版的角色入口用私钥换取令牌，使角色的操作在 GitHub 上显示为该 App 的 Bot。协作流程见[运行监听](listener.md)。
 
-安装后，先从目标检出运行 `agent-control apps run github setup-check`，按结果补齐下面的配置。想手工核对时，可直接按本指南操作。
+安装后，先从目标检出运行 `agent-control apps run github --preview setup-check`，按结果补齐待发布的配置。部署后运行不带 `--preview` 的配置检查。
 
 ## 开始之前
 
@@ -123,7 +123,7 @@ agent-control apps run github setup-check --role implementer
 
 检查通过时退出码为 `0`，确认有缺项时为 `1`，只有请求失败或必需项未能核查时为 `2`。报告中的 `NOT CHECKED` 表示缺少前置条件或无法获取证据。GitHub 请求失败有独立诊断。App 身份和安装权限使用 App 签名查询。标签优先走公开接口。公开接口看不到标签或受到限流时，申请一个仅覆盖目标仓库、仅有 Issues 或 Pull requests 读取权限的短期安装令牌。命令只读取仓库数据，无需个人登录、不会保存凭据，也不会创建状态库。
 
-若所有已检查的 App 都无法读取标签，在 GitHub 的 **Issues → Labels** 页面与 `labels.json` 手工核对。遇到网络失败或限流时可稍后重试。分支保护、规则集和实际会话投递由维护者在对应环境验证。需要预览某个角色的业务查询和通知时，再运行 `agent-control apps run github role implementer check --probe`。
+若所有已检查的 App 都无法读取标签，在 GitHub 的 **Issues → Labels** 页面与 `labels.json` 手工核对。遇到网络失败或限流时可稍后重试。分支保护、规则集和实际会话投递由维护者在对应环境验证。查看正式部署的业务查询和通知结果，用 `agent-control apps run github role implementer check --probe`。检查维护检出的未发布配置时，在 `github` 后加 `--preview`。
 
 ### 可选配置
 
@@ -137,7 +137,7 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 
 ## 草稿放行
 
-项目需要在主管放行后才运行完整 CI 时，在检出根目录的 `.agent-control/github/drafts.json` 设置 `enabled` 为 `true`。默认值为 `false`。各角色使用相同配置。主管监听启动时读取此文件，改动后按[启动与重启](listener.md#启动与重启)用原状态库重启主管监听。角色操作命令每次运行时读取。
+项目需要在主管放行后才运行完整 CI 时，在检出根目录的 `.agent-control/github/drafts.json` 设置 `enabled` 为 `true`。默认值为 `false`。修改后按[更新 GitHub 应用](README.md#更新-github-应用)发布并部署，各角色沿用原状态库。主管监听启动时读取部署副本，角色操作命令每次运行时读取同一副本。
 
 ```json
 {"enabled": true, "start_timeout_seconds": 600}
@@ -167,7 +167,7 @@ Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配�
 
 照平时的方式打开 Claude Code 或 Codex 会话，再让它担任一个角色，例如：
 
-> 你是本仓库的实现者。请读 `.agent-control/github/implementer.md`。
+> 你是本仓库的实现者。用 `agent-control apps status github` 定位部署副本，请阅读其中的 `implementer.md`。
 
 主管和审核者分别使用 `lead.md` 和 `reviewer.md`。角色文件给出本角色的监听入口，并链接共用的启动、检查和重启步骤。
 

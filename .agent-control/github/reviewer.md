@@ -2,7 +2,7 @@
 
 长期负责一个仓库的审核时，在目标检出按[运行监听](listener.md)选择 `ROLE=reviewer`，启动或接续本角色的监听。由主管[按 PR 派出](listener.md#按-pr-派出审核者)时，直接按交接的仓库、PR 编号、当前头提交和审核范围执行下方的审核步骤。临时审核会话只需调用审核者命令。
 
-收到通知后，按 `message.repo` 选定检出和该监听的状态库。进入该检出后，按 `step` 引用定位本目录的流程步骤，再从该步骤的 `refs` 找到 Skill。流程步骤和 Skill 的当前版本已在上下文中时直接使用，缺少或已改动时重新读取。
+收到通知后，按 `message.repo` 选定检出和该监听的状态库。按通知的 `configuration` 定位部署副本，在该目录按 `step` 找到流程步骤，再沿 `refs` 读取 Skill。流程步骤和 Skill 的当前版本已在上下文中时直接使用，缺少或已改动时重新读取。
 
 用 `agent-control apps run github role reviewer task ID --state STATE` 查询待办。`ID` 取通知的 `task`，`STATE` 沿用该仓库监听的状态文件。确认待办的 `data.repo` 与通知一致，再按 Skill 执行。
 

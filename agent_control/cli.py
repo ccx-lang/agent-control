@@ -196,6 +196,10 @@ def main(argv=None, *, application_loader=load_application):
         suite_path = Path(args.item).resolve() if args.mode == "test" and args.item is not None else None
         with redirect_stdout(sys.stderr):
             application = application_loader(args.control, read_workflow=args.mode not in {"cancel", "status"})
+        if application.deployment:
+            from .deployment import validate_references
+
+            validate_references(application)
         if args.mode == "test":
             output = sys.stdout
             with redirect_stdout(sys.stderr):
@@ -208,7 +212,10 @@ def main(argv=None, *, application_loader=load_application):
         store = Store(location or state_path(application))
         role = application.controller.role
         if args.mode == "status":
-            emit_json(store.listener_status())
+            status = store.listener_status()
+            if application.deployment:
+                status["deployment"] = application.deployment
+            emit_json(status)
             return 0
         if args.mode in {"watch", "wait"}:
             notices = sys.stdout
@@ -224,6 +231,8 @@ def main(argv=None, *, application_loader=load_application):
             if "data" in task:
                 command = application.command or ("agent-control", str(application.script))
                 task["check"] = [*command, "task", args.item, "--state", str(store.path)]
+                if application.deployment:
+                    task["configuration"] = application.deployment["configuration"]
                 if notice := store.latest_task_notice(args.item):
                     notice["reason"] = notice_reason(notice["kind"], notice.get("trigger_types", ()))
                     task["notice"] = notice
@@ -252,7 +261,8 @@ def main(argv=None, *, application_loader=load_application):
                 for notice in result.notices:
                     task = result.tasks[notice["task"]]
                     notices.append(public_notice(notice, task, task["step_ref"], role,
-                                                 notice_message=application.controller.notice_message))
+                                                 notice_message=application.controller.notice_message,
+                                                 deployment=application.deployment))
                 emit_json({"reasons": result.reasons, "notices": notices})
             else:
                 emit_json({"role": role, "steps": [step.id for step in application.workflow.steps]})

@@ -369,11 +369,11 @@ def check_labels(report, directory, repository, installations):
                    f". Create these in https://github.com/{repository}/labels using labels.json.", "创建仓库标签")
 
 
-def check(project, roles):
+def check(project, roles, *, directory=None):
     report = Report()
     tools = check_tools(report)
     checkout, repository = check_repository(report, project, tools.get("git"))
-    directory = configuration_root("github", checkout)
+    directory = directory if directory is not None else configuration_root("github", checkout)
     try:
         draft_timeout = draft_release.start_timeout(directory)
     except ValueError:
