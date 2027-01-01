@@ -127,6 +127,12 @@ agent-control apps run github setup-check --role implementer
 
 Webhook 唤醒、GitHub CLI 的个人登录和会话放行示例均按需要配置。检查不会将这些项目计为缺项。 [Webhook 唤醒](#可选的-webhook-唤醒) · [会话权限](permissions.md)
 
+## 项目的送审检查
+
+安装版角色命令使用 GitHub App 令牌推送，并停用项目的 Git 钩子，避免检出中的代码在带有 App 凭据的环境中运行。实现者在自己的会话中按[送审前检查](github-skills.md#送审前检查)运行项目规定的检查。
+
+建议将必须遵守的项目检查同时放进 CI，并设为目标分支的必需检查。能在 PR 草稿阶段运行的检查，尽早在开启或更新草稿时触发。触发方式见[草稿放行](#草稿放行)。
+
 ## 草稿放行
 
 项目需要在主管放行后才运行完整 CI 时，在检出根目录的 `.agent-control/github/drafts.json` 设置 `enabled` 为 `true`。默认值为 `false`。各角色使用相同配置。更新旧安装用 `agent-control apps update github`，原状态库接续使用。

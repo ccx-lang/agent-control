@@ -62,7 +62,7 @@
    `agent-control apps run github act implementer claim N --repo REPO`
 
 3. 从 Issue 指定的目标分支建功能分支，或接着在已有分支做。实现后按 [AGENTS.md](../../AGENTS.md#测试) 测试并提交。
-4. 写好 PR 正文，推送并开 PR。
+4. 完成[送审前检查](#送审前检查)，写好 PR 正文，推送并开 PR。
 
    `agent-control apps run github act implementer open N --base 目标分支 --title 标题 --body-file FILE --repo REPO`
 
@@ -76,11 +76,15 @@
 - 改动限于 Issue 的范围。范围或验收条件有问题时用受阻流程。
 - PR 正文写改动、原因和验证结果。脚本负责关联 Issue。
 
+### 送审前检查
+
+安装版角色命令推送时会停用项目的 Git 钩子。首次送审、退回后再次送审和同步送审，都先在自己的会话中对待推送的提交运行项目规定的检查，例如直接运行项目 `pre-push` 钩子调用的检查命令。检查通过后再执行对应的送审命令。[停用钩子与 CI 配置](app-setup.md#项目的送审检查)
+
 ## revise-pr
 
 1. 读审核总结、行内意见和主管评论，逐条核对修改要求。
    主管要求同步目标分支时，按 [同步目标分支](#update-base) 处理。
-2. 在 PR 分支上测试，以新提交修正，不改写已审核的提交。
+2. 在 PR 分支上测试，以新提交修正，不改写已审核的提交。再次送审前完成[送审前检查](#送审前检查)。
 3. 写明每条意见的处理结果和验证结果，推送并再次送审。
 
    `agent-control apps run github act implementer submit N --body-file FILE --repo REPO`
@@ -107,7 +111,7 @@
 
 ## review-pr
 
-1. 读 Issue 及其评论、与目标分支的完整差异和验证结果，对照 [目标仓库的 AGENTS.md](../../AGENTS.md) 核对。
+1. 读 Issue 及其评论、与目标分支的完整差异和验证结果，对照 [目标仓库的 AGENTS.md](../../AGENTS.md) 核对。在 PR 的 **Checks** 中查看当前头提交已有的 CI 结果，在审核结论中指出失败的检查。
 2. 在单独的工作树中测试头提交，用完删除。
 
    `git fetch origin pull/N/head && git worktree add --detach .agent-control-worktrees/review-N SHA`
@@ -173,7 +177,7 @@
 
    `agent-control apps run github act lead request-update N --head SHA --repo REPO`
 
-2. 实现者在 PR 的功能分支核对当前提交与请求记录一致。拉取目标分支 `BASE` 后重放已审核的提交。这些 Git 命令和审核者的本地差异检查沿用会话审批。遇到冲突时按原需求解决，解决后测试、提交并再次送审。
+2. 实现者在 PR 的功能分支核对当前提交与请求记录一致。拉取目标分支 `BASE` 后重放已审核的提交。这些 Git 命令和审核者的本地差异检查沿用会话审批。遇到冲突时按原需求解决，解决后测试、提交并完成[送审前检查](#送审前检查)，再同步送审。
 
    ```sh
    git fetch origin BASE
