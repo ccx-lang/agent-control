@@ -222,19 +222,22 @@ class AlertDelivery:
 
 
 def run(application, store, stop, *, once=False, timeout=None, interval=60, port=None, out=sys.stdout,
-        recover=True, announce_ready=False):
+        recover=True, announce_ready=False, updates=None):
     with store.claim(), listen(port, application.controller, store):
+        if updates is not None:
+            store.running_deployment(updates.record)
         if announce_ready:
             print(json_text({"kind": "listener_ready", "pid": os.getpid()}), file=out, flush=True)
         sources = {key: value for key, value in application.controller.sources.items() if value.collect is not None}
         executor = SourceWorkers()
         try:
-            return run_loop(application, store, stop, sources, executor, once, timeout, interval, out, recover=recover)
+            return run_loop(application, store, stop, sources, executor, once, timeout, interval, out,
+                            recover=recover, updates=updates)
         finally:
             executor.stop(sources)
 
 
-def run_loop(application, store, stop, sources, executor, once, timeout, interval, out, *, recover=True):
+def run_loop(application, store, stop, sources, executor, once, timeout, interval, out, *, recover=True, updates=None):
     controller = application.controller
     role = controller.role
     started = time.monotonic()
@@ -251,6 +254,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
     source_errors = {}
     peer_errors = {}
     initial_batch = store.batch(application.controller, timestamp())
+    tasks = initial_batch["tasks"]
     event_seq = initial_batch["event_seq"]
     recovering = ({ident for ident, task in initial_batch["tasks"].items() if task["state"] == "active"}
                   if recover and not once else set())
@@ -260,6 +264,15 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
         changed = False
         now = timestamp()
         tick = time.monotonic()
+        publication_ready = True
+        if updates is not None:
+            queried = updates.queried
+            idle = not any(task["state"] == "active" and not task["blocked"] for task in tasks.values())
+            if updates.advance(store, executor, tick, min(interval, 60), out, idle=idle, once=once,
+                               command=application.command):
+                break
+            publication_ready = updates.queried or not once
+            changed = updates.queried and not queried
         for key in list(futures):
             future = futures[key]
             if not future.done():
@@ -303,6 +316,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
                 next_check = tick
                 continue
             last_check = tick
+            tasks = decision.tasks
             last_alert_sample = batch, decision
             recovering = next_recovering
             event_seq = batch["event_seq"]
@@ -311,11 +325,13 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
         delivery.advance(now)
         if checking:
             peer_errors = import_escalations(store, role, peer_errors)
-            if flush_notices(store, role, out, unavailable_steps, workflow=application.workflow,
-                             notice_message=controller.notice_message, deployment=application.deployment) and once:
+            if publication_ready and flush_notices(
+                store, role, out, unavailable_steps, workflow=application.workflow,
+                notice_message=controller.notice_message, deployment=application.deployment,
+            ) and once:
                 break
         if once and timeout is not None and tick - started >= timeout:
-            if not initial and (timeout != 0 or not futures):
+            if not initial and (timeout != 0 or not futures and publication_ready):
                 status = 3
                 if first_queries:
                     print(f"wait: the time limit ended before the first query of {', '.join(sorted(first_queries))} "

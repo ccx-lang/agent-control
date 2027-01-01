@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from shutil import copytree
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
@@ -201,7 +202,7 @@ class PublishedDeploymentTest(unittest.TestCase):
 
     def test_two_role_worktrees_use_the_same_published_copy_and_notice_root(self):
         deployed = self.deploy()
-        config = Path(deployed["configuration"])
+        config = Path(deployed["configuration"]).resolve()
         self.assertEqual(deployed["commit"], self.published)
         self.assertNotIn(self.checkout, config.parents)
         self.assertNotIn(self.other, config.parents)
@@ -247,6 +248,75 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), deployed)
 
+    def test_wait_delivers_and_applies_a_publication_without_stopping_peer_roles(self):
+        deployed = self.deploy()
+        earlier = Path(deployed["configuration"]).resolve()
+        guide = self.config / "github-skills.md"
+        guide.write_text(guide.read_text() + "\n# Revised guide\n")
+        self.git("add", ".agent-control/github/github-skills.md")
+        self.git("commit", "-qm", "Publish revised skills")
+        self.git("push", "-q", str(self.remote), "main")
+
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO)
+        state = str(self.root / "wait.sqlite3")
+        runtime = deployment.Deployment("github", REPO)
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                patch.object(entry, "validate_publication"), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
+                runtime.use(self.version, role="lead", pin=True):
+            args = ("run", "github", "role", "implementer", "wait", "--state", state)
+            code, out, err = self.invoke(*args, "--timeout", "5", checkout=self.other)
+            self.assertEqual(code, 0, out + err)
+            notice = json.loads(out)
+            self.assertEqual(notice["kind"], "deployment_update")
+            self.assertEqual(notice["message"]["files"], ["github-skills.md"])
+            self.assertEqual(notice["configuration"], str(earlier))
+            self.assertEqual(runtime.role_status("implementer")["commit"], self.git("rev-parse", "HEAD"))
+            self.assertEqual(Path(runtime.role_status("lead")["configuration"]), earlier)
+            code, out, err = self.invoke(*args, "--timeout", "0")
+            self.assertEqual(code, 3, out + err)
+            self.assertFalse(out)
+            code, out, err = self.invoke("run", "github", "role", "implementer", "task", notice["task"],
+                                         "--state", state)
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(json.loads(out)["state"], "done")
+
+    def test_wait_finishes_program_update_only_after_matching_install_starts(self):
+        earlier = self.deploy()
+        target = "b" * 40
+        self.write_config(".installed.json", {
+            "name": "github", "version": self.version, "files": {},
+            "runtime": {"framework": __version__, "url": URL, "commit": target},
+        })
+        self.git("add", ".agent-control/github/.installed.json")
+        self.git("commit", "-qm", "Publish a new runtime pin")
+        self.git("push", "-q", str(self.remote), "main")
+
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO)
+        args = ("run", "github", "role", "implementer", "wait", "--state", str(self.root / "wait.sqlite3"))
+        with patch.object(entry, "validate_publication"), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
+                patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)) as installed:
+            code, out, err = self.invoke(*args, "--timeout", "5")
+            self.assertEqual(code, 0, out + err)
+            notice = json.loads(out)
+            self.assertEqual(notice["message"]["action"], "program")
+            runtime = deployment.Deployment("github", REPO)
+            self.assertEqual(runtime.role_status("implementer")["commit"], earlier["commit"])
+            installed.return_value = URL, target
+            code, out, err = self.invoke(*args, "--timeout", "0")
+            self.assertEqual(code, 3, out + err)
+            self.assertFalse(out)
+            self.assertEqual(runtime.role_status("implementer")["runtime_commit"], target)
+            _, task, _, _ = Store(self.root / "wait.sqlite3").deployment_update()
+            self.assertEqual((task["id"], task["state"]), (notice["task"], "done"))
+
     def test_wrong_package_revision_cannot_start_a_role(self):
         self.deploy()
         from agent_control import deployment
@@ -257,6 +327,27 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.assertIn(RUNTIME_COMMIT, err)
         self.assertIn("uv tool install --reinstall", err)
         configure.assert_not_called()
+
+    def test_wrong_revision_names_the_uv_directories_of_this_installation(self):
+        self.deploy()
+        from agent_control import deployment
+
+        tools = self.root / "project tools"
+        environment = tools / "agent-control"
+        internal = environment / "bin/agent-control"
+        internal.parent.mkdir(parents=True)
+        internal.touch()
+        (environment / "uv-receipt.toml").touch()
+        launcher = self.root / "project bin/agent-control"
+        launcher.parent.mkdir()
+        launcher.symlink_to(internal)
+        with patch.object(sys, "argv", [str(launcher)]), patch.object(sys, "prefix", str(environment)), \
+                patch.object(deployment, "installed_source", return_value=(URL, "b" * 40)):
+            code, _, err = self.invoke("run", "github", "role", "lead", "status")
+        self.assertEqual(code, 2, err)
+        self.assertIn(f"UV_TOOL_DIR='{tools}'", err)
+        self.assertIn(f"UV_TOOL_BIN_DIR='{launcher.parent}'", err)
+        self.assertIn(f"uv tool install --reinstall git+{URL}@{RUNTIME_COMMIT}", err)
 
     def test_old_notice_and_task_are_read_from_the_original_state_file(self):
         fixture = GitHubFixture(REPO, issues=[issue(1, "status:ready")],
@@ -270,7 +361,11 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.assertNotIn("configuration", earlier)
         deployed = self.deploy()
         from agent_control import deployment
-        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)):
+        launcher = self.root / "role bin/agent-control"
+        launcher.parent.mkdir()
+        launcher.touch()
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                patch.object(sys, "argv", [str(launcher)]):
             code, out, err = self.invoke("run", "github", "role", "implementer", "task", earlier["task"],
                                          "--state", str(state), checkout=self.other)
         self.assertEqual(code, 0, err)
@@ -278,6 +373,7 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.assertEqual(task["id"], earlier["task"])
         self.assertEqual(task["step_ref"], earlier["step"])
         self.assertEqual(task["configuration"], deployed["configuration"])
+        self.assertEqual(task["check"][:6], [str(launcher), "apps", "run", "github", "role", "implementer"])
 
     def test_a_running_role_keeps_the_active_copy_and_a_bad_publish_does_not_replace_it(self):
         from agent_control import deployment
@@ -311,6 +407,17 @@ class PublishedDeploymentTest(unittest.TestCase):
         code, out, err = self.invoke("status", "github")
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), released)
+
+    def test_publication_head_does_not_follow_a_branch_under_review(self):
+        source = self.publication(self.checkout)
+        self.git("switch", "-qc", "under-review")
+        self.git("commit", "--allow-empty", "-qm", "Change under review")
+        self.git("push", "-q", str(self.remote), "under-review")
+        self.assertEqual(source.latest(), ("main", self.published))
+        self.git("switch", "-q", "main")
+        self.git("merge", "--ff-only", "under-review")
+        self.git("push", "-q", str(self.remote), "main")
+        self.assertEqual(source.latest(), ("main", self.git("rev-parse", "HEAD")))
 
     def test_deployed_workflow_refuses_a_skill_outside_its_publication(self):
         guide = self.config / "implementer.md"

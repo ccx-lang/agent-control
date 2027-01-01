@@ -38,7 +38,17 @@ Codex 把 `env AGENT_CONTROL_KEYS="KEY_DIR"` 放在 `codex-monitor` 前。Claude
 
 关闭 Codex 终端窗口后，后台监控和监听可能继续运行。先用监控打印的 `kill -TERM PID` 停止它，再关闭会话。遗失监控 PID 时，从 `status` 返回的控制器 PID 用 `ps -ww -p PID -o ppid=,command=` 找出父进程，核对它确实是同一仓库和角色的 `codex-monitor` 后再停止并接管。如果旧监控在 App Server 关闭后仍在重试投递停止消息，对同一监控 PID 再发一次 `SIGTERM`，确认它退出后用原状态文件重启。
 
-没有后台监控时，运行 `agent-control apps run github role ROLE wait --timeout 120 --state "STATE"`。每条命令只运行一次 `wait`，时限不要短于 30 秒或超过会话前台命令的时限。退出状态 3 表示时限内没有通知。已有监听时，用 `pending` 查看待办，`wait` 会与监听争用同一个状态锁。
+没有后台监控时，运行 `agent-control apps run github role ROLE wait --timeout 120 --state "STATE"`。每条命令只运行一次 `wait`，时限不要短于 30 秒或超过会话前台命令的时限。退出状态 3 表示时限内没有通知。`--no-recovery` 只用于 `watch`，用 `wait` 接续时省略。已有监听时，用 `pending` 查看待办，`wait` 会与监听争用同一个状态锁。
+
+## 接收发布更新
+
+正式的 `watch` 和 `wait` 会查询远端默认分支，发现新版时用 `deployment_update` 通知该角色。`check` 给出读取更新待办的命令，`message.files` 列出更改或删除的配置文件。先完成手上的操作。有尚未结束的业务待办时，可用更新待办的 `ready` 命令确认已经到达可切换的时点。没有正在执行的待办时，兼容的配置直接切换。同仓库的其他角色继续使用各自的配置，直到到达自己的切换时点。
+
+已验证的更新沿用原状态库。持续监听保留同一个监控进程。一次性 `wait` 返回更新通知后，下次调用接续。用角色的 `status` 核对 `running_deployment`，再按完成的更新待办中的 `configuration` 重读列出的文件。无效或程序不兼容的更新留在 `pending`，继续使用原配置。用更新待办查看原因或针对当前工具目录的 `install` 命令。手动安装程序前结束使用该工具的监听，完成后用同一个状态库启动。
+
+经部署者选择，可在 `watch` 或 `wait` 后加 `--auto-install`，允许在该项目的数据目录中安装同一 Git 来源的新程序。程序与配置都通过校验后才切换。其它项目的安装保持独立。独立安装仍可按[安装指定版本](README.md#安装指定版本)手动维护。
+
+跨机器汇总版本时，按 [App 权限说明](app-setup.md#各角色的权限)配置 **Commit statuses**，在各角色的监听命令后加 `--report-version`。主管从目标检出运行 `agent-control apps run github versions` 查看目标分支上的各角色报告。报告记录实际运行的配置和程序提交。值为 `null` 表示该角色尚未对当前发布提交上报。
 
 ## 按 PR 派出审核者
 

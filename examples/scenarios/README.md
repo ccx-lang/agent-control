@@ -24,6 +24,14 @@ python3 -B -m unittest discover -s tests -p test_virtual_target.py -k scheduled_
 
 每个场景还提供一份脱离虚拟目标数据库的协议测试数据，包含拒绝、定时和查询故障。运行命令见[应用层测试指南](../../docs/application-testing.md#结果和持续集成)。
 
+## 发布更新验收
+
+[虚拟图书馆](books_publication.py)使用自己的发布记录提供规则和版本。用下面的命令运行两个角色，检查各自的部署副本、更新通知、拒绝无效配置和重启后的状态。演练用临时目录和合成的程序提交标识。
+
+```sh
+python3 -B -m unittest discover -s tests -p test_publication_updates.py
+```
+
 ## 让真实会话接手
 
 在仓库根目录运行下列命令，给虚拟目标和控制器选择不同的状态文件。

@@ -119,7 +119,7 @@ def parse(argv):
     parser.add_argument("control", help="project controller script (or init to generate a skeleton)")
     parser.add_argument("mode", nargs="?", default="watch",
                         choices=("watch", "wait", "status", "check", "test", "pending", "task", "cancel", "discard",
-                                 "explain", "replay", "emit"))
+                                 "explain", "replay", "emit", "update-ready"))
     parser.add_argument("item", nargs="?", help="task identifier, step id, source or test data file")
     parser.add_argument("--state", type=Path, help="SQLite state path (default: per project and role)")
     parser.add_argument("--interval", type=float, default=60, help="maximum seconds between checks")
@@ -133,10 +133,10 @@ def parse(argv):
     parser.add_argument("--older-than", type=duration, help="discard: only events received before this age")
     parser.add_argument("--include-unseen", action="store_true", help="discard: also remove events with unread work")
     args = parser.parse_args(argv)
-    if args.mode in {"task", "cancel", "discard"} and not args.item:
+    if args.mode in {"task", "cancel", "discard", "update-ready"} and not args.item:
         parser.error(f"{args.mode} requires an identifier")
-    if args.item is not None and args.mode not in {"task", "cancel", "discard", "explain", "test"}:
-        parser.error("only task, cancel, discard, explain and test take an item argument")
+    if args.item is not None and args.mode not in {"task", "cancel", "discard", "explain", "test", "update-ready"}:
+        parser.error("only task, cancel, discard, explain, test and update-ready take an item argument")
     if args.mode in {"cancel", "discard"} and not (args.reason or "").strip():
         parser.error(f"{args.mode} requires a nonempty --reason")
     if args.mode not in {"cancel", "discard"} and args.reason is not None:
@@ -175,7 +175,7 @@ def read_event(path):
     return json.loads(payload)
 
 
-def main(argv=None, *, application_loader=load_application):
+def main(argv=None, *, application_loader=load_application, updates=None):
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         if args == ["--version"]:
@@ -215,6 +215,9 @@ def main(argv=None, *, application_loader=load_application):
             status = store.listener_status()
             if application.deployment:
                 status["deployment"] = application.deployment
+                running, pending, _, _ = store.deployment_update()
+                status["running_deployment"] = running
+                status["deployment_update"] = pending
             emit_json(status)
             return 0
         if args.mode in {"watch", "wait"}:
@@ -222,11 +225,19 @@ def main(argv=None, *, application_loader=load_application):
             with stop_on_signal() as stop, redirect_stdout(sys.stderr):
                 return run(application, store, stop, once=args.mode == "wait",
                            timeout=args.timeout, interval=interval, port=args.listen, out=notices,
-                           recover=not args.no_recovery, announce_ready=args.announce_ready)
+                           recover=not args.no_recovery, announce_ready=args.announce_ready, updates=updates)
         if args.mode == "emit":
             store.initialize()
             emit_json(receive(application.controller, store, read_event(event_file)))
         elif args.mode == "task":
+            if application.deployment:
+                _, update, _, _ = store.deployment_update()
+                if update and update["id"] == args.item:
+                    update["check"] = [*application.command, "task", args.item, "--state", str(store.path)]
+                    if update["state"] == "active":
+                        update["ready"] = [*application.command, "update-ready", args.item, "--state", str(store.path)]
+                    emit_json(update)
+                    return 0
             task = present_task(task_for(store, role, args.item), args.item)
             if "data" in task:
                 command = application.command or ("agent-control", str(application.script))
@@ -249,8 +260,20 @@ def main(argv=None, *, application_loader=load_application):
                                  f"use one of the registered sources: {', '.join(sorted(application.controller.sources))}")
             emit_json({"source": source, "discarded": count})
         elif args.mode == "pending":
-            emit_json([present_task(task, task["id"]) for task in store.tasks()
-                       if task["state"] not in {"done", "cancelled", "notified"}])
+            pending = [present_task(task, task["id"]) for task in store.tasks()
+                       if task["state"] not in {"done", "cancelled", "notified"}]
+            if application.deployment:
+                _, update, _, _ = store.deployment_update()
+                if update and update["state"] == "active":
+                    pending.append(update)
+            emit_json(pending)
+        elif args.mode == "update-ready":
+            _, update, _, _ = store.deployment_update()
+            if not application.deployment or not update or update["state"] != "active":
+                raise ValueError("update-ready requires the current deployment update task ID")
+            if not store.mark_deployment_update(args.item, ready=True):
+                raise ValueError(f"{args.item}: this deployment update is no longer pending")
+            emit_json({"id": args.item, "ready": True})
         elif args.mode == "check":
             if application.controller.alert_handler is None:
                 print("agent-control: no on_alert handler registered; alerts go to stderr and explain", file=sys.stderr)

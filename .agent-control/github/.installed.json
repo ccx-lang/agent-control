@@ -1,7 +1,7 @@
 {
   "files": {
-    "README.md": "ca2c317a025a07483c47bd98c9339b5d812f2bf42e302e84f8d62fb62254d59c",
-    "app-setup.md": "cbbf7123bb94eaf7537a320e0af81ab0d11cf685411b8c65d236a1a8d9f7f6ae",
+    "README.md": "72ba1f494c63d706d9e051d2da40d9e7ade061fd002f5dd0cde9c777a83b6ccd",
+    "app-setup.md": "bdb7e6b98f1a41d8ce15ad2ce1cca24a3b74b788974ad574866e3e43582576bc",
     "apps.json": "252893010a52f4a44ba6797765af30e39181717f572c6f77ccd6384fc103d7ee",
     "claude-code-example.json": "970cb63258b80fdd8b2a27a383c6ebd158b320d1e19c2d15124f0e910430ea52",
     "codex-example.rules": "dde2d832b9bc0218ade6cb0ed87cd15621dca2cb7be11e398c1bf49241f1d80f",
@@ -15,7 +15,7 @@
     "labels.json": "d37fb7496f34b7a9672c33e9922b317d5dbc90e1b50b95d43bd68f920460d96f",
     "lead.conformance.json": "024a5d29d6fab9a96e261eb36b166c14d2fbd153cc9fb297198b507783bdd238",
     "lead.md": "ac1856cf8fcc12fc4afface2c3523dd8d2a7bcda46ccce480dab15df7bfa4c2b",
-    "listener.md": "8271eaa0106fcd188cf0b7b2d236ff6b15ad0e6396817b2fd282055b6e0fcb76",
+    "listener.md": "6d4e6b8586019eef7c77f44ec749fc0dd3fc75993c027a02f8b4b347f0fee590",
     "permissions.md": "4df3986944593eb93ad07dacc750f366f8c04fb3ad052babdff2eb2d9a1e8109",
     "reviewer.conformance.json": "963cf42088bcb3edaa697de4387f2d796782fa690cd4192ff2e5afc2e0ce79b1",
     "reviewer.md": "bc7f823f8838efdd24540958f384cd7c2c0a8fbde2cb458fadb6ea5b2c423c7b",
@@ -24,8 +24,8 @@
   "name": "github",
   "runtime": {
     "commit": "publication",
-    "framework": "0.3.0",
+    "framework": "0.4.0",
     "url": "https://github.com/ccx-lang/agent-control"
   },
-  "version": "2.0.1"
+  "version": "2.1.0"
 }

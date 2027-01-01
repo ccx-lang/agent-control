@@ -171,7 +171,7 @@ class RepositorySelectionTest(unittest.TestCase):
             from agent_control._apps.github import act
 
         @contextmanager
-        def configured_checkout(deployment, version):
+        def configured_checkout(deployment, version, *, role=None):
             yield {"configuration": str(checkouts[deployment.target] / ".agent-control/github"),
                    "commit": "a" * 40, "branch": "main", "framework": "0.3.0", "app_version": version}
 
