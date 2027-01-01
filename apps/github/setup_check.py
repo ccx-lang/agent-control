@@ -3,9 +3,12 @@
 from http.client import HTTPException
 import json
 import os
+from pathlib import Path
 import subprocess
 import time
 from urllib.error import HTTPError
+
+from agent_control.applications import configuration_root
 
 from . import github_app
 
@@ -59,31 +62,37 @@ def check_tools(report):
 def check_repository(report, project, git):
     if not git:
         report.add("NOT CHECKED", "checkout and origin", "Install Git first.", "检查工具")
-        return None
+        return project, None
     try:
-        result = subprocess.run([git, "-C", str(project), "rev-parse", "--is-inside-work-tree"],
+        result = subprocess.run([git, "-C", str(project), "rev-parse", "--show-toplevel"],
                                 env=github_app.git_environment(), capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         report.add("ERROR", "checkout and origin", "Git did not complete the checkout check.", "检查-git-origin")
-        return None
-    if result.returncode or result.stdout.strip() != "true":
+        return project, None
+    root = result.stdout.rstrip("\r\n")
+    if result.returncode or not root:
         report.add("MISSING", "checkout", "Run from the target Git checkout. Use git clone REPOSITORY_URL.",
                    "检查-git-origin")
         report.add("NOT CHECKED", "origin", "The current directory is not a Git checkout.", "检查-git-origin")
-        return None
-    report.add("READY", "checkout", "The current directory is in a Git worktree.")
-    try:
-        repository = github_app.checkout_repository(project)
-    except ValueError as error:
-        report.add("MISSING", "origin", str(error).replace(str(project), ".") + ". See the commands in the guide.",
+        return project, None
+    checkout = Path(root)
+    if checkout.resolve() == project.resolve():
+        report.add("READY", "checkout", "The current directory is the Git checkout root.")
+    else:
+        report.add("MISSING", "checkout", 'Run from the checkout root: cd "$(git rev-parse --show-toplevel)".',
                    "检查-git-origin")
-        return None
+    try:
+        repository = github_app.checkout_repository(checkout)
+    except ValueError as error:
+        report.add("MISSING", "origin", str(error).replace(str(checkout), ".") + ". See the commands in the guide.",
+                   "检查-git-origin")
+        return checkout, None
     if (selected := os.environ.get("AGENT_CONTROL_REPO")) is not None and selected.casefold() != repository:
         report.add("MISSING", "origin", "AGENT_CONTROL_REPO conflicts with origin. Run unset AGENT_CONTROL_REPO.",
                    "检查-git-origin")
-        return None
+        return checkout, None
     report.add("READY", "origin", f"Fetch and push target {repository}.")
-    return repository
+    return checkout, repository
 
 
 def read_config(report, directory, name, expected, guide):
@@ -173,9 +182,10 @@ def check_key(report, directory, role, slug, client_id, openssl):
 
 
 class QueryError(Exception):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, *, rate_limited=False):
         super().__init__(message)
         self.status = status
+        self.rate_limited = rate_limited
 
 
 def query(method, path, credential=None, body=None):
@@ -187,7 +197,8 @@ def query(method, path, credential=None, body=None):
         rate_limited = error.code == 429 or (error.code == 403 and exhausted)
         error.close()
         if rate_limited:
-            raise QueryError(f"GitHub request was rate-limited (HTTP {error.code}).") from None
+            raise QueryError(f"GitHub request was rate-limited (HTTP {error.code}).",
+                             error.code, rate_limited=True) from None
         raise QueryError(f"GitHub request failed (HTTP {error.code}).", error.code) from None
     except (OSError, HTTPException, ValueError):
         raise QueryError("GitHub request failed (network, timeout, or invalid response).") from None
@@ -284,10 +295,13 @@ def list_labels(repository, expected, token=None):
 
 
 def read_repository_labels(repository, expected, installations):
+    anonymous_limit = None
     try:
         return list_labels(repository, expected)
     except QueryError as error:
-        if error.status != 404:
+        if error.rate_limited:
+            anonymous_limit = error
+        elif error.status != 404:
             raise
 
     for jwt, installation in installations:
@@ -306,8 +320,10 @@ def read_repository_labels(repository, expected, installations):
                 raise QueryError("GitHub did not return an installation token for label lookup.")
             return list_labels(repository, expected, token)
         except QueryError as error:
-            if error.status not in (401, 403, 404, 422):
+            if error.rate_limited or error.status not in (401, 403, 404, 422):
                 raise
+    if anonymous_limit is not None:
+        raise anonymous_limit
     return None
 
 
@@ -346,18 +362,20 @@ def check_labels(report, directory, repository, installations):
                    f". Create these in https://github.com/{repository}/labels using labels.json.", "创建仓库标签")
 
 
-def check(project, directory, roles):
+def check(project, roles):
     report = Report()
     tools = check_tools(report)
-    repository = check_repository(report, project, tools.get("git"))
+    checkout, repository = check_repository(report, project, tools.get("git"))
+    directory = configuration_root("github", checkout)
     apps = read_config(report, directory, "apps.json", dict, "填写角色配置")
     if apps is not None and apps.keys() - set(github_app.ROLES):
         report.add("MISSING", "apps.json", "Only lead, implementer and reviewer are accepted as role names.",
                    "填写角色配置")
+    entries = {role: check_entries(report, apps, role) for role in github_app.ROLES}
     key_directory = check_key_directory(report)
     installations = []
     for role in roles:
-        slug, client_id = check_entries(report, apps, role)
+        slug, client_id = entries[role]
         jwt = check_key(report, key_directory, role, slug, client_id, tools.get("openssl"))
         verified = check_identity(report, role, jwt, slug)
         installation = check_installation(report, role, repository, jwt if verified else None)

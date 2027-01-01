@@ -111,14 +111,14 @@ gh label create status:ready --color 0e8a16 --repo OWNER/REPO
 
 ## 检查配置
 
-从目标检出运行默认命令检查全部角色，或用 `--role` 只检查本机角色。
+从目标检出根目录运行默认命令检查全部角色。分机部署时加 `--role`，私钥、安装和权限只检查本机角色。两种用法均核对共享 `apps.json` 的三个角色条目。
 
 ```sh
 agent-control apps run github setup-check
 agent-control apps run github setup-check --role implementer
 ```
 
-检查通过时退出码为 `0`，确认有缺项时为 `1`，只有请求失败或必需项未能核查时为 `2`。报告中的 `NOT CHECKED` 表示缺少前置条件或无法获取证据。GitHub 请求失败有独立诊断。App 身份和安装权限使用 App 签名查询。标签优先走公开接口，需要鉴权时，申请一个仅覆盖目标仓库、仅有 Issues 或 Pull requests 读取权限的短期安装令牌。命令只读取仓库数据，无需个人登录、不会保存凭据，也不会创建状态库。
+检查通过时退出码为 `0`，确认有缺项时为 `1`，只有请求失败或必需项未能核查时为 `2`。报告中的 `NOT CHECKED` 表示缺少前置条件或无法获取证据。GitHub 请求失败有独立诊断。App 身份和安装权限使用 App 签名查询。标签优先走公开接口。公开接口看不到标签或受到限流时，申请一个仅覆盖目标仓库、仅有 Issues 或 Pull requests 读取权限的短期安装令牌。命令只读取仓库数据，无需个人登录、不会保存凭据，也不会创建状态库。
 
 若所有已检查的 App 都无法读取标签，在 GitHub 的 **Issues → Labels** 页面与 `labels.json` 手工核对。遇到网络失败或限流时可稍后重试。分支保护、规则集和实际会话投递由维护者在对应环境验证。需要预览某个角色的业务查询和通知时，再运行 `agent-control apps run github role implementer check --probe`。
 

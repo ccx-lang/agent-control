@@ -33,9 +33,9 @@ class GitHubSetupTest(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.pop("AGENT_CONTROL_REPO", None)
 
-    def check(self, *arguments):
+    def check(self, *arguments, cwd=None):
         output, err = StringIO(), StringIO()
-        with patch.object(entry.Path, "cwd", return_value=self.project), redirect_stdout(output), redirect_stderr(err):
+        with patch.object(entry.Path, "cwd", return_value=cwd or self.project), redirect_stdout(output), redirect_stderr(err):
             status = entry.main(["setup-check", *arguments])
         self.assertEqual(err.getvalue(), "")
         return status, output.getvalue()
@@ -326,3 +326,80 @@ class GitHubSetupTest(unittest.TestCase):
         self.assertIn("NOT CHECKED repository labels", report)
         self.assertIn("MISSING reviewer permissions.pull_requests", report)
         self.assertEqual(code, 1, report)
+
+    def test_single_role_reports_incomplete_shared_app_entries(self):
+        self.configure(keys=("implementer",))
+        self.apps["lead"] = {"slug": "", "client_id": ""}
+        del self.apps["reviewer"]
+        self.write_apps()
+
+        code, report = self.check("--role", "implementer")
+
+        self.assertEqual(code, 1, report)
+        self.assertIn("MISSING lead apps.json.slug", report)
+        self.assertIn("MISSING lead apps.json.client_id", report)
+        self.assertIn("MISSING reviewer apps.json.slug", report)
+        self.assertIn("MISSING reviewer apps.json.client_id", report)
+        self.assertIn("READY implementer installation", report)
+        self.assertNotIn("lead private key", report)
+        self.assertNotIn("reviewer installation", report)
+        self.assertNotIn("reviewer permissions", report)
+        self.assertEqual(self.sign.call_count, 1)
+
+    def test_running_in_a_subdirectory_points_to_the_checkout_root(self):
+        self.configure(keys=("implementer",))
+        child = self.project / "subdirectory"
+        child.mkdir()
+
+        code, report = self.check("--role", "implementer", cwd=child)
+
+        self.assertEqual(code, 1, report)
+        self.assertIn("MISSING checkout — Run from the checkout root", report)
+        self.assertIn("READY implementer installation", report)
+        self.assertNotIn("apps install github", report)
+
+    def test_anonymous_label_rate_limit_uses_a_scoped_read_token(self):
+        self.configure(keys=("implementer",))
+        token = "installation-secret"
+        attempts = []
+
+        def rate_limited(request, *, timeout):
+            path = urlparse(request.full_url).path
+            authorization = request.get_header("Authorization")
+            if path == "/app/installations/1/access_tokens":
+                self.assertEqual(request.get_method(), "POST")
+                self.assertEqual(authorization, "Bearer jwt-secret-client-implementer")
+                self.assertEqual(json.loads(request.data),
+                                 {"repositories": ["fixture"], "permissions": {"issues": "read"}})
+                return BytesIO(json.dumps({"token": token}).encode())
+            if path == "/repos/example/fixture/labels":
+                attempts.append(authorization)
+                if authorization is None:
+                    raise HTTPError(request.full_url, 403, "rate-limited",
+                                    {"X-RateLimit-Remaining": "0"}, BytesIO())
+                self.assertEqual(request.get_method(), "GET")
+                self.assertEqual(authorization, f"Bearer {token}")
+                return BytesIO(json.dumps(self.labels).encode())
+            return self.reply(request, timeout=timeout)
+
+        self.network.side_effect = rate_limited
+        code, report = self.check("--role", "implementer")
+
+        self.assertEqual(code, 0, report)
+        self.assertEqual(attempts, [None, f"Bearer {token}"])
+        self.assertIn("READY repository labels", report)
+        self.assertNotIn(token, report)
+
+    def test_anonymous_rate_limit_without_an_installation_remains_a_query_error(self):
+        self.configure(keys=())
+
+        def rate_limited(request, *, timeout):
+            self.assertIn("/labels?", request.full_url)
+            raise HTTPError(request.full_url, 429, "try again later", {}, BytesIO())
+
+        self.network.side_effect = rate_limited
+        code, report = self.check("--role", "implementer")
+
+        self.assertEqual(code, 1, report)
+        self.assertIn("ERROR repository labels — GitHub request was rate-limited (HTTP 429)", report)
+        self.assertEqual(self.network.call_count, 1)

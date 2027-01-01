@@ -6,7 +6,7 @@
 agent-control apps run github setup-check
 ```
 
-各角色分开部署时，改用 `agent-control apps run github setup-check --role implementer`，并将 `implementer` 换成本机角色。[检查配置](app-setup.md#检查配置)
+各角色分开部署时，改用 `agent-control apps run github setup-check --role implementer`，并将 `implementer` 换成本机角色。三角色共用的 `apps.json` 仍需填完整。[检查配置](app-setup.md#检查配置)
 
 在 `apps.json` 填写自己的三角色 GitHub App 的 slug 和 Client ID，将 App 安装到目标仓库，并放置对应私钥。按[GitHub App 配置](app-setup.md)核对权限和仓库安装范围。私钥和 Webhook 密钥由部署者管理。默认目录为 `~/.config/github-app-priv-key/`，既有部署可以通过 `AGENT_CONTROL_KEYS` 继续使用原目录。
 
