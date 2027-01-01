@@ -114,7 +114,7 @@ Issue 和 PR 的普通评论、PR 行内评论、包含正文的审核总结，�
 
 ```sh
 agent-control apps install github
-agent-control apps run github test
+agent-control apps run github setup-check
 ```
 
 安装后按 `.agent-control/github/README.md` 配置三个角色自己的 App、标签和监听。哪些配置可以提交以及哪些本机文件应忽略，见[安装后的版本管理](../apps/github/config/README.md#安装后的版本管理)。需修改程序时，复制完整的应用代码和配置到自己的应用，按[应用协议](application-protocol.md)维护。

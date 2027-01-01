@@ -1,10 +1,12 @@
 # GitHub 协作
 
-先在目标 Git 检出核对 `origin`，然后运行离线验收。
+安装后，从目标 Git 检出运行配置检查。第一次运行会列出要补的设置。
 
 ```sh
-agent-control apps run github test
+agent-control apps run github setup-check
 ```
+
+各角色分开部署时，改用 `agent-control apps run github setup-check --role implementer`，并将 `implementer` 换成本机角色。三角色共用的 `apps.json` 仍需填完整。[检查配置](app-setup.md#检查配置)
 
 在 `apps.json` 填写自己的三角色 GitHub App 的 slug 和 Client ID，将 App 安装到目标仓库，并放置对应私钥。按[GitHub App 配置](app-setup.md)核对权限和仓库安装范围。私钥和 Webhook 密钥由部署者管理。默认目录为 `~/.config/github-app-priv-key/`，既有部署可以通过 `AGENT_CONTROL_KEYS` 继续使用原目录。
 
@@ -29,9 +31,10 @@ agent-control apps run github test
 
 ## 安装及权限检查
 
-按三个角色需要的权限创建 App。三个 App 的 slug 和 Client ID 填入同一个 `apps.json`，各运行账号只持有所需角色的私钥。用管理员或主管 App 在仓库创建 `labels.json` 中定义的标签。首次验证从目标检出执行以下命令，将 `implementer` 换成实际角色。
+按三个角色需要的权限创建 App。三个 App 的 slug 和 Client ID 填入同一个 `apps.json`，各运行账号只持有所需角色的私钥。按[创建仓库标签](app-setup.md#创建仓库标签)配置标签。配置检查后，可运行离线验收和预览实际查询，将 `implementer` 换成实际角色。
 
 ```sh
+agent-control apps run github test
 agent-control apps run github act implementer state-path
 agent-control apps run github role implementer check --probe
 ```

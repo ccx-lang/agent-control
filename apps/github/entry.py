@@ -36,6 +36,8 @@ def run_role(directory, role, arguments):
 def run(argv):
     parser = argparse.ArgumentParser(prog=" ".join(COMMAND))
     modes = parser.add_subparsers(dest="mode", required=True)
+    setup = modes.add_parser("setup-check", help="report GitHub setup gaps without changing configuration")
+    setup.add_argument("--role", choices=github_app.ROLES, help="check local keys and GitHub access for one role")
     modes.add_parser("test", help="verify the installed workflow for each role using synthetic data")
     role_command = modes.add_parser("role", help="use a role's controller")
     role_command.add_argument("role", choices=github_app.ROLES)
@@ -46,6 +48,10 @@ def run(argv):
     webhook.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
     project = Path.cwd()
+    if args.mode == "setup-check":
+        from .setup_check import check
+
+        return check(project, (args.role,) if args.role else github_app.ROLES)
     directory = configuration_root("github", project)
     if not directory.is_dir():
         raise ValueError(f"{directory}: run agent-control apps install github from this checkout")
