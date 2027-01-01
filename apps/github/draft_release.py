@@ -102,28 +102,15 @@ def epoch(value):
 
 def observed_after_release(entry, existing, since):
     created = entry.get("created_at")
-    return entry.get("rerun_after_release", False) or (
-        entry["id"] not in existing and entry.get("suite") not in existing
-        and (since is None or created is None or created >= since)
-    )
+    return (entry["id"] not in existing and entry.get("suite") not in existing
+            and (since is None or (created is not None and created >= since)))
 
 
-def reruns_after_release(get, path, runs, existing, since):
-    # A job can start late in an old suite without having been rerun.
-    recent = [run for run in runs if f"run:{run['id']}" not in existing
-              and (epoch(run.get("started_at")) or 0) >= since]
-    if not recent:
-        return set()
-    earlier = {run["name"] for run in pages(get, f"{path}?filter=all", "check_runs")
-               if f"run:{run['id']}" in existing or (epoch(run.get("started_at")) or since) < since}
-    return {run["id"] for run in recent if run["name"] in earlier}
-
-
-def commit_checks(get, head, *, existing=frozenset(), since=None):
+def commit_checks(get, head, *, resolve_workflows=False):
     checks = []
     suites = list(pages(get, f"commits/{head}/check-suites", "check_suites"))
     workflows = {}
-    if since is not None and any((suite.get("app") or {}).get("slug") == "github-actions" for suite in suites):
+    if resolve_workflows and any((suite.get("app") or {}).get("slug") == "github-actions" for suite in suites):
         actions = pages(get, f"actions/runs?head_sha={head}", "workflow_runs")
         workflows = {run["check_suite_id"]: run["workflow_id"] for run in actions if run["head_sha"] == head}
     for suite in suites:
@@ -133,18 +120,13 @@ def commit_checks(get, head, *, existing=frozenset(), since=None):
         checks.append(record)
         # GitHub's latest view replaces reruns within this suite. Querying
         # suites individually keeps same-named jobs from different workflows.
-        path = f"check-suites/{number}/check-runs"
-        runs = list(pages(get, f"{path}?filter=latest", "check_runs"))
-        reruns = set()
-        if since is not None and not observed_after_release(record, existing, since):
-            reruns = reruns_after_release(get, path, runs, existing, since)
-        for run in runs:
+        for run in pages(get, f"check-suites/{number}/check-runs?filter=latest", "check_runs"):
             state = "running" if run["status"] != "completed" else "passed" if run["conclusion"] in PASSED else "failed"
             checks.append({"id": f"run:{run['id']}", "name": run["name"], "state": state,
                            "app": (run.get("app") or {}).get("id"), "suite": record["id"],
-                           "created_at": record["created_at"] or epoch(run.get("started_at")),
+                           "created_at": record["created_at"],
                            "started_at": run.get("started_at"), "completed_at": run.get("completed_at"),
-                           "workflow": record["workflow"], "rerun_after_release": run["id"] in reruns})
+                           "workflow": record["workflow"]})
     statuses = pages(get, f"commits/{head}/statuses")
     for status in latest(statuses, lambda entry: (entry["context"], (entry.get("creator") or {}).get("id"))):
         state = "passed" if status["state"] == "success" else "running" if status["state"] == "pending" else "failed"
@@ -268,7 +250,7 @@ def inspect_release(item, timeline, lead, read, now, timeout):
         return {"state": "untracked"}
     existing = set(release["existing"])
     since = release["since"]
-    checks = commit_checks(read, item["head"], existing=existing, since=since)
+    checks = commit_checks(read, item["head"], resolve_workflows=True)
     required = branch_requirements(read, item["base"])
     return {**assess(checks, existing, required, now - since >= timeout, since=since),
             "ready_id": release["ready_id"], "since": release["since"]}

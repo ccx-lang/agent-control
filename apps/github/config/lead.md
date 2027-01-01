@@ -22,7 +22,7 @@
 
 核对这项 PR 的合并条件。
 
-启用草稿放行时，核对通知的 `message.release_check.state`。检查通过后再合并。失败、必需检查未报告或草稿状态不一致时，查看待办详情并按流程退回或重试放行。[草稿放行](app-setup.md#草稿放行)
+启用草稿放行时，核对通知的 `message.release_check.state`。检查通过后再合并。收到 `unavailable` 时，用 `task ID` 读取 `data.release_check.error` 核对查询失败的原因。失败、必需检查未报告或草稿状态不一致时，查看待办详情并按流程退回或重试放行。[草稿放行](app-setup.md#草稿放行)
 
 ## 处理阻塞
 - id: resolve-block

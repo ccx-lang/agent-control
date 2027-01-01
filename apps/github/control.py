@@ -214,7 +214,9 @@ def item_event(item):
     if item.get("withdrawn"):
         return "item.withdrawn"
     if release := item.get("release_check"):
-        return "pull.release_check" if release["state"] not in RELEASE_WAITING else None
+        if release["state"] not in RELEASE_WAITING or "outage_since" in release:
+            return "pull.release_check"
+        return None
     if item.get("review"):
         return "pull.reviewed"
     return f"{item['kind']}.{item['status'].removeprefix('status:')}"
@@ -231,6 +233,8 @@ def observation(item):
             row["key"] = f"{item['key']}:{release.get('ready_id', '')}:{release['state']}"
             if "result_revision" in release:
                 row["key"] += f":{release['result_revision']}"
+            if "outage_since" in release:
+                row["key"] += f":{release['outage_since']}"
     return row
 
 
@@ -254,8 +258,10 @@ def task_status(task, snapshot):
         return Outcome("hold", "GitHub item is blocked")
     elif event == "pull.release_check" and observed.get("key") != task["key"]:
         release = current.get("release_check", {})
-        if current.get("key") == previous["key"] and release.get("state") in RELEASE_WAITING:
-            previous_release = previous["release_check"].get("ready_id")
+        previous_check = previous["release_check"]
+        if (current.get("key") == previous["key"] and release.get("state") in RELEASE_WAITING
+                and previous_check["state"] != "unavailable"):
+            previous_release = previous_check.get("ready_id")
             if release.get("ready_id") in (None, previous_release):
                 return Outcome("unknown", "GitHub release checks are pending or temporarily unavailable")
         return Outcome("done", "GitHub release check state changed")
@@ -329,20 +335,47 @@ def stalled_candidates(ctx):
             yield Candidate(clock["key"], data, message=item_message(data))
 
 
+def release_lookup_failures(items, cursor, now, prior_poll, timeout):
+    cursor = cursor or {}
+    interval = max(0, now - prior_poll) if prior_poll is not None and prior_poll == cursor.get("observed_at") else 0
+    previous = cursor.get("release_lookup_failures", {})
+    failures = {}
+    for item in items:
+        release = item.get("release_check", {})
+        if release.get("state") != "unavailable":
+            continue
+        key = item["key"]
+        earlier = previous.get(key)
+        since = earlier["since"] if earlier else now
+        elapsed = earlier["elapsed"] + interval if earlier else 0
+        failures[key] = {"since": since, "elapsed": elapsed}
+        if elapsed >= timeout:
+            release["outage_since"] = since
+    return failures
+
+
 def observe(query, repository, account, cursor, clock, prior_poll, *, timeout=None, read_ci=None):
     issues = query("issues?state=open&per_page=100")
     pulls = query("pulls?state=open&per_page=100")
     items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
              + [(raw, "pull") for raw in pulls])
-    snapshot = {str(raw["number"]): observation(item_state(raw, kind, query, repository, account,
-                                                          timeout=timeout, read_ci=read_ci, clock=clock))
-                for raw, kind in items}
+    states = {str(raw["number"]): item_state(raw, kind, query, repository, account,
+                                            timeout=timeout, read_ci=read_ci, clock=clock)
+              for raw, kind in items}
+    updates = {}
+    if STALL_LIMITS or timeout is not None:
+        now = clock()
+        updates["observed_at"] = now
+        if timeout is not None:
+            updates["release_lookup_failures"] = release_lookup_failures(states.values(), cursor, now, prior_poll, timeout)
+    snapshot = {number: observation(item) for number, item in states.items()}
     if ROLE == "implementer":
         snapshot.update((str(item["number"]), observation(item))
                         for item in withdrawn_items(query, repository, account("implementer")))
     if STALL_LIMITS:
-        clocks = stall_clocks(snapshot, pulls, cursor, clock(), prior_poll, account("implementer"))
-        return SourceResult(snapshot=snapshot, cursor=clocks)
+        updates.update(stall_clocks(snapshot, pulls, cursor, now, prior_poll, account("implementer")))
+    if updates:
+        return SourceResult(snapshot=snapshot, cursor=updates)
     return SourceResult(snapshot=snapshot)
 
 
@@ -391,7 +424,7 @@ def collect(cursor, now):
 
     outcome = observe(query_for_repository, REPO, login, cursor, time.time, prior_poll,
                       timeout=DRAFT_TIMEOUT, read_ci=read_ci)
-    if STALL_LIMITS:
+    if STALL_LIMITS or DRAFT_TIMEOUT is not None:
         STALL_POLL["observed_at"] = outcome.cursor["observed_at"]
     return outcome
 
