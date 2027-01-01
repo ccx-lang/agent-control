@@ -4,6 +4,10 @@
 
 ## 确认状态
 
+同一台机器上的三个角色可共用一个检出。每个角色使用自己的 App 和状态库，各运行一个监听。涉及切换分支或修改文件时，分别使用工作树，保护运行监听的检出。
+
+GitHub 应用默认使用 `~/.local/state/agent-control/OWNER/REPO/ROLE.sqlite3`。路径按目标仓库和角色区分，同一用户从同仓库的其他检出启动相同角色时，默认仍指向此库。
+
 从目标检出根目录运行 `agent-control apps run github act ROLE state-path`。命令在标准输出给出状态文件，在标准错误显示仓库名 `OWNER/REPO`。已有监听时，沿用原来的 `--state` 路径，包括自定义路径。
 
 用 `agent-control apps run github role ROLE status --state STATE` 查看监听。`running: true` 表示状态锁被占用，`pid` 是控制器进程。沿用当前监听。如果它属于另一个会话，先决定继续用原会话还是交接。`running: false` 时才启动。

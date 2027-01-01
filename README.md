@@ -33,7 +33,7 @@ uv tool install git+https://github.com/ccx-lang/agent-control
 agent-control --version
 ```
 
-更新用 `uv tool upgrade agent-control`。源码检出仍可运行 `python3 -m agent_control`。[更新与卸载](docs/deployment.md#更新与卸载)
+源码检出仍可运行 `python3 -m agent_control`。固定提交的安装和各应用的更新顺序见[更新与卸载](docs/deployment.md#更新与卸载)。
 
 ## 安装现成应用
 
@@ -118,7 +118,7 @@ agent-control control.py replay --state ./review.sqlite3
 [GitHub App 配置](apps/github/config/app-setup.md)说明各角色的 App 权限、私钥和使用方法。
 [本地部署](docs/deployment.md)说明 Codex 通知工具的安装、监听恢复和维护命令。
 [会话权限](apps/github/config/permissions.md)说明联网审批及 Codex 和 Claude Code 的可选放行示例。
-[第三方部署演练](docs/deployment-trial.md)记录实际试用的结果与问题。[安装与目录方案](docs/deployment-proposal.md)列出待决定的部署改进。
+[第三方部署演练](docs/deployment-trial.md)和[安装与目录方案](docs/deployment-proposal.md)保留早期试用和设计讨论。当前操作见[本地部署](docs/deployment.md)。
 
 本地回归覆盖独立项目接入、事件重发、恢复未写出的提示、来源失败、提醒与上报以及回放。
 生产接入还需要验证实际监控转送、会话按引用读取，以及具体业务回调。

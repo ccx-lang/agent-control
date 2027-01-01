@@ -14,7 +14,7 @@ python3 -m agent_control examples/ccx/control.py check
 ```
 
 使用 `check --probe` 才会实际通过 `gh` 读取 GitHub。默认读取 `ccx-lang/ccx`，
-可通过 `CCX_REPO` 选择另一个仓库。验证迁移时先使用预览，再以原工具为对照观察输出。
+可通过 `CCX_REPO` 选择另一个仓库。验证迁移时，用预览候选对照原工具。切换真实通知前先停止原监听。
 
 需要启动实际监听时，按[本地部署](../../docs/deployment.md#在-codex-会话接收通知)使用 `examples/ccx/control.py` 并选定独立的状态文件。重启时保持 `CCX_REPO` 和状态路径一致。
 

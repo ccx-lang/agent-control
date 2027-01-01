@@ -1,6 +1,6 @@
-# 安装与项目目录方案
+# 安装与项目目录方案（历史提案）
 
-这是供维护者决定的方案。当前可运行的步骤见[本地部署](deployment.md)。应用目录和使用者遇到的问题见[第三方部署演练](deployment-trial.md)。
+本页保留早期的备选方案和当时的状态。当前操作见[本地部署](deployment.md)与[GitHub 应用指南](../.agent-control/github/README.md)。GitHub 应用的部署、迁移、版本和状态位置按现行指南执行。试用背景见[第三方部署演练](deployment-trial.md)。
 
 ## 已实现的分发方式
 
