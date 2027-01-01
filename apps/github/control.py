@@ -8,6 +8,7 @@ from email.utils import parsedate_to_datetime
 import json
 import sys
 import time
+from types import SimpleNamespace
 
 from agent_control import Candidate, Controller, Outcome, SourceResult
 from agent_control.workflow import parse_workflow
@@ -22,6 +23,10 @@ from .webhook import read_signal, signal_path
 
 ROLE = None
 SOURCE = "github"
+FIXTURE_IDLE_PROMPTS = (
+    "@idle-prompts.md#当前方向把控得对吗？",
+    "@idle-prompts.md#已提出的 Issue 哪些不再需要，哪些应该先做？",
+)
 WORK_OWNERS = {
     "status:ready": "implementer",
     "status:in-progress": "implementer",
@@ -94,7 +99,7 @@ def verdict(timeline, round_start, head, reviewer):
     return result
 
 
-def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=None, clock=None):
+def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=None, clock=None, stall_statuses=()):
     statuses = sorted(label["name"] for label in raw["labels"] if label["name"].startswith("status:"))
     status = statuses[0] if len(statuses) == 1 else None
     item = {"repo": repository, "number": raw["number"], "kind": kind, "status": status,
@@ -115,7 +120,7 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
         event = label_event
         if status == "status:review":
             item["review"] = verdict(timeline, event, item["head"], account("reviewer"))
-        if STALL_LIMITS and status in WORK_OWNERS:
+        if status in stall_statuses:
             position = next(index for index, entry in enumerate(timeline) if entry is event)
             owner = item["author_role"] if status == "status:changes" else WORK_OWNERS[status]
             if (timeout is not None and ROLE == "lead" and kind == "pull"
@@ -264,7 +269,9 @@ def task_status(task, snapshot):
     return Outcome()
 
 
-def stall_clocks(snapshot, pulls, cursor, now, prior_poll):
+def stall_clocks(snapshot, pulls, cursor, now, prior_poll, *, limits=None):
+    if limits is None:
+        limits = STALL_LIMITS
     cursor = cursor or {}
     previous_at = cursor.get("observed_at")
     interval = now - previous_at if previous_at is not None and previous_at == prior_poll else 0
@@ -304,7 +311,7 @@ def stall_clocks(snapshot, pulls, cursor, now, prior_poll):
                 elapsed += interval
         clocks[number] = {"phase": phase, "comment": comment, "since": since,
                           "elapsed": elapsed, "observed_at": now}
-        limit = STALL_LIMITS[item["status"]]
+        limit = limits[item["status"]]
         if elapsed >= limit:
             reminder = phase if comment is None else [*phase, comment]
             item["stall_clock"] = {"key": json.dumps(reminder, separators=(",", ":")),
@@ -340,16 +347,18 @@ def release_lookup_failures(items, cursor, now, prior_poll, timeout):
     return failures
 
 
-def observe(query, repository, account, cursor, clock, prior_poll, *, timeout=None, read_ci=None):
+def observe(query, repository, account, cursor, clock, prior_poll, *, timeout=None, read_ci=None, limits=None):
+    if limits is None:
+        limits = STALL_LIMITS
     issues = query("issues?state=open&per_page=100")
     pulls = query("pulls?state=open&per_page=100")
     items = ([(raw, "issue") for raw in issues if "pull_request" not in raw]
              + [(raw, "pull") for raw in pulls])
     states = {str(raw["number"]): item_state(raw, kind, query, repository, account,
-                                            timeout=timeout, read_ci=read_ci, clock=clock)
+                                            timeout=timeout, read_ci=read_ci, clock=clock, stall_statuses=limits)
               for raw, kind in items}
     updates = {}
-    if STALL_LIMITS or timeout is not None:
+    if limits or timeout is not None:
         now = clock()
         updates["observed_at"] = now
         if timeout is not None:
@@ -358,14 +367,14 @@ def observe(query, repository, account, cursor, clock, prior_poll, *, timeout=No
     if ROLE == "implementer":
         snapshot.update((str(item["number"]), observation(item))
                         for item in withdrawn_items(query, repository, account("implementer")))
-    if STALL_LIMITS:
-        updates.update(stall_clocks(snapshot, pulls, cursor, now, prior_poll))
+    if limits:
+        updates.update(stall_clocks(snapshot, pulls, cursor, now, prior_poll, limits=limits))
     if updates:
         return SourceResult(snapshot=snapshot, cursor=updates)
     return SourceResult(snapshot=snapshot)
 
 
-def fixture(responses, cursor, now):
+def fixture_observation(responses, cursor, now, limits):
     def query(path):
         response = responses[path]
         if isinstance(response, dict) and "error" in response:
@@ -375,7 +384,41 @@ def fixture(responses, cursor, now):
     previous = (cursor or {}).get("observed_at")
     timeout = responses.get("draft_start_timeout")
     return observe(query, "fixture:repository", lambda role: f"fixture-{role}[bot]", cursor, lambda: now, previous,
-                   timeout=timeout, read_ci=query)
+                   timeout=timeout, read_ci=query, limits=limits)
+
+
+def verify_project_stall_limits():
+    for status, limit in STALL_LIMITS.items():
+        kind = "issue" if status in {"status:ready", "status:in-progress"} else "pull"
+        item = {"number": 1, "title": "Synthetic work", "html_url": "https://example.invalid/work/1",
+                "labels": [{"name": status}], "user": {"login": "fixture-lead[bot]"}}
+        head = None
+        if kind == "pull":
+            head = "fixture-head"
+            item.update(head={"sha": head}, base={"ref": "main"}, draft=False)
+        responses = {
+            "issues?state=open&per_page=100": [item] if kind == "issue" else [],
+            "pulls?state=open&per_page=100": [item] if kind == "pull" else [],
+            "issues/1/timeline?per_page=100": [{"id": 1, "event": "labeled", "label": {"name": status}}],
+        }
+        # Resume a saved clock one second before the deadline, regardless of the configured duration.
+        phase = [json.dumps(["fixture:repository", kind, 1, 1, head], separators=(",", ":")), status, 1]
+        cursor = {"observed_at": 0, "stall_clocks": {"1": {
+            "phase": phase, "comment": None, "since": 0, "elapsed": limit - 1, "observed_at": 0,
+        }}}
+        for at, expected in ((0, []), (1, [limit])):
+            result = fixture_observation(responses, cursor, at, limits=None)
+            actual = [candidate.message["stall"]["limit_seconds"]
+                      for candidate in stalled_candidates(SimpleNamespace(snapshots={SOURCE: result.snapshot}))]
+            if actual != expected:
+                raise ValueError(f"stalls.json: {status} must notify at {limit} seconds; "
+                                 f"after {limit - 1 + at} seconds expected {expected}, got {actual}")
+
+
+def fixture(responses, cursor, now):
+    if responses.get("verify_project_stalls"):
+        verify_project_stall_limits()
+    return fixture_observation(responses, cursor, now, limits=responses.get("stalls"))
 
 
 def query_for_repository(path):
@@ -480,7 +523,8 @@ def register_lead(controller, directory, read_workflow, offline):
 
             return idle.observe_repository(query, WORK_OWNERS, previous=previous, lead="fixture-lead[bot]")
 
-        return idle.collect_scope("example/fixture", test_settings, controller.prompt_refs, observe, cursor, now,
+        references = FIXTURE_IDLE_PROMPTS if data.get("fixture_prompts") else controller.prompt_refs
+        return idle.collect_scope("example/fixture", test_settings, references, observe, cursor, now,
                                   failure_after=controller.source_failure_after)
 
     controller.source(idle.SOURCE, collect_idle, every=QUERY_INTERVAL, fresh_for=180, fixture=fixture_idle, accept_push=False)

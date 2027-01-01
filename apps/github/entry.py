@@ -100,8 +100,16 @@ def run_role(directory, role, arguments, *, deployment=None, updates=None):
         state = Path.home() / ".local/state/agent-control" / github_app.REPO / f"{role}.sqlite3"
         arguments = [*arguments, "--state", str(state)]
     def load(_, *, read_workflow=True):
-        return role_application(directory, role, read_workflow=read_workflow, offline=mode == "test",
-                                deployment=deployment)
+        application = role_application(directory, role, read_workflow=read_workflow, offline=mode == "test",
+                                       deployment=deployment)
+        if mode == "test" and application.controller.prompt_refs:
+            from .control import FIXTURE_IDLE_PROMPTS
+
+            # The workflow has already validated the project's real prompt document.
+            application.controller.prompt_refs = tuple(dict.fromkeys(
+                (*application.controller.prompt_refs, *FIXTURE_IDLE_PROMPTS)
+            ))
+        return application
 
     return cli.main([role, *arguments], application_loader=load, updates=updates)
 

@@ -51,6 +51,8 @@ agent-control apps run github --preview role implementer check --probe
 
 `test` 用合成数据运行当前检出的未发布配置。`--preview` 也可用于手工配置检查，输出会注明预览模式。正常角色操作、监听和 Webhook 从部署副本运行。
 
+内置用例在输入中声明模拟场景的时限、空闲范围、提示词和草稿放行设置。修改项目的 `stalls.json`、`idle.json`、`idle-prompts.md` 或 `drafts.json` 后，仍可运行同一套用例。主管用例还会用当前 `stalls.json` 核对每个阶段在到期前一秒保持安静、到期时产生提醒。流程和引用按当前检出校验。
+
 默认保留会话审批。若需要为状态检查减少确认，可参考同目录的 `codex-example.rules` 和 `claude-code-example.json`。用 `uv tool dir` 找到工具目录，在规则中写明安装解释器的绝对路径并指定一个角色。解释器使用 `-I` 以限制来自当前目录与 Python 环境变量的模块加载。该工具环境和依赖可执行文件应放在会话不可写的位置。项目不应默认启用放行规则。
 
 [正文](github-skills.md#正文文件)和 `--comments` 指定的行内意见会发到 GitHub。即使已隔离代码，检出内的敏感文件或标准输入仍可能泄露。对发布、Git 写入、文件参数和外部查询保留审批。Webhook 密钥只用来接受和验证 GitHub 的唤醒信号，由部署者指定。

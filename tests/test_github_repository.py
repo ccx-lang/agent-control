@@ -289,6 +289,69 @@ assert result.strip() == "local-work"
                 self.assertIn("example/fixture", result.stderr)
                 self.assertEqual(fixture.read_bytes(), original)
 
+    def test_installed_offline_suites_accept_project_settings(self):
+        settings = (
+            ("stalls.json", {"ready": 7, "in-progress": 7200, "review": 13, "changes": 14400, "approved": 9}),
+            ("stalls.json", {phase: 1 for phase in ("ready", "in-progress", "review", "changes", "approved")}),
+            ("idle.json", {"interval_seconds": 37, "repositories": [ALTERNATE, "example/peer"]}),
+            ("idle.json", {"interval_seconds": 0}),
+            ("drafts.json", {"enabled": True, "start_timeout_seconds": 137}),
+            ("idle-prompts.md", "## 核对当日工作\n查阅当前队列。\n"),
+        )
+        for name, value in settings:
+            with self.subTest(name=name, value=value):
+                path = self.app / name
+                original = path.read_bytes()
+                try:
+                    text = value if isinstance(value, str) else json.dumps(value)
+                    path.write_text(text, encoding="utf-8")
+                    result = self.preview("test")
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout.count('{"compliant": true}'), len(ROLES))
+                    self.assertEqual(path.read_text(encoding="utf-8"), text)
+                finally:
+                    path.write_bytes(original)
+
+    def test_changed_project_settings_do_not_hide_broken_workflow_routes(self):
+        (self.app / "idle.json").write_text('{"interval_seconds": 0}', encoding="utf-8")
+        table_path = self.app / "events.json"
+        table = json.loads(table_path.read_text(encoding="utf-8"))
+        del table["github"]["pull.lead-changes"]
+        table_path.write_text(json.dumps(table), encoding="utf-8")
+        result = self.preview("test")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("step requires an event table entry or condition", result.stderr)
+
+    def test_offline_suite_checks_the_projects_exact_stall_deadline(self):
+        path = self.app / "stalls.json"
+        limits = json.loads(path.read_text(encoding="utf-8"))
+        limits["changes"] = 14400
+        path.write_text(json.dumps(limits), encoding="utf-8")
+        script = """
+from pathlib import Path
+import sys
+from agent_control._apps.github import entry, github_app
+
+project = Path.cwd()
+github_app.configure(project / '.agent-control/github', project, fixture=True)
+from agent_control._apps.github import control
+
+observe = control.observe
+
+def wrong_deadline(*args, limits=None, **kwargs):
+    if limits is None:
+        limits = {**control.STALL_LIMITS, 'status:changes': int(sys.argv[1])}
+    return observe(*args, limits=limits, **kwargs)
+
+control.observe = wrong_deadline
+sys.exit(entry.main(['--preview', 'role', 'lead', 'test']))
+"""
+        for deadline in (14399, 14401):
+            with self.subTest(deadline=deadline):
+                result = self.command("-c", script, str(deadline))
+                self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+                self.assertIn("stalls.json: status:changes must notify at 14400 seconds", result.stdout)
+
     def test_installed_roles_query_only_their_project_with_configured_app_names(self):
         def item(number, status, author, *, pull=False):
             row = {"number": number, "labels": [{"name": status}], "title": "Fixture work",

@@ -1,6 +1,6 @@
 {
   "files": {
-    "README.md": "fab94b03dcffe1bdbe2335f80a12f1f0f20ba67a69faa91f0396ca8f3930d7c9",
+    "README.md": "4120210ec9e3b93afae49a0fafdff2d211d19bf35f0139d9d96bb650ed2bbec4",
     "app-setup.md": "7578e806e7a8540ddd434340eec44831cc04d509ed856708bdf0fafdb6d7d943",
     "apps.json": "252893010a52f4a44ba6797765af30e39181717f572c6f77ccd6384fc103d7ee",
     "claude-code-example.json": "970cb63258b80fdd8b2a27a383c6ebd158b320d1e19c2d15124f0e910430ea52",
@@ -13,7 +13,7 @@
     "implementer.conformance.json": "9a26c4115d6dff45d5574fc3f8c57c6231a9a42c193cfe37db226b2e1fe45bd6",
     "implementer.md": "139f2f804aa512de126943b38cf683831870b8a6b6b3b4375cd677a3e544b888",
     "labels.json": "d37fb7496f34b7a9672c33e9922b317d5dbc90e1b50b95d43bd68f920460d96f",
-    "lead.conformance.json": "92aca94bdf0c0e9bf6e8ec5abdeef12ef97eef4a22afe30b7a3d65a2a533905c",
+    "lead.conformance.json": "32a302be93b66bf47d167807fc4d7ed0f2392574d256d2c51b8c05bb981cdde0",
     "lead.md": "2f8f4a2b378ee21649246bfc9670f5b118fc10108f7676be90d34acbeee291a9",
     "listener.md": "4b938bfb6e40bdbcbdc269dc4232dd0ef5af35a2f4fda7f4e9cbff05cb2c2172",
     "permissions.md": "4df3986944593eb93ad07dacc750f366f8c04fb3ad052babdff2eb2d9a1e8109",
@@ -27,5 +27,5 @@
     "framework": "0.4.0",
     "url": "https://github.com/ccx-lang/agent-control"
   },
-  "version": "2.2.0"
+  "version": "2.2.1"
 }
