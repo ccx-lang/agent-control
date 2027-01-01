@@ -151,6 +151,11 @@ def login(role):
     return f"{APPS[role]['slug']}[bot]"
 
 
+def pull_author_role(item, account):
+    author = (item.get("user") or {}).get("login")
+    return next((role for role in ("lead", "implementer") if author == account(role)), None)
+
+
 def withdrawal_label(item, *, implementer=None):
     if "pull_request" not in item:
         return ISSUE_WORK_LABEL

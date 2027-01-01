@@ -145,6 +145,91 @@ class UpdateBaseTest(unittest.TestCase):
     def assert_base_unchanged(self):
         self.assertEqual(self.git(f"--git-dir={self.remote}", "rev-parse", "refs/heads/main"), self.hub.base_head)
 
+    def check_lead_pull_cycle(self, *, drafts, linked):
+        association = ("1",) if linked else ()
+        self.action("lead", "open", *association, "--base", "main", "--title", "Plan",
+                    text="Document the decision", drafts=drafts)
+        self.assertEqual(self.hub.items[2]["user"]["login"], bot("lead"))
+        self.assertEqual(self.hub.items[2]["draft"], drafts)
+        self.assertEqual(github_app.closed_issues(self.hub.items[2]["body"]), [1] if linked else [])
+        self.action("lead", "release", 2, drafts=drafts, error="has not approved")
+
+        self.action("reviewer", "request-changes", 2, "--head", self.hub.head, text="Clarify a decision", drafts=drafts)
+        self.action("lead", "return", 2, text="Clarify the decision", drafts=drafts)
+        self.action("implementer", "submit", 2, text="Wrong author", drafts=drafts, error="was not opened by")
+        revised = self.commit("plan.md", "Clarified plan\n")
+        self.action("lead", "submit", 2, text="Clarified", drafts=drafts)
+        self.assertEqual(self.hub.status(2), ["status:review"])
+        self.action("reviewer", "approve", 2, "--head", revised, text="Reviewed", drafts=drafts)
+
+        self.advance_base()
+        self.action("lead", "request-update", 2, "--head", revised, drafts=drafts)
+        self.git("rebase", "main")
+        self.action("implementer", "submit-update", 2, text="Wrong author", drafts=drafts, error="was not opened by")
+        rebased = self.git("rev-parse", "HEAD")
+        self.action("lead", "submit-update", 2, text="Rebased", drafts=drafts)
+        self.assertEqual(self.hub.head, rebased)
+        self.assertEqual(self.hub.items[2]["draft"], drafts)
+        self.assertEqual(self.hub.status(2), ["status:review"])
+        self.action("lead", "release", 2, drafts=drafts, error="has not approved")
+        self.action("reviewer", "approve", 2, "--head", rebased, text="Reviewed the update", drafts=drafts)
+        self.action("lead", "release", 2, drafts=drafts)
+        if drafts:
+            self.hub.check_run(1, "Light check", "success")
+            self.hub.check_run(2, "Full check", "success")
+        self.action("lead", "merge", 2, text="Merge the plan", drafts=drafts)
+        self.assertTrue(self.hub.merged)
+        self.assertEqual((self.hub.status(2), self.hub.branches), ([], {}))
+        self.assertEqual(self.hub.items[1]["state"], "closed" if linked else "open")
+        self.assert_base_unchanged()
+
+    def test_lead_owns_the_draft_pull_cycle_without_an_issue(self):
+        self.check_lead_pull_cycle(drafts=True, linked=False)
+
+    def test_lead_owns_the_pull_cycle_with_an_issue(self):
+        self.action("lead", "take-back", 1)
+        self.check_lead_pull_cycle(drafts=False, linked=True)
+
+    def test_lead_owns_open_retry_without_an_issue(self):
+        api = self.hub.api
+
+        def interrupted_create(role, method, path, body=None):
+            result = api(role, method, path, body)
+            if method == "POST" and path == f"repos/{REPO}/pulls":
+                raise OSError("pull request response lost")
+            return result
+
+        opening = ("lead", "open", "--base", "main", "--title", "Plan")
+        with patch.object(self.act, "api", interrupted_create):
+            self.action(*opening, text="Document the decision", error="pull request response lost")
+        self.assertEqual(self.hub.status(2), [])
+        self.action(*opening, text="Unrelated plan", error="already has pull request #2")
+        self.action(*opening, text="Document the decision")
+        self.assertEqual(self.hub.status(2), ["status:review"])
+        self.assertEqual(sum(method == "POST" and path == f"repos/{REPO}/pulls"
+                             for _, method, path, _ in self.hub.writes), 1)
+
+    def test_lead_open_refuses_a_ready_issue_until_it_is_taken_back(self):
+        opening = ("lead", "open", 1, "--base", "main", "--title", "Plan")
+        self.action(*opening, text="Document the decision", error="use lead take-back 1")
+        self.assertEqual((self.pushes, self.hub.writes), ([], []))
+        self.action("lead", "take-back", 1)
+        self.action(*opening, text="Document the decision")
+        self.assertEqual(self.hub.status(2), ["status:review"])
+
+    def test_lead_open_refuses_an_issue_claimed_by_the_implementer(self):
+        self.action("implementer", "claim", 1)
+        before = list(self.hub.writes)
+        self.action("lead", "open", 1, "--base", "main", "--title", "Plan", text="Document the decision",
+                    error="already claimed by the implementer")
+        self.assertEqual(self.pushes, [])
+        self.assertEqual(self.hub.writes, before)
+
+    def test_lead_open_checks_issues_linked_in_the_body(self):
+        self.action("lead", "open", "--base", "main", "--title", "Plan", text="Closes #1\n\nDocument the decision",
+                    error="use lead take-back 1")
+        self.assertEqual((self.pushes, self.hub.writes), ([], []))
+
     def test_update_before_release_keeps_draft_until_new_head_is_approved(self):
         self.open_reviewed(draft=True, release=False)
         self.advance_base()

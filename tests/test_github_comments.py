@@ -61,7 +61,8 @@ def comment(identifier, seconds, author, *, inline=False, association="NONE", ma
 
 
 class CommentSourceTest(unittest.TestCase):
-    def query(self, entries, timeline, calls, *, updated_pulls=(), review_comments=None, permissions=None):
+    def query(self, entries, timeline, calls, *, updated_pulls=(), review_comments=None, permissions=None,
+              pull_author=None):
         def read(path):
             calls.append(path)
             endpoint, _, options = path.partition("?")
@@ -72,14 +73,28 @@ class CommentSourceTest(unittest.TestCase):
                 field = "issue_url" if endpoint == "issues/comments" else "pull_request_url"
                 return [entry for entry in entries if field in entry and entry["updated_at"] > since]
             if endpoint.startswith("collaborators/") and endpoint.endswith("/permission"):
-                login = endpoint.split("/")[1]
-                return (permissions or {}).get(login, [{"permission": "read", "role_name": "read"}])
+                account = endpoint.split("/")[1]
+                return (permissions or {}).get(account, [{"permission": "read", "role_name": "read"}])
             if endpoint.startswith("pulls/1/reviews/") and endpoint.endswith("/comments"):
                 return (review_comments or {}).get(int(endpoint.split("/")[3]), [])
+            if endpoint == "pulls/1":
+                return [{"user": {"login": pull_author or login("implementer")}}]
             if path == "issues/1/timeline?per_page=100":
                 return timeline
             raise AssertionError(path)
         return read
+
+    def test_returned_pull_comments_follow_the_pr_author_during_changes_and_hold(self):
+        entries = [comment(11, 9, "visitor", inline=True), comment(12, 15, "visitor", inline=True)]
+        timeline = [status(6, "changes"), status(12, "changes", "unlabeled"), status(12, "blocked")]
+        for owner in ("lead", "implementer"):
+            for role in ("lead", "implementer", "reviewer"):
+                with self.subTest(owner=owner, role=role):
+                    read = self.query(entries, timeline, [], pull_author=login(owner))
+                    cursor = observe_comments(read, REPO, role, login, None, moment(5)).cursor
+                    result = observe_comments(read, REPO, role, login, cursor, moment(20))
+                    expected = ["inline:11", "inline:12"] if role in {"lead", owner} else []
+                    self.assertEqual([event.id for event in result.events], expected)
 
     def test_implementer_can_ask_for_an_answer_before_claiming_an_issue(self):
         request = comment(91, 10, login("implementer"))

@@ -7,7 +7,7 @@ from subprocess import TimeoutExpired
 from urllib.parse import urlencode
 
 from agent_control import Candidate, Event, SourceResult
-from .github_app import HANDOFF_MARKER
+from .github_app import HANDOFF_MARKER, pull_author_role
 
 
 COMMENT_SOURCE = "github-comments"
@@ -62,7 +62,7 @@ def comment_position(item, timeline, inline):
     return moment, None
 
 
-def recipients(timeline, moment, position, kind):
+def recipients(timeline, moment, position, kind, changes_owner):
     statuses = set()
     previous = None
     managed, opened = False, True
@@ -83,14 +83,17 @@ def recipients(timeline, moment, position, kind):
             statuses.add(label)
             managed = True
             if label != "status:blocked":
-                previous = OWNER[label]
+                previous = label
         elif action == "unlabeled":
             statuses.discard(label)
     if not opened or (kind == "pull" and not managed):
         return set()
-    owners = {OWNER[label] for label in statuses}
     if "status:blocked" in statuses and previous:
-        owners.add(previous)
+        statuses.add(previous)
+    owners = {OWNER[label] for label in statuses if label != "status:changes" or kind != "pull"}
+    if "status:changes" in statuses and kind == "pull":
+        if owner := changes_owner():
+            owners.add(owner)
     return {"lead", *owners}
 
 
@@ -123,9 +126,9 @@ def author_for(item, roles, permissions, query):
     return login, permissions[account]
 
 
-def event_for(item, number, kind, form, role, repository, timeline, floor, identify, *, publication=None):
+def event_for(item, number, kind, form, role, repository, timeline, floor, identify, changes_owner, *, publication=None):
     moment, position = publication or comment_position(item, timeline, form == "inline")
-    if moment is None or moment < floor or role not in recipients(timeline, moment, position, kind):
+    if moment is None or moment < floor or role not in recipients(timeline, moment, position, kind, changes_owner):
         return None
     author, authority = identify(item)
     path = "pull" if kind == "pull" else "issues"
@@ -145,6 +148,7 @@ def observe_comments(query, repository, role, account, cursor, now):
     seen = {key: when for key, when in cursor["seen"].items() if when > since}
     options = urlencode({"since": iso(since), "sort": "updated", "direction": "asc", "per_page": 100})
     timelines, permissions, events = {}, {}, []
+    pull_owners = {}
     roles = {account(name).casefold(): name for name in ("lead", "implementer", "reviewer")}
 
     def identify(item):
@@ -155,6 +159,17 @@ def observe_comments(query, repository, role, account, cursor, now):
             timelines[number] = query(f"issues/{number}/timeline?per_page=100")
         return timelines[number]
 
+    def changes_owner(number):
+        # The lead sees all managed discussions. Only a PR's author can change the other audience.
+        if role != "implementer":
+            return None
+        if number not in pull_owners:
+            rows = query(f"pulls/{number}")
+            if not rows:
+                raise RuntimeError(f"GitHub did not return pull request #{number} for comment routing")
+            pull_owners[number] = pull_author_role(rows[0], account)
+        return pull_owners[number]
+
     def deliver(item, number, kind, form, *, publication=None):
         login = (item.get("user") or {}).get("login")
         author_role = roles.get(login.casefold()) if isinstance(login, str) else None
@@ -164,7 +179,7 @@ def observe_comments(query, repository, role, account, cursor, now):
                 "approved", "changes_requested"}:
             return  # Older act versions reported these verdicts through the existing workflow.
         event = event_for(item, number, kind, form, role, repository, timeline_for(number), floor, identify,
-                          publication=publication)
+                          lambda: changes_owner(number), publication=publication)
         if event is not None:
             events.append(event)
 

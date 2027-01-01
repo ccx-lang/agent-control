@@ -26,7 +26,7 @@ gh pr diff N --repo REPO
 
 核对 `headRefOid` 与待审核提交一致，`isDraft` 表示是否为草稿，`statusCheckRollup` 给出当前头提交已报告的检查。在结论中指出失败的检查。 [PR 状态字段](https://cli.github.com/manual/gh_pr_view) · [读取 PR 差异](https://cli.github.com/manual/gh_pr_diff)
 
-复审先读上轮结论。上轮审核的头提交 `OLD_HEAD` 仍是当前头 `SHA` 的祖先时，只复核新增差异及其影响的 Issue 验收条件，并对 `SHA` 提交结论。在审核工作树中核对祖先关系并读取差异。
+复审先读上轮结论。上轮审核的头提交 `OLD_HEAD` 仍是当前头 `SHA` 的祖先时，只复核新增差异及其影响的交付要求，并对 `SHA` 提交结论。在审核工作树中核对祖先关系并读取差异。
 
 ```sh
 git --no-replace-objects merge-base --is-ancestor OLD_HEAD SHA
