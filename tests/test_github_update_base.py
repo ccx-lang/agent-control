@@ -1,0 +1,291 @@
+"""Exercise the role actions with GitHub fixtures and a real local Git remote."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from agent_control._apps.github import draft_release, github_app
+from test_github_actions import BASE, REPO, bot
+from test_github_draft_release import DraftGitHub
+
+
+class UpdateGitHub(DraftGitHub):
+    def pull(self, base="main"):
+        result = super().pull(base)
+        # The pull request keeps the base SHA from when GitHub last synchronized it.
+        result["base"]["sha"] = self.old_base
+        result["base"]["repo"] = {"full_name": REPO}
+        if hasattr(self, "head_ref"):
+            result["head"]["ref"] = self.head_ref
+        return result
+
+    def api(self, role, method, path, body=None):
+        if method == "GET" and path == f"{BASE}/git/ref/heads/main":
+            return {"ref": "refs/heads/main", "object": {"sha": self.base_head}}
+        if method == "GET" and path == f"{BASE}/compare/{self.base_head}...{self.head}":
+            return {"behind_by": int(self.behind), "merge_base_commit": {"sha": self.old_base}}
+        if method == "GET" and path == f"{BASE}/compare/{self.old_base}...{self.head}":
+            return {"behind_by": 0, "merge_base_commit": {"sha": self.old_base}}
+        return super().api(role, method, path, body)
+
+    def graphql(self, role, body):
+        answer = super().graphql(role, body)
+        if "mergeStateStatus" in body["query"]:
+            item = answer["data"]["repository"]["pullRequest"]
+            item.update(headRefOid=self.head, mergeStateStatus="BEHIND" if self.behind else "CLEAN")
+        return answer
+
+
+class UpdateBaseTest(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.project = self.root / "work"
+        self.remote = self.root / "remote.git"
+        self.project.mkdir()
+        original = Path.cwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, original)
+        self.real_run = subprocess.run
+        self.hub = UpdateGitHub()
+        self.hub.behind = False
+        self.race = None
+        self.pushes = []
+        self.git("init", "-q", "-b", "main", "--template=")
+        self.git("init", "-q", "--bare", "--template=", str(self.remote))
+        self.hub.old_base = self.commit("topic.txt", "Original\n")
+        self.hub.base_head = self.hub.old_base
+        self.git("push", "-q", str(self.remote), "main")
+        self.git("switch", "-q", "-c", "feat/topic")
+        self.initial_head = self.commit("topic.txt", "Feature\n")
+        with patch.object(github_app, "REPO", REPO, create=True):
+            from agent_control._apps.github import act
+        self.act = act
+        for module, name, substitute in (
+            (act, "REPO", REPO), (act, "api", self.hub.api), (act, "login", bot),
+            (act, "environment", lambda role: {}), (act, "verify_checkout", lambda project: None),
+            (act, "run", self.hub.run), (subprocess, "run", self.transport),
+            (draft_release, "reader", lambda repository, role: self.hub.read),
+        ):
+            patcher = patch.object(module, name, substitute)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def git(self, *args, ok=True):
+        result = self.real_run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+                               capture_output=True, text=True, env={**github_app.git_environment(), "GIT_EDITOR": "true"},
+                               timeout=10)
+        self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return result.stdout.strip()
+
+    def commit(self, name, text):
+        (self.project / name).write_text(text, encoding="utf-8")
+        self.git("add", name)
+        self.git("commit", "-qm", f"Change {name}")
+        return self.git("rev-parse", "HEAD")
+
+    def transport(self, command, *args, **kwargs):
+        target = f"https://github.com/{REPO}.git"
+        if "push" not in command or target not in command:
+            return self.real_run(command, *args, **kwargs)
+        self.pushes.append(command)
+        if self.race:
+            self.git(f"--git-dir={self.remote}", "update-ref", "refs/heads/feat/topic", self.race)
+            self.hub.head = self.race
+            self.race = None
+        result = self.real_run([str(self.remote) if value == target else value for value in command], *args, **kwargs)
+        if result.returncode == 0:
+            self.hub.head = self.git(f"--git-dir={self.remote}", "rev-parse", "refs/heads/feat/topic")
+            self.hub.branches["feat/topic"] = self.hub.head
+            self.hub.behind = self.hub.head == self.initial_head and self.hub.base_head != self.hub.old_base
+        return result
+
+    def action(self, *arguments, error=None, text=None, drafts=False):
+        arguments = [str(arg) for arg in arguments]
+        if text is not None:
+            arguments += ["--body-file", "-"]
+        output, errors = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(errors), patch("sys.stdin", StringIO(text or "")):
+            code = self.act.main(arguments, release_timeout=30 if drafts else None)
+        self.assertEqual(code, 1 if error else 0, errors.getvalue() or output.getvalue())
+        if error:
+            self.assertIn(error, errors.getvalue())
+        else:
+            return output.getvalue()
+
+    def open_reviewed(self, *, draft=False):
+        self.action("implementer", "claim", 1, drafts=draft)
+        self.action("implementer", "open", 1, "--base", "main", "--title", "Topic", text="Feature", drafts=draft)
+        self.action("reviewer", "approve", 2, "--head", self.initial_head, text="Reviewed", drafts=draft)
+        self.action("lead", "release", 2, drafts=draft)
+
+    def advance_base(self, *, conflict=False, filename="upstream.txt"):
+        self.git("switch", "-q", "main")
+        self.hub.base_head = self.commit("topic.txt" if conflict else filename, "Upstream work\n")
+        self.git("push", "-q", str(self.remote), "main")
+        self.git("switch", "-q", "feat/topic")
+        self.hub.behind = True
+
+    def request_update(self, *, drafts=False):
+        self.action("lead", "request-update", 2, "--head", self.initial_head, drafts=drafts)
+        self.assertEqual(self.hub.status(2), ["status:changes"])
+
+    def assert_base_unchanged(self):
+        self.assertEqual(self.git(f"--git-dir={self.remote}", "rev-parse", "refs/heads/main"), self.hub.base_head)
+
+    def test_behind_clean_update_reports_unchanged_content_and_needs_fresh_approval(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.assertNotEqual(self.hub.pull()["base"]["sha"], self.hub.base_head)
+        self.action("lead", "merge", 2, text="Merge", error="behind main")
+        self.request_update()
+        self.git("rebase", "main")
+        rebased = self.git("rev-parse", "HEAD")
+        self.action("implementer", "submit-update", 2, text="Rebased and checked")
+        self.assert_base_unchanged()
+        self.assertEqual(self.hub.head, rebased)
+        self.assertIn(f"--force-with-lease=refs/heads/feat/topic:{self.initial_head}", self.pushes[-1])
+        note = self.hub.comments[2][-1]["body"]
+        self.assertIn(self.initial_head, note)
+        self.assertIn(rebased, note)
+        self.assertIn("差异一致", note)
+        self.assertIn(f"https://github.com/{REPO}/pull/2#pullrequestreview-{self.hub.reviews[0]['id']}", note)
+        # GitHub can assign the new commit to the old approval after a rebase.
+        self.hub.reviews[-1]["commit_id"] = rebased
+        next(row for row in self.hub.timeline if row["event"] == "reviewed")["commit_id"] = rebased
+        self.action("lead", "release", 2, error="the current review round needs a new approval")
+        self.action("reviewer", "approve", 2, "--head", rebased, text="已复核前后差异")
+        self.action("lead", "release", 2)
+        self.action("lead", "merge", 2, text="Merge")
+        self.assertTrue(self.hub.merged)
+
+    def test_merge_does_not_use_an_approval_from_before_a_head_rewrite(self):
+        self.open_reviewed()
+        self.hub.head = self.commit("topic.txt", "Changed after review\n")
+        self.hub.reviews[-1]["commit_id"] = self.hub.head
+        next(row for row in self.hub.timeline if row["event"] == "reviewed")["commit_id"] = self.hub.head
+        self.hub.event("head_ref_force_pushed", commit_id=self.hub.head)
+        self.action("lead", "merge", 2, text="Merge", error="the current review round needs a new approval")
+        self.assertFalse(self.hub.merged)
+
+    def test_conflict_has_to_be_resolved_and_a_changed_patch_goes_to_full_review(self):
+        self.open_reviewed(draft=True)
+        self.advance_base(conflict=True)
+        self.request_update(drafts=True)
+        self.assertTrue(self.hub.items[2]["draft"])
+        self.git("rebase", "main", ok=False)
+        self.action("implementer", "submit-update", 2, text="Unresolved", drafts=True, error="feature branch")
+        (self.project / "topic.txt").write_text("Feature with upstream work\n", encoding="utf-8")
+        self.git("add", "topic.txt")
+        self.git("rebase", "--continue")
+        head = self.git("rev-parse", "HEAD")
+        self.action("implementer", "submit-update", 2, text="Resolved conflict", drafts=True)
+        self.assert_base_unchanged()
+        self.assertTrue(self.hub.items[2]["draft"])
+        self.assertIn("完整审核", self.hub.comments[2][-1]["body"])
+        self.action("lead", "release", 2, drafts=True, error="has not approved")
+        self.action("reviewer", "approve", 2, "--head", head, text="重新审核解决冲突的改动", drafts=True)
+        self.action("lead", "release", 2, drafts=True)
+        self.action("lead", "merge", 2, text="Merge", drafts=True, error="release checks have not passed")
+        self.hub.check_run(1, "Light check", "success")
+        self.hub.check_run(2, "Full check", "success")
+        self.action("lead", "merge", 2, text="Merge", drafts=True)
+        self.assertTrue(self.hub.merged)
+
+    def test_push_race_keeps_the_other_commit_and_the_update_request(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.git("rebase", "main")
+        self.race = self.hub.base_head
+        self.action("implementer", "submit-update", 2, text="Rebased", error="stale info")
+        self.assert_base_unchanged()
+        self.assertEqual(self.hub.head, self.hub.base_head)
+        self.assertEqual(self.hub.status(2), ["status:changes"])
+
+    def test_submit_identifies_a_remote_head_that_advanced_before_it_started(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.git("rebase", "main")
+        other_head = self.hub.base_head
+        self.git(f"--git-dir={self.remote}", "update-ref", "refs/heads/feat/topic", other_head)
+        self.hub.head = other_head
+        pushes = len(self.pushes)
+        written = self.hub.writes[:]
+
+        self.action("implementer", "submit-update", 2, text="Rebased", error="the remote branch advanced")
+        self.assertEqual(len(self.pushes), pushes)
+        self.assertEqual(self.hub.writes, written)
+        self.assertEqual(self.hub.head, other_head)
+
+    def test_another_review_round_cannot_reuse_an_old_update_request(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.action("implementer", "submit", 2, text="Ordinary review of the same head")
+        self.assertEqual(self.hub.status(2), ["status:review"])
+        self.hub.api("lead", "PUT", f"{BASE}/issues/2/labels", {"labels": ["status:changes"]})
+        self.git("rebase", "main")
+        pushes = len(self.pushes)
+
+        self.action("implementer", "submit-update", 2, text="Rebased", error="no active update authorization")
+        self.assertEqual(self.hub.head, self.initial_head)
+        self.assertEqual(len(self.pushes), pushes)
+
+    def test_regular_return_cannot_authorize_a_rewrite(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.action("lead", "return", 2, text="Regular revision")
+        self.git("rebase", "main")
+        self.action("implementer", "submit-update", 2, text="Rebased", error="no active update authorization")
+        self.action("implementer", "submit", 2, text="Rebased", error="git push")
+        self.assertEqual(self.hub.head, self.initial_head)
+        self.assertFalse(any(argument.startswith("--force") for command in self.pushes for argument in command))
+
+    def test_update_refuses_the_target_branch_before_writing(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.hub.head_ref = "main"
+        written = self.hub.writes[:]
+        self.action("lead", "request-update", 2, "--head", self.initial_head, error="must use a feature branch")
+        self.assertEqual(self.hub.writes, written)
+        self.assert_base_unchanged()
+
+    def test_update_retries_the_handoff_without_pushing_again(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.request_update()
+        self.assertEqual(len(self.hub.comments[2]), 1)
+        self.git("rebase", "main")
+        rebased = self.git("rev-parse", "HEAD")
+        with patch.object(self.act, "comment_once", side_effect=self.act.Refused("connection lost")):
+            self.action("implementer", "submit-update", 2, text="Rebased", error="connection lost")
+        self.assertEqual(self.hub.head, rebased)
+        self.assertEqual(self.hub.status(2), ["status:changes"])
+        pushes = len(self.pushes)
+        self.action("implementer", "submit-update", 2, text="Rebased")
+        self.assertEqual(len(self.pushes), pushes)
+        self.assertEqual(self.hub.status(2), ["status:review"])
+
+    def test_submit_rejects_a_rebase_onto_a_target_that_advanced_again(self):
+        self.open_reviewed()
+        self.advance_base()
+        self.request_update()
+        self.git("rebase", "main")
+        self.advance_base(filename="second-upstream.txt")
+        pushes = len(self.pushes)
+        self.action("implementer", "submit-update", 2, text="Rebased", error="fetch and rebase onto the current main")
+        self.assertEqual(self.hub.head, self.initial_head)
+        self.assertEqual(len(self.pushes), pushes)
+
+
+if __name__ == "__main__":
+    unittest.main()

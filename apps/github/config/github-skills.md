@@ -79,6 +79,7 @@
 ## revise-pr
 
 1. 读审核总结、行内意见和主管评论，逐条核对修改要求。
+   主管要求同步目标分支时，按 [同步目标分支](#update-base) 处理。
 2. 在 PR 分支上测试，以新提交修正，不改写已审核的提交。
 3. 写明每条意见的处理结果和验证结果，推送并再次送审。
 
@@ -126,6 +127,7 @@
 ### 判断要点
 
 - Issue 编号见 PR 正文的 `Closes #N`。复审先读前一轮结论、主管的要求及实现者回复，再核对当前提交。
+- 对已同步目标分支的 PR，按 [同步目标分支](#update-base) 核对差异和审核范围。
 - 使用单独工作树保护运行监听的检出。审核者不改代码。用完后按本节命令清理。
 - 应用代码或协议用例有变动时，核对变异测试的范围、基线与存活变体。需要复核时，在单独工作树运行同一命令。能改变业务结果的存活变体应补对应测试，等价变体记录理由。
 - 只有会造成错误结果、违反约定或缺少必要测试的问题才要求修改，其他意见注明为建议。
@@ -163,6 +165,39 @@
 - 审核和检查通过、线程已解决、改动在 Issue 范围内且已取得适用授权时，直接合并，无需再等确认。
 - 改动需要 [维护者授权](#create-issue)，且 Issue 或会话中还没有维护者的明确同意时，先问再合并。
 - 合并中途出错时可重试同一命令，脚本会跳过已完成的部分。
+- 合并提示落后于目标分支时，按 [同步目标分支](#update-base) 交回实现者。
+
+## update-base
+
+1. 主管核对 PR 已审核、当前头提交为 `SHA`，并确认它落后于目标分支后发出更新请求。草稿放行启用时，命令会先恢复草稿，再交回实现者。
+
+   `agent-control apps run github act lead request-update N --head SHA --repo REPO`
+
+2. 实现者在 PR 的功能分支核对当前提交与请求记录一致。拉取目标分支 `BASE` 后重放已审核的提交。这些 Git 命令和审核者的本地差异检查沿用会话审批。遇到冲突时按原需求解决，解决后测试、提交并再次送审。
+
+   ```sh
+   git fetch origin BASE
+   git rebase FETCH_HEAD
+   ```
+
+   `agent-control apps run github act implementer submit-update N --body-file FILE --repo REPO`
+
+   命令根据目标分支的当前引用核对变基，只更新该 PR 的功能分支。远程头提交必须仍与主管授权的提交一致。若别人已推送新提交，先核对新提交，再由主管安排审核。启用草稿放行时，更新后的 PR 保持草稿。
+
+   解决冲突时需要向主管提问，用普通 `comment`，同步授权继续有效。若已用 `block`，主管解除阻塞并恢复 `status:changes` 后，需要重新申请授权。先保留本地工作，将功能分支恢复到请求中的原头，然后用普通 `submit` 送审。重新批准并放行后，由主管再次申请同步。
+
+3. 审核者从送审评论取得四个提交号。原头已不在功能分支时，仍可按完整提交号从 `origin` 拉取。用目标分支名替换 `BASE`，确认 `FETCH_HEAD` 等于 `NEW_BASE`，并确认 `OLD_BASE` 是 `NEW_BASE` 的祖先。再比较两组 Git 文件差异的路径、类型和文件对象，记录证据及实际验证命令。
+
+   ```sh
+   git fetch origin OLD_BASE OLD_HEAD NEW_BASE NEW_HEAD
+   git fetch origin BASE
+   git rev-parse FETCH_HEAD
+   git --no-replace-objects merge-base --is-ancestor OLD_BASE NEW_BASE
+   git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r OLD_BASE OLD_HEAD
+   git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r NEW_BASE NEW_HEAD
+   ```
+
+   用送审评论里的原批准链接核对审核时间和正文，确认同期审核实际批准的是 `OLD_HEAD`。GitHub 可能会把旧批准的 `commit_id` 改挂到新提交。确认基准和批准、且两组差异一致时，可核对同步和测试后为新提交重新批准。目标分支又前进时，把同步事项交给主管；差异不一致或证据无法还原时，完整审核新提交。主管按 GitHub 时间线核对批准发生在本轮送审及最近一次头提交改写之后，再放行和合并。启用草稿放行时，新头的必需检查须由本次放行后新触发的运行报告。
 
 ## follow-stalled-work
 

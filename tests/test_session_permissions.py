@@ -47,18 +47,30 @@ class SessionPermissionsTest(unittest.TestCase):
     def test_new_skill_commands_need_an_explicit_policy(self):
         skill = (CONFIG / "github-skills.md").read_text()
         self.assertEqual(self.unclassified_skill_commands(skill), [])
-        addition = "\n```sh\ngit fetch origin main && gh repo view\n```\n\n`printf status`\n"
-        self.assertEqual(self.unclassified_skill_commands(skill + addition), ["gh repo view", "printf status"])
+        addition = ("\n```sh\ngit fetch origin main && gh repo view\n"
+                    "git rebase --exec 'printf marker' FETCH_HEAD\n"
+                    "git --no-replace-objects diff-tree --ext-diff OLD_BASE OLD_HEAD\n```\n\n`printf status`\n")
+        self.assertEqual(self.unclassified_skill_commands(skill + addition), [
+            "gh repo view", "git rebase --exec 'printf marker' FETCH_HEAD",
+            "git --no-replace-objects diff-tree --ext-diff OLD_BASE OLD_HEAD", "printf status",
+        ])
 
     def unclassified_skill_commands(self, skill):
         # Normal role commands use the examples. Local Git review commands keep normal approval.
         prefixes = (f"{APPLICATION} act ", "git fetch origin ",
                     "git worktree add --detach ", "git worktree remove ")
+        local_updates = {
+            "git rebase FETCH_HEAD",
+            "git rev-parse FETCH_HEAD",
+            "git --no-replace-objects merge-base --is-ancestor OLD_BASE NEW_BASE",
+            "git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r OLD_BASE OLD_HEAD",
+            "git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r NEW_BASE NEW_HEAD",
+        }
         examples = re.findall(r"^ *```(?:sh|bash|zsh|shell)?[ \t]*\n(.*?)^ *``` *$"
                               r"|`([a-z./][^`\s]*[ \t]+[^`\n]+)`", skill, re.M | re.S)
         return [command for fenced, standalone in examples
                 for part in re.split(r"\n|[;&|]+", fenced or standalone)
-                if (command := part.strip()) and not command.startswith(("#", *prefixes))]
+                if (command := part.strip()) and not command.startswith(("#", *prefixes)) and command not in local_updates]
 
     def test_claude_rules_match_the_selected_role_and_keep_workflow_actions_under_approval(self):
         config = json.loads((CONFIG / "claude-code-example.json").read_text())

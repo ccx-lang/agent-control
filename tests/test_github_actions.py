@@ -36,6 +36,7 @@ class FakeGitHub:
         self.merged = False
         self.comments = {1: [], 2: []}
         self.reviews = []
+        self.timeline = []
         self.threads = []
         self.checks = []
         self.commit_status = {"total_count": 0, "state": "pending"}
@@ -45,6 +46,10 @@ class FakeGitHub:
 
     def status(self, number):
         return [label["name"] for label in self.items[number]["labels"] if label["name"].startswith("status:")]
+
+    def event(self, name, **fields):
+        self.timeline.append({"id": len(self.timeline) + 20, "event": name,
+                              "created_at": "2026-12-31T00:00:02Z", **fields})
 
     def api(self, role, method, path, body=None):
         path = path.split("?")[0]
@@ -57,6 +62,8 @@ class FakeGitHub:
             return {"default_branch": "main"}
         if (method, path) == ("GET", "/issues"):
             return [item for item in self.items.values() if item["state"] == "open"]
+        if (method, path) == ("GET", "/issues/2/timeline"):
+            return self.timeline
         if (method, path) == ("POST", "/issues"):
             self.items[3] = {**self.items[1], "number": 3, "labels": [{"name": name} for name in body.get("labels", [])]}
             return self.items[3]
@@ -71,6 +78,10 @@ class FakeGitHub:
             item.update(body or {})
             return item
         if match := re.fullmatch(r"/issues/(\d+)/labels", path):
+            if match[1] == "2":
+                previous = {entry["name"] for entry in self.items[2]["labels"]}
+                for label in set(body["labels"]) - previous:
+                    self.event("labeled", label={"name": label})
             self.items[int(match[1])]["labels"] = [{"name": name} for name in body["labels"]]
             return None
         if method == "DELETE" and (match := re.fullmatch(r"/issues/(\d+)/labels/status%3Aready", path)):
@@ -81,7 +92,10 @@ class FakeGitHub:
             comments = self.comments[int(match[1])]
             if method == "GET":
                 return comments
-            return comments.append({"user": {"login": bot(role)}, "body": body["body"]})
+            entry = {"user": {"login": bot(role)}, "body": body["body"]}
+            if match[1] == "2":
+                self.event("commented", **entry)
+            return comments.append(entry)
         if path == "/pulls/2":
             if method == "PATCH":
                 self.items[2].update(body)
@@ -112,8 +126,10 @@ class FakeGitHub:
                 "head": {"sha": self.head, "ref": "feat/topic", "repo": {"full_name": REPO.title()}}}
 
     def review(self, role, state, commit):
-        self.reviews.append({"user": {"login": bot(role) if role in {"lead", "reviewer"} else role},
-                             "state": state, "commit_id": commit})
+        entry = {"id": len(self.reviews) + 500, "user": {"login": bot(role) if role in {"lead", "reviewer"} else role},
+                 "state": state, "commit_id": commit, "submitted_at": "2026-12-31T00:00:02Z"}
+        self.reviews.append(entry)
+        self.event("reviewed", **{**entry, "state": state.lower()})
 
     def graphql(self, role, body):
         if "mutation" in body["query"]:
