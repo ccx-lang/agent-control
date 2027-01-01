@@ -184,14 +184,18 @@
 
    命令根据目标分支的当前引用核对变基，只更新该 PR 的功能分支。远程头提交必须仍与主管授权的提交一致。若别人已推送新提交，先核对新提交，再由主管安排审核。启用草稿放行时，更新后的 PR 保持草稿。
 
-3. 审核者核对送审评论中的原头提交、原比较基准、新头提交和新比较基准。比较两组 Git 文件差异的路径、类型和文件对象，记录证据及实际验证命令。下例中的四个提交取自送审评论。
+3. 审核者从送审评论取得四个提交号。原头已不在功能分支时，仍可按完整提交号从 `origin` 拉取。用目标分支名替换 `BASE`，确认 `FETCH_HEAD` 等于 `NEW_BASE`，并确认 `OLD_BASE` 是 `NEW_BASE` 的祖先。再比较两组 Git 文件差异的路径、类型和文件对象，记录证据及实际验证命令。
 
    ```sh
+   git fetch origin OLD_BASE OLD_HEAD NEW_BASE NEW_HEAD
+   git fetch origin BASE
+   git rev-parse FETCH_HEAD
+   git --no-replace-objects merge-base --is-ancestor OLD_BASE NEW_BASE
    git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r OLD_BASE OLD_HEAD
    git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r NEW_BASE NEW_HEAD
    ```
 
-   两组差异一致，且原头提交已有批准时，可复核这次同步和测试后为新提交重新批准。差异不一致或证据无法还原时，完整审核新提交。主管收到新批准后再放行和合并。启用草稿放行时，新头的必需检查须由本次放行后新触发的运行报告。
+   用送审评论里的原批准链接核对审核时间和正文，确认同期审核实际批准的是 `OLD_HEAD`。GitHub 可能会把旧批准的 `commit_id` 改挂到新提交。确认基准和批准、且两组差异一致时，可核对同步和测试后为新提交重新批准。目标分支又前进时，把同步事项交给主管；差异不一致或证据无法还原时，完整审核新提交。主管按 GitHub 时间线核对批准发生在本轮送审及最近一次头提交改写之后，再放行和合并。启用草稿放行时，新头的必需检查须由本次放行后新触发的运行报告。
 
 ## follow-stalled-work
 

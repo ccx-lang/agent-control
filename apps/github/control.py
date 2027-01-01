@@ -18,13 +18,13 @@ if __package__:
     from . import draft_release, idle
     from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
     from .github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
-                             awaiting_stop, closed_issues, environment, login, tool)
+                             awaiting_stop, closed_issues, environment, login, review_boundary, tool)
     from .webhook import read_signal, signal_path
 else:
     import idle
     from comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
     from github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
-                            awaiting_stop, closed_issues, environment, login)
+                            awaiting_stop, closed_issues, environment, login, review_boundary)
     from webhook import read_signal, signal_path
 
 
@@ -100,6 +100,9 @@ def verdict(timeline, round_start, head, reviewer):
     # Timeline order distinguishes a review from a new round in the same second.
     start = next(index for index, entry in enumerate(timeline) if entry is round_start)
     for entry in timeline[start + 1:]:
+        if review_boundary(entry):
+            result = None
+            continue
         if entry.get("event") != "reviewed" or entry.get("commit_id") != head or author(entry) != reviewer:
             continue
         state = (entry.get("state") or "").upper()

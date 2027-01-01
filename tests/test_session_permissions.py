@@ -61,6 +61,8 @@ class SessionPermissionsTest(unittest.TestCase):
                     "git worktree add --detach ", "git worktree remove ")
         local_updates = {
             "git rebase FETCH_HEAD",
+            "git rev-parse FETCH_HEAD",
+            "git --no-replace-objects merge-base --is-ancestor OLD_BASE NEW_BASE",
             "git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r OLD_BASE OLD_HEAD",
             "git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r NEW_BASE NEW_HEAD",
         }

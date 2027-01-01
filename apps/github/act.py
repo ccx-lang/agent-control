@@ -20,10 +20,10 @@ try:
     if __package__:
         from . import draft_release
         from .github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
-                                 login, tool, verify_checkout, withdrawal_label)
+                                 login, review_boundary, tool, verify_checkout, withdrawal_label)
     else:
         from github_app import (HANDOFF_MARKER, REPO, awaiting_stop, closed_issues, environment, git_environment,
-                                login, verify_checkout, withdrawal_label)
+                                login, review_boundary, verify_checkout, withdrawal_label)
 except ValueError as error:
     if __name__ == "__main__":
         sys.exit(f"act: {error}")
@@ -154,14 +154,20 @@ def handoff_text(text):
     return f"{text}\n\n{HANDOFF_MARKER}"
 
 
-def require_approval(args, raw, *, since=None):
+def require_approval(args, raw, *, timeline=None):
     reviews = [review for review in api(args.role, "GET", f"repos/{REPO}/pulls/{args.number}/reviews?per_page=100")
                if (review.get("user") or {}).get("login") == login("reviewer") and review["commit_id"] == raw["head"]
                and review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}]
     require(reviews and reviews[-1]["state"] == "APPROVED",
             f"{login('reviewer')} has not approved the current head {raw['head'][:10]}")
-    require(since is None or (reviews[-1].get("submitted_at") or "") >= since,
-            "the current review round needs a new approval")
+    approval = reviews[-1]["id"]
+    # GitHub can move an old review's commit_id to the new head after a rebase.
+    for event in reversed(timeline if timeline is not None else timeline_for(args)):
+        if review_boundary(event):
+            break
+        if event.get("event") == "reviewed" and event.get("id") == approval:
+            return approval
+    raise Refused("the current review round needs a new approval")
 
 
 def open_threads(args, *, merging=None):
@@ -414,6 +420,9 @@ def authorized_update(args, raw):
             if (isinstance(request, dict) and (request.get("base"), request.get("branch")) == (raw["base"], raw["branch"])
                     and all(isinstance(request.get(field), str) and COMMIT_SHA.fullmatch(request[field])
                             for field in ("head", "old_base"))):
+                approval = request.get("approval")
+                require(approval is None or (type(approval) is int and approval > 0),
+                        "the update request has an invalid prior approval ID")
                 return request
         break
     raise Refused("no active update authorization from the lead for this PR")
@@ -426,13 +435,14 @@ def request_update(args):
     if raw["status"] == "status:changes":
         require(authorized_update(args, raw)["head"] == args.head, "the authorized head has changed")
         return args.number, "status:changes"
-    require_approval(args, raw)
+    approval = require_approval(args, raw)
     base_head = target_head(args, raw["base"])
     comparison = api(args.role, "GET", f"repos/{REPO}/compare/{base_head}...{raw['head']}")
     require(comparison["behind_by"] > 0, f"the PR already contains {raw['base']}")
     old_base = comparison["merge_base_commit"]["sha"]
     require(COMMIT_SHA.fullmatch(old_base), "GitHub did not report the common ancestor")
-    request = {"head": raw["head"], "old_base": old_base, "base": raw["base"], "branch": raw["branch"]}
+    request = {"head": raw["head"], "old_base": old_base, "base": raw["base"], "branch": raw["branch"],
+               "approval": approval}
     if args.release_timeout:
         set_draft(args, raw, True)
     comment_once(args, f"请将已审核的提交 `{raw['head']}` 同步到目标分支 `{raw['base']}`，并用 `submit-update` 送审。"
@@ -467,9 +477,12 @@ def submit_update(args):
     current = pull(args, "status:changes")
     require((current["head"], current["base"], current["branch"]) == (head, raw["base"], branch),
             "the PR changed during the update; check the new head and target branch")
+    approval = request.get("approval")
+    previous_review = (f"\n- [原批准](https://github.com/{REPO}/pull/{args.number}#pullrequestreview-{approval})"
+                       if approval else "")
     comment_once(args, f"目标分支同步送审。{result}\n\n"
                  f"- 原头提交 `{before}`，比较基准 `{old_base}`\n"
-                 f"- 新头提交 `{head}`，比较基准 `{base_head}`\n\n{text}")
+                 f"- 新头提交 `{head}`，比较基准 `{base_head}`{previous_review}\n\n{text}")
     set_status(args, current, "status:review")
     return args.number, "status:review"
 
@@ -477,9 +490,8 @@ def submit_update(args):
 def release(args):
     statuses = ("status:review", "status:approved") if args.release_timeout else ("status:review",)
     raw = pull(args, *statuses)
-    since = None
+    timeline = timeline_for(args)
     if args.release_timeout:
-        timeline = timeline_for(args)
         if raw["status"] == "status:approved" and not raw["draft"]:
             require(draft_release.released(timeline, login("lead"), raw["head"], raw["base"]) is not None,
                     "no release recorded for the current head; return the PR before releasing it again")
@@ -487,9 +499,7 @@ def release(args):
         require(raw["draft"], "the PR is already ready; return it to draft before releasing")
         cycle = draft_release.review_round(timeline)
         require(cycle is not None, "GitHub has not reported the review label yet; retry")
-        label = next(row for row in timeline if row.get("event") == "labeled" and row["id"] == cycle)
-        since = label["created_at"]
-    require_approval(args, raw, since=since)
+    require_approval(args, raw, timeline=timeline)
     # The approval confirms the reviewer's own threads. Threads of other people stay open.
     for thread, by_reviewer, _ in open_threads(args):
         if by_reviewer:
@@ -528,12 +538,13 @@ def merge(args):
                 f"#{args.number} is already merged and cleaned up")
     else:
         raw = pull(args, "status:approved")
-        require_approval(args, raw)
+        timeline = timeline_for(args)
+        require_approval(args, raw, timeline=timeline)
         blocking = [url for _, _, url in open_threads(args, merging=raw)]
         require(not blocking, f"unresolved review threads: {', '.join(blocking)}")
         if args.release_timeout:
             require(not raw["draft"], "the PR is still a draft; release it before merging")
-            gate = draft_release.inspect_release(raw, timeline_for(args), login("lead"),
+            gate = draft_release.inspect_release(raw, timeline, login("lead"),
                                                  draft_release.reader(REPO, args.role), time.time(), args.release_timeout)
             details = sorted({name for field in ("missing", "running", "failed") for name in gate.get(field, [])})
             suffix = f" ({', '.join(details)})" if details else ""

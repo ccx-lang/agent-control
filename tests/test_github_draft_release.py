@@ -491,24 +491,12 @@ class DraftGitHub(FakeGitHub):
     def __init__(self):
         super().__init__()
         self.local = self.head
-        self.timeline = []
         self.runs = {}
         self.closing_checks = [{"context": "Light check"}, {"context": "Full check"}]
         self.fail_ready = False
 
-    def event(self, name, **fields):
-        event = {"id": len(self.timeline) + 20, "event": name, "created_at": "2026-12-31T00:00:02Z", **fields}
-        self.timeline.append(event)
-
     def api(self, role, method, path, body=None):
         endpoint = path.split("?")[0].removeprefix(BASE)
-        if (method, endpoint) == ("GET", "/issues/2/timeline"):
-            return self.timeline
-        if (method, endpoint) == ("PUT", "/issues/2/labels"):
-            for label in set(body["labels"]) - {entry["name"] for entry in self.items[2]["labels"]}:
-                self.event("labeled", label={"name": label})
-        if (method, endpoint) == ("POST", "/issues/2/comments"):
-            self.event("commented", user={"login": bot(role)}, body=body["body"])
         result = super().api(role, method, path, body)
         if (method, endpoint) == ("POST", "/pulls"):
             self.items[2].update(draft=body.get("draft", False), node_id="fixture-pull")
@@ -516,10 +504,6 @@ class DraftGitHub(FakeGitHub):
         if (method, endpoint) == ("PUT", "/pulls/2/merge"):
             return {"merged": True}
         return result
-
-    def review(self, role, state, commit):
-        super().review(role, state, commit)
-        self.reviews[-1]["submitted_at"] = "2026-12-31T00:00:02Z"
 
     def graphql(self, role, body):
         document = body["query"]

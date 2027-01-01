@@ -40,6 +40,12 @@ def closed_issues(body):
     return [int(number) for number in CLOSES.findall((body or "").replace("\r", ""))]
 
 
+def review_boundary(entry):
+    event = entry.get("event")
+    return (event in {"head_ref_force_pushed", "reopened"}
+            or (event == "labeled" and (entry.get("label") or {}).get("name") == "status:review"))
+
+
 def valid_slug(value):
     return isinstance(value, str) and bool(APP_SLUG.fullmatch(value))
 

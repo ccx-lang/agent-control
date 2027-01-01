@@ -155,11 +155,24 @@ class UpdateBaseTest(unittest.TestCase):
         self.assertIn(self.initial_head, note)
         self.assertIn(rebased, note)
         self.assertIn("差异一致", note)
-        self.action("lead", "release", 2, error="has not approved")
+        self.assertIn(f"https://github.com/{REPO}/pull/2#pullrequestreview-{self.hub.reviews[0]['id']}", note)
+        # GitHub can assign the new commit to the old approval after a rebase.
+        self.hub.reviews[-1]["commit_id"] = rebased
+        next(row for row in self.hub.timeline if row["event"] == "reviewed")["commit_id"] = rebased
+        self.action("lead", "release", 2, error="the current review round needs a new approval")
         self.action("reviewer", "approve", 2, "--head", rebased, text="已复核前后差异")
         self.action("lead", "release", 2)
         self.action("lead", "merge", 2, text="Merge")
         self.assertTrue(self.hub.merged)
+
+    def test_merge_does_not_use_an_approval_from_before_a_head_rewrite(self):
+        self.open_reviewed()
+        self.hub.head = self.commit("topic.txt", "Changed after review\n")
+        self.hub.reviews[-1]["commit_id"] = self.hub.head
+        next(row for row in self.hub.timeline if row["event"] == "reviewed")["commit_id"] = self.hub.head
+        self.hub.event("head_ref_force_pushed", commit_id=self.hub.head)
+        self.action("lead", "merge", 2, text="Merge", error="the current review round needs a new approval")
+        self.assertFalse(self.hub.merged)
 
     def test_conflict_has_to_be_resolved_and_a_changed_patch_goes_to_full_review(self):
         self.open_reviewed(draft=True)
