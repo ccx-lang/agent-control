@@ -14,7 +14,8 @@ REQUEST_TIMEOUT = 12
 QUERY_TIMEOUT = 90
 TRANSIENT = re.compile(
     r"\beof\b|connection (?:reset|closed|refused|aborted|interrupted)|broken pipe|"
-    r"timeout|timed out|temporary failure|temporarily unavailable",
+    r"timeout|timed out|temporary failure|temporarily unavailable|no such host|"
+    r"network is unreachable|no route to host|http2: client connection lost|error connecting to api\.github\.com",
     re.IGNORECASE,
 )
 NEXT_PAGE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
@@ -83,27 +84,32 @@ class PollReads:
     def read(self, command, path, environment, *, silent=False, deadline=None):
         if deadline is None:
             deadline = time.monotonic() + QUERY_TIMEOUT
+        request_timeout = REQUEST_TIMEOUT
         for attempt in range(ATTEMPTS):
             try:
-                return self.read_once(command, path, environment, silent=silent, deadline=deadline)
+                return self.read_once(command, path, environment, silent=silent, deadline=deadline,
+                                      request_timeout=request_timeout)
+            except subprocess.TimeoutExpired:
+                if attempt == ATTEMPTS - 1 or time.monotonic() >= deadline:
+                    raise ReadError(f"GitHub GET {path}: request timed out") from None
+                # A large page on a slow connection can use the rest of the original query budget.
+                request_timeout = QUERY_TIMEOUT
             except ReadError as error:
                 if not error.retry or attempt == ATTEMPTS - 1:
                     raise
             time.sleep(min(0.25 * 2 ** attempt, max(0, deadline - time.monotonic())))
 
-    def read_once(self, command, path, environment, *, silent, deadline):
+    def read_once(self, command, path, environment, *, silent, deadline, request_timeout):
         with self.lock:
             if time.monotonic() < self.resume_at:
                 raise RateLimited(self.rate_error)
-            timeout = min(REQUEST_TIMEOUT, deadline - time.monotonic())
+            timeout = min(request_timeout, deadline - time.monotonic())
             if timeout <= 0:
                 raise ReadError(f"GitHub GET {path}: query exceeded {QUERY_TIMEOUT} seconds")
             flags = ["--silent", "--header", "Cache-Control: no-cache"] if silent else []
             try:
                 result = subprocess.run([command, "api", "--method", "GET", "--include", *flags, path],
                                         capture_output=True, text=True, timeout=timeout, env=environment())
-            except subprocess.TimeoutExpired:
-                raise ReadError(f"GitHub GET {path}: request timed out", retry=True) from None
             except OSError as error:
                 transient = isinstance(error, (ConnectionError, TimeoutError)) or TRANSIENT.search(str(error)) is not None
                 raise ReadError(f"GitHub GET {path}: {error}", retry=transient) from error
@@ -118,7 +124,8 @@ class PollReads:
                 if result.returncode:
                     raise RateLimited(self.rate_error, status=status)
             if result.returncode:
-                retry = status in {500, 502, 503, 504} or (status is None and TRANSIENT.search(error) is not None)
+                transport_error = status is None or 200 <= status < 300
+                retry = status in {500, 502, 503, 504} or (transport_error and TRANSIENT.search(error) is not None)
                 raise ReadError(f"GitHub GET {path}: {error or f'HTTP {status}'}", status=status, retry=retry)
             if status is None:
                 raise ReadError(f"GitHub GET {path}: missing HTTP response headers")

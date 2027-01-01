@@ -19,6 +19,7 @@ from unittest.mock import patch
 from agent_control import Event as GitHubEvent
 from agent_control import SourceResult
 from agent_control._apps.github import entry, github_app
+from agent_control._apps.github.poll_reads import PollReads
 from agent_control.cli import main, replay
 from agent_control.engine import decide, make_notice, task_id
 from agent_control.runner import flush_notices, run
@@ -176,6 +177,61 @@ class GitHubConfigurationTest(unittest.TestCase):
             self.assertTrue(invocation.kwargs["capture_output"])
             self.assertTrue(invocation.kwargs["text"])
 
+    def test_read_retries_a_connection_interrupted_after_response_headers(self):
+        path = f"repos/{DEFAULT_REPO}/issues?per_page=100"
+        for error in ("unexpected EOF", "connection reset by peer"):
+            with self.subTest(error=error):
+                replies = [
+                    subprocess.CompletedProcess([], 1, 'HTTP/2.0 200 OK\n\n[{"number":', error),
+                    subprocess.CompletedProcess([], 0, 'HTTP/2.0 200 OK\n\n[{"number":88}]', ""),
+                ]
+                with patch("subprocess.run", side_effect=replies) as transport, patch("time.sleep"):
+                    self.assertEqual(PollReads().query("gh", path, dict, paginate=True), [{"number": 88}])
+                self.assertEqual([call.args[0][-1] for call in transport.call_args_list], [path, path])
+
+    def test_read_retries_common_network_failures_and_keeps_http_rejections(self):
+        path = f"repos/{DEFAULT_REPO}/issues?per_page=100"
+        errors = ("no such host", "network is unreachable", "no route to host", "http2: client connection lost",
+                  "error connecting to api.github.com")
+        for error in errors:
+            with self.subTest(error=error):
+                replies = [
+                    subprocess.CompletedProcess([], 1, "", error),
+                    subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\n\n[]", ""),
+                ]
+                with patch("subprocess.run", side_effect=replies) as transport, patch("time.sleep"):
+                    self.assertEqual(PollReads().query("gh", path, dict, paginate=True), [])
+                self.assertEqual(transport.call_count, 2)
+        for status in (403, 404):
+            with self.subTest(status=status):
+                rejection = subprocess.CompletedProcess([], 1, f"HTTP/2.0 {status}\n\n{{}}", "unexpected EOF")
+                with patch("subprocess.run", return_value=rejection) as transport:
+                    with self.assertRaisesRegex(RuntimeError, "unexpected EOF"):
+                        PollReads().query("gh", path, dict, paginate=True)
+                self.assertEqual(transport.call_count, 1)
+
+    def test_slow_page_can_use_the_remaining_query_time_after_a_timeout(self):
+        elapsed = [0.0]
+        timeouts = []
+        path = f"repos/{DEFAULT_REPO}/issues?per_page=100"
+
+        def request(command, *, timeout, **kwargs):
+            timeouts.append(timeout)
+            elapsed[0] += min(timeout, 45)
+            if timeout < 45:
+                raise subprocess.TimeoutExpired(command, timeout)
+            return subprocess.CompletedProcess(command, 0, 'HTTP/2.0 200 OK\n\n[{"number":88}]', "")
+
+        def delay(seconds):
+            elapsed[0] += seconds
+
+        with patch("subprocess.run", side_effect=request), patch("time.monotonic", side_effect=lambda: elapsed[0]), \
+                patch("time.sleep", side_effect=delay):
+            self.assertEqual(PollReads().query("gh", path, dict, paginate=True), [{"number": 88}])
+        self.assertEqual(len(timeouts), 2)
+        self.assertGreater(timeouts[1], timeouts[0])
+        self.assertLess(sum(timeouts), 90)
+
     def test_intermittent_request_failures_still_deliver_a_complete_snapshot(self):
         app, collect = self.load(role="implementer")
         app.controller.sources.pop("github-comments")
@@ -194,7 +250,8 @@ class GitHubConfigurationTest(unittest.TestCase):
             path = command[-1]
             if random.random() < 0.3:
                 failures.append(path)
-                return subprocess.CompletedProcess(command, 1, "", "Get remote resource: unexpected EOF")
+                partial = "HTTP/2.0 200 OK\n\n[" if "--include" in command else ""
+                return subprocess.CompletedProcess(command, 1, partial, "Get remote resource: unexpected EOF")
             body = fixture(path)
             reply = json.dumps([body]) if "--slurp" in command else "HTTP/2.0 200 OK\n\n" + json.dumps(body)
             return subprocess.CompletedProcess(command, 0, reply, "")
