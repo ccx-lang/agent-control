@@ -229,7 +229,8 @@ def main(argv):
         print(json.dumps(report, sort_keys=True))
         return 0
     if args.mode in {"deploy", "status"}:
-        from .deployment import Deployment, installed_runtime, matches_runtime, publication_next_action
+        from .deployment import (Deployment, installed_runtime, matches_runtime, publication_next_action,
+                                 runtime_mismatch, use_equivalent_runtime)
 
         entry = import_module(f"{BUNDLED_APPLICATIONS}.{args.app}.entry")
         publication = getattr(entry, "publication", None)
@@ -237,14 +238,33 @@ def main(argv):
             raise ValueError(f"{args.app}: this application does not define a publication source")
         source = publication(Path.cwd())
         deployment = Deployment(args.app, source.target, Path.cwd())
+        running = installed_runtime(metadata["version"])
         if args.mode == "deploy":
-            report = deployment.deploy(source, args.branch, expected_commit=args.expect_commit)
+            validate_candidate = getattr(entry, "validate_candidate", None)
+            validate = None
+            if validate_candidate is not None:
+                project = Path.cwd()
+
+                def validate(directory, record):
+                    try:
+                        validate_candidate(directory, project, offline=True)
+                    except (OSError, ValueError) as error:
+                        required = record.copy()
+                        try:
+                            use_equivalent_runtime(required, source, running)
+                        except (OSError, ValueError):
+                            # If equivalence cannot be checked, the published pin is still available.
+                            required = record
+                        if matches_runtime(required, running):
+                            raise
+                        raise ValueError(f"{error}\n{runtime_mismatch(required, running)}") from error
+
+            report = deployment.deploy(source, args.branch, expected_commit=args.expect_commit, validate=validate)
         elif deployment.configuration.is_symlink():
             with deployment.locked():
                 report = deployment.status()
         else:
             report = {"app": args.app, "target": source.target, "configuration": None}
-        running = installed_runtime(metadata["version"])
         status = {**report, "installed": running, "matches": matches_runtime(report, running)}
         if args.mode == "status" and running["runtime_commit"]:
             if action := publication_next_action(report, source, running):

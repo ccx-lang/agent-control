@@ -892,18 +892,87 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.git("push", "-q", str(self.remote), "main")
         self.assertEqual(source.latest(), ("main", self.git("rev-parse", "HEAD")))
 
-    def test_deployed_workflow_refuses_a_skill_outside_its_publication(self):
+    def test_deploy_refuses_a_skill_outside_its_publication(self):
         guide = self.config / "implementer.md"
         guide.write_text(guide.read_text().replace("@github-skills.md#", "@../unpublished.md#"))
         self.git("add", ".agent-control/github/implementer.md")
         self.git("commit", "-qm", "Publish an out-of-directory Skill reference")
         self.git("push", "-q", str(self.remote), "main")
-        self.deploy()
-        from agent_control import deployment
-        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)):
-            code, _, err = self.invoke("run", "github", "role", "implementer", "check")
+        code, _, err = self.invoke("deploy", "github")
         self.assertEqual(code, 2, err)
         self.assertIn("publish the referenced file inside", err)
+        self.assertNotIn("example/fixture", err)
+
+    def test_deploy_reports_the_pinned_runtime_when_an_old_validator_rejects_it(self):
+        from agent_control import deployment
+
+        workflow = self.config / "lead.md"
+        workflow.write_text(workflow.read_text().replace("- needs: github\n", "- needs: github, github-future\n", 1))
+        commit = self.publish_files("Use a source that requires the pinned program", "lead.md")
+        with patch.object(deployment, "installed_source", return_value=(URL, "b" * 40)):
+            code, out, err = self.invoke("deploy", "github")
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn("unknown sources: github-future", err)
+        self.assertIn(f"deployment {commit} needs framework {__version__} and app {self.version} from {RUNTIME_COMMIT}", err)
+        self.assertIn(f"uv tool install --reinstall git+{URL}@{RUNTIME_COMMIT}", err)
+        self.assertNotIn("example/fixture", err)
+        code, out, err = self.invoke("status", "github")
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(json.loads(out)["configuration"])
+
+    def test_reference_section_is_checked_in_preview_offline_tests_and_deploy(self):
+        deployed = self.deploy()
+        self.write_config("apps.json", PROJECT)
+        workflow = self.config / "reviewer.md"
+        workflow.write_text(workflow.read_text().replace("@github-skills.md#review-pr", "@github-skills.md#不存在"))
+        for command in (("run", "github", "--preview", "role", "reviewer", "check"),
+                        ("run", "github", "--preview", "test")):
+            with self.subTest(command=command):
+                code, _, err = self.invoke(*command)
+                self.assertEqual(code, 2, err)
+                for detail in ("reviewer.md", "审核 PR", "@github-skills.md#不存在"):
+                    self.assertIn(detail, err)
+        self.git("add", ".agent-control/github/reviewer.md")
+        self.git("commit", "-qm", "Publish missing Skill section")
+        self.git("push", "-q", str(self.remote), "main")
+        from agent_control import deployment
+        for installed in (RUNTIME_COMMIT, "b" * 40):
+            with self.subTest(installed=installed), patch.object(deployment, "installed_source", return_value=(URL, installed)):
+                code, _, err = self.invoke("deploy", "github")
+                self.assertEqual(code, 2, err)
+                for detail in ("reviewer.md", "审核 PR", "@github-skills.md#不存在"):
+                    self.assertIn(detail, err)
+                self.assertEqual("uv tool install" in err, installed != RUNTIME_COMMIT)
+        _, out, err = self.invoke("status", "github")
+        self.assertEqual(json.loads(out)["commit"], deployed["commit"], err)
+
+    def test_invalid_reference_update_keeps_the_running_configuration_and_records_the_reason(self):
+        deployed = self.deploy()
+        skill = self.config / "github-skills.md"
+        skill.write_text(skill.read_text().replace("## review-pr\n", "## renamed-review\n"))
+        self.git("add", ".agent-control/github/github-skills.md")
+        self.git("commit", "-qm", "Rename referenced Skill section")
+        self.git("push", "-q", str(self.remote), "main")
+
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        state = self.root / "wait.sqlite3"
+        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                patch.object(entry, "validate_publication", lambda directory, project, python=None:
+                             entry.validate_candidate(directory, project)), \
+                patch.multiple(control, github=GitHubFixture(REPO), github_time=lambda: 0):
+            code, out, err = self.invoke("run", "github", "role", "implementer", "wait", "--timeout", "5",
+                                         "--state", str(state))
+        self.assertEqual(code, 0, out + err)
+        notice = json.loads(out)
+        running, task, _, _ = Store(state).deployment_update()
+        self.assertEqual(notice["task"], task["id"])
+        self.assertEqual(task["data"]["action"], "invalid")
+        for detail in ("reviewer.md", "审核 PR", "@github-skills.md#review-pr"):
+            self.assertIn(detail, task["data"]["error"])
+        self.assertEqual(running["commit"], deployed["commit"])
+        self.assertEqual(deployment.Deployment("github", REPO).role_status("implementer")["commit"], deployed["commit"])
 
     def test_worktree_configuration_requires_explicit_preview(self):
         (self.config / "apps.json").write_text(json.dumps(PROJECT))

@@ -5,6 +5,7 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+from shutil import copytree
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -22,10 +23,8 @@ class GitHubSetupTest(unittest.TestCase):
         self.root = Path(temporary.name)
         self.project = self.root / "project"
         self.config = self.project / ".agent-control" / "github"
-        self.config.mkdir(parents=True)
         templates = Path(entry.__file__).resolve().parent / "config"
-        for name in ("apps.json", "labels.json"):
-            (self.config / name).write_bytes((templates / name).read_bytes())
+        copytree(templates, self.config)
         self.keys = self.root / "keys"
         self.keys.mkdir()
         environment = patch.dict(os.environ, {"AGENT_CONTROL_KEYS": str(self.keys), "GH_TOKEN": "personal-secret"})
@@ -113,6 +112,15 @@ class GitHubSetupTest(unittest.TestCase):
         self.assertEqual(set(self.root.rglob("*")), before)
         for secret in ("jwt-secret", "personal-secret", "PEM-CONTENTS", str(self.root)):
             self.assertNotIn(secret, report)
+
+    def test_setup_check_reports_the_workflow_and_reference_when_section_is_missing(self):
+        self.configure()
+        workflow = self.config / "reviewer.md"
+        workflow.write_text(workflow.read_text().replace("@github-skills.md#review-pr", "@github-skills.md#不存在"))
+        code, report = self.check("--role", "reviewer")
+        self.assertEqual(code, 1, report)
+        for detail in ("reviewer.md", "审核 PR", "@github-skills.md#不存在"):
+            self.assertIn(detail, report)
 
     def test_one_role_can_be_checked_with_only_its_key(self):
         self.configure(keys=("reviewer",))

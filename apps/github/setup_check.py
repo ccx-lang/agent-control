@@ -374,6 +374,15 @@ def check(project, roles, *, directory=None):
     tools = check_tools(report)
     checkout, repository = check_repository(report, project, tools.get("git"))
     directory = directory if directory is not None else configuration_root("github", checkout)
+    from .entry import validate_candidate
+
+    try:
+        validate_candidate(directory, checkout, offline=True)
+    except (OSError, ValueError) as error:
+        report.add("MISSING", "workflow configuration", str(error).replace(str(directory), ".agent-control/github"),
+                   "检查配置")
+    else:
+        report.add("READY", "workflow configuration", "Step, Skill, and prompt references are valid.")
     try:
         draft_timeout = draft_release.start_timeout(directory)
     except ValueError:

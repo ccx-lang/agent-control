@@ -77,6 +77,11 @@ class PromptReferenceTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, detail):
                     self.application()
 
+    def test_duplicate_prompt_titles_are_rejected_with_the_reference(self):
+        self.prompts.write_text("## Read status\nOne.\n## READ  STATUS\nTwo.\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"prompts\.md:3:.*duplicate.*@prompts\.md#READ  STATUS"):
+            self.application()
+
     def test_undeclared_reference_is_reported_and_plain_notice_keeps_its_shape(self):
         self.prompts.write_text("## Read status\nRead the report.\n", encoding="utf-8")
         incoming = Event("inbox", "one", "inbox.ready").as_dict()

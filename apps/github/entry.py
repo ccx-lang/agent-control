@@ -29,21 +29,24 @@ def publication(project):
     return GitPublication(repository, f"https://github.com/{repository}", remote)
 
 
-def role_application(directory, role, *, read_workflow=True, offline=False, deployment=None):
-    from .control import COMMENT_SOURCE, controller_for
+def role_application(directory, role, *, read_workflow=True, offline=False, deployment=None, announce=True):
+    from . import control
 
-    controller = controller_for(role, directory / "labels.json", read_workflow=read_workflow, offline=offline)
+    # A previous configuration check can have imported the controller with fixture identities.
+    control.REPO, control.APPS = github_app.REPO, github_app.APPS
+    controller = control.controller_for(role, directory / "labels.json", read_workflow=read_workflow, offline=offline,
+                                        announce=announce)
     workflow = parse_workflow(directory / controller.workflow, controller) if read_workflow else Workflow((), {})
-    if not any(COMMENT_SOURCE in step.needs for step in workflow.steps):
-        controller.sources.pop(COMMENT_SOURCE)
+    if not any(control.COMMENT_SOURCE in step.needs for step in workflow.steps):
+        controller.sources.pop(control.COMMENT_SOURCE)
     command = (*runtime_command(), *COMMAND[1:], "role", role)
     return Application(directory, controller, workflow, command=command, deployment=deployment)
 
 
-def validate_candidate(directory, project):
-    github_app.configure(directory, project)
+def validate_candidate(directory, project, *, offline=False):
+    github_app.configure(directory, project, fixture=offline)
     for role in github_app.ROLES:
-        validate_references(role_application(directory, role))
+        validate_references(role_application(directory, role, offline=offline, announce=False))
 
 
 def publication_fixture(directory):
@@ -74,9 +77,7 @@ def publication_fixture(directory):
         return ["github-skills.md"]
 
     def validate(candidate):
-        github_app.configure(candidate, checkout, fixture=True)
-        for role in github_app.ROLES:
-            validate_references(role_application(candidate, role, offline=True))
+        validate_candidate(candidate, checkout, offline=True)
 
     return GitPublication("example/fixture", url, str(checkout)), publish, validate
 

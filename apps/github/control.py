@@ -498,7 +498,7 @@ def register_lead(controller, directory, read_workflow, offline):
         controller.sources.pop(idle.SOURCE)
 
 
-def controller_for(role, labels, *, read_workflow=True, offline=False):
+def controller_for(role, labels, *, read_workflow=True, offline=False, announce=True):
     global ROLE, LABELS, SIGNAL_FILE, STALL_LIMITS, DRAFT_TIMEOUT, POLL_READS, last_query_started, last_signal
     global last_comment_query_started, last_comment_signal
     if role not in APPS:
@@ -508,12 +508,20 @@ def controller_for(role, labels, *, read_workflow=True, offline=False):
     last_query_started = last_signal = last_comment_query_started = last_comment_signal = None
     POLL_READS = PollReads()
     STALL_POLL["observed_at"] = None
-    LABELS = {label["name"]: set(label["kinds"]) for label in json.loads(labels.read_text(encoding="utf-8"))}
+    entries = json.loads(labels.read_text(encoding="utf-8"))
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
+        or not isinstance(entry.get("kinds"), list) or not all(isinstance(kind, str) for kind in entry["kinds"])
+        for entry in entries
+    ):
+        raise ValueError(f"{labels}: give each label a name and a list of kinds")
+    LABELS = {entry["name"]: set(entry["kinds"]) for entry in entries}
     directory = labels.parent
     DRAFT_TIMEOUT = draft_release.start_timeout(directory) if role == "lead" else None
     stall_file = directory / "stalls.json"
     STALL_LIMITS = stall_limits(stall_file) if role == "lead" and stall_file.is_file() else {}
-    print(f"GitHub repository: {REPO} ({ROLE})", file=sys.stderr, flush=True)
+    if announce:
+        print(f"GitHub repository: {REPO} ({ROLE})", file=sys.stderr, flush=True)
     controller = Controller(ROLE, workflow=f"{ROLE}.md", event_table="events.json", notice_message=item_message)
     # The worker waits for the next query so the runner can accept a completed snapshot immediately.
     controller.source(SOURCE, collect, every=0.1, fresh_for=180, status=task_status, fixture=fixture)
