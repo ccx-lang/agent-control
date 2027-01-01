@@ -110,7 +110,8 @@ def read_step(title, settings, body, controller, groups, filename, routes):
     unknown = set(needs) - controller.sources.keys()
     if unknown:
         raise ValueError(f"unknown sources: {', '.join(sorted(unknown))}")
-    refs = tuple(ref.strip() for ref in re.split(r"[,，]\s*(?=@)", settings["refs"])) if "refs" in settings else ()
+    references = settings.get("refs", "").rstrip(",， \t")
+    refs = tuple(ref.strip() for ref in re.split(r"[,，]\s*(?=@)", references) if ref.strip())
     if any(not REFERENCE.fullmatch(ref) for ref in refs):
         raise ValueError("references must use @file#section")
     group = settings.get("group")

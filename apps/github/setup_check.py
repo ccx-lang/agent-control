@@ -1,8 +1,6 @@
 """Report local and GitHub prerequisites without starting a role or opening its database."""
 
-from contextlib import redirect_stderr
 from http.client import HTTPException
-from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -379,8 +377,7 @@ def check(project, roles, *, directory=None):
     from .entry import validate_candidate
 
     try:
-        with redirect_stderr(StringIO()):
-            validate_candidate(directory, checkout, offline=True)
+        validate_candidate(directory, checkout, offline=True)
     except (OSError, ValueError) as error:
         report.add("MISSING", "workflow configuration", str(error).replace(str(directory), ".agent-control/github"),
                    "检查配置")

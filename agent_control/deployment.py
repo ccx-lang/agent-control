@@ -645,7 +645,7 @@ class Deployment:
                 branch = self.status()["branch"]
             with self.prepare(source, branch, expected_commit) as (stage, record, skipped):
                 if validate is not None:
-                    validate(stage)
+                    validate(stage, record)
                 with self.changing():
                     self.activate(stage)
                     for pointer in self.root.glob("role-*"):
