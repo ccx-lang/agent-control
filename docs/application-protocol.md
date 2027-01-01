@@ -97,4 +97,6 @@ Git 来源按部署记录中的分支查询。使用 `publication` 运行声明�
 
 安装和校验由后台任务处理。通用入口负责在安全点切换、沿用状态库、处理切换失败及重新调用角色。需要替换进程时，应用可提供 `restart(launcher)`。参数为新程序的绝对路径，配置更新时为 `None`。可选的 `install(record, stage, lifetime)` 使用目标自己的工具目录，框架通过 `lifetime` 保护安装直到切换完成。可选的 `report(commit, running)` 将实际版本报告给共享管理目标。
 
+停机后启动或手动部署后，框架也从角色上次实际加载的配置计算变化。`deployment_update.message.files` 是从上一份配置到当前配置的完整清单，包含新增、更改和删除的文件。已收到相同文件清单时无需再发。切换前收到的清单有遗漏时，随后用同一任务标识送达完整清单。更新任务已完成时，`configuration` 指向当前实际使用的配置。 [存储和切换顺序](architecture.md#应用部署与运行版本)
+
 发布符合性检查另用 `agent-control apps test-publication APP`，原有业务用例格式仍为版本 1。实现 `entry.publication_fixture(directory)`，在给定临时目录提供 `(source, publish, validate)`。夹具使用实际发布适配器的离线来源。`publish()` 推进同一个分支到配置有改动且运行版本相同的提交，返回变化的文件名列表。`validate` 执行应用真实的配置校验。检查用正式运行入口验证新版本已切换、只发一条带正确文件名的通知、下次启动完成待办并且不重复通知。未提供夹具或未接上发布切换时，命令会失败。

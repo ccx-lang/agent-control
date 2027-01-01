@@ -225,9 +225,11 @@ def run(application, store, stop, *, once=False, timeout=None, interval=60, port
         recover=True, announce_ready=False, updates=None):
     with store.claim(), listen(port, application.controller, store):
         if updates is not None:
-            store.running_deployment(updates.record)
+            updates.record_running(store)
         if announce_ready:
             print(json_text({"kind": "listener_ready", "pid": os.getpid()}), file=out, flush=True)
+        if updates is not None and updates.notify_activated(store, out, application.command) and once:
+            return 0
         sources = {key: value for key, value in application.controller.sources.items() if value.collect is not None}
         executor = SourceWorkers()
         try:

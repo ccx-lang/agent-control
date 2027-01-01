@@ -18,7 +18,8 @@ from urllib.parse import urlsplit
 
 from . import __version__
 from .api import json_text
-from .applications import CONFIG_NAME, MANIFEST, digest, read_install_record, release
+from .applications import (CONFIG_NAME, MANIFEST, digest, read_configuration_file, read_install_record, release,
+                           write_configuration_file)
 
 
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -320,6 +321,7 @@ class Deployment:
         if project is not None and self.root.is_relative_to(project.resolve()):
             raise ValueError("deployment data directory is inside this checkout; set XDG_DATA_HOME outside it")
         self.configuration = self.root / "current"
+        self.baseline_file = self.root / ".configuration-baseline.json"
 
     def missing(self):
         return ValueError(f"no deployed {self.app} configuration for {self.target}; "
@@ -494,6 +496,15 @@ class Deployment:
             yield stage, record, sorted(skipped)
 
     def activate(self, stage):
+        if not self.baseline_file.exists():
+            # Older roles shared current and did not record the release they last used.
+            try:
+                baseline = self.release_status(self.configuration.resolve()) if self.configuration.is_symlink() else None
+            except ValueError:
+                baseline = None
+            if baseline:
+                baseline = saved_configuration(baseline)
+            write_configuration_file(self.baseline_file, json_text(baseline).encode())
         snapshot = self.root / f"release-{stage.name.removeprefix('.candidate-')}"
         stage.replace(snapshot)
         try:
@@ -502,6 +513,10 @@ class Deployment:
             if self.configuration.resolve() != snapshot:
                 rmtree(snapshot)
         return snapshot
+
+    def initial_configuration(self):
+        contents = read_configuration_file(self.baseline_file)
+        return json.loads(contents) if contents is not None else None
 
     @staticmethod
     def point(pointer, snapshot):
@@ -615,13 +630,24 @@ class Deployment:
             yield record
 
 
-def changed_configuration(previous, candidate):
-    def files(root):
-        return {path.relative_to(root).as_posix(): path.read_bytes()
-                for path in root.rglob("*") if path.is_file() and path.name not in {DEPLOYMENT_RECORD, MANIFEST}}
+def configuration_fingerprints(directory):
+    root = Path(directory)
+    return {path.relative_to(root).as_posix(): digest(path.read_bytes())
+            for path in root.rglob("*") if path.is_file() and path.name not in {DEPLOYMENT_RECORD, MANIFEST}}
 
-    before, after = files(Path(previous)), files(candidate)
+
+def saved_configuration(record):
+    return {**record, "configuration_fingerprints": configuration_fingerprints(record["configuration"])}
+
+
+def changed_files(before, after):
     return [name for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
+
+
+def update_task(role, current, data):
+    identity = digest(json_text([current["app"], current["target"], role, data["branch"], data["commit"]]).encode())[:24]
+    return {"id": identity, "kind": "deployment_update", "state": "active", "data": data,
+            "title": "Published application update", "configuration": current["configuration"]}
 
 
 class PublishedUpdates:
@@ -649,17 +675,62 @@ class PublishedUpdates:
         self.prepared = None
         self.retry_after = 0
 
+    def record_running(self, store, record=None):
+        record = self.record if record is None else record
+        previous, task, written, _ = store.deployment_update()
+        if previous is None and store.has_checks():
+            previous = self.deployment.initial_configuration()
+        same_target = previous and (previous["app"], previous["target"]) == (record["app"], record["target"])
+        same_release = same_target and all(previous[field] == record[field] for field in ("commit", "configuration", "branch"))
+        fingerprints = previous.get("configuration_fingerprints") if same_release else None
+        if fingerprints is None:
+            fingerprints = configuration_fingerprints(record["configuration"])
+        running = {**record, "configuration_fingerprints": fingerprints}
+        completed = None
+        undelivered = bool(task and task["state"] == "done" and not written)
+        baseline = previous.get("configuration_notice_baseline") if same_target and undelivered else None
+        if same_target and not same_release:
+            if baseline is None:
+                before = previous.get("configuration_fingerprints")
+                if before is None and Path(previous["configuration"]).is_dir():
+                    before = configuration_fingerprints(previous["configuration"])
+                if before is not None:
+                    baseline = {"commit": previous["commit"], "files": before}
+            if baseline is not None:
+                files = changed_files(baseline["files"], fingerprints)
+                if files or undelivered:
+                    completed = self.completed_configuration(baseline["commit"], record, task, written, files)
+        notice_pending = (undelivered and same_release) or (completed is not None and not completed[1])
+        if baseline is not None and notice_pending:
+            running["configuration_notice_baseline"] = baseline
+        store.running_deployment(running, completed=completed)
+
+    def completed_configuration(self, previous_commit, record, task, written, files):
+        data = {"branch": record["branch"], "commit": record["commit"], "current": previous_commit,
+                "files": files, "action": "configuration", "runtime_commit": record["runtime_commit"],
+                "runtime_url": record["runtime_url"]}
+        prior = task["data"] if task and (task["state"] == "active" or (task["state"] == "done" and not written)) else None
+        same_update = prior and prior["branch"] == data["branch"] and (
+            prior["commit"] == data["commit"] or prior.get("current") == data["current"]
+        )
+        completed = update_task(self.role, record, data)
+        if same_update:
+            completed["id"] = task["id"]
+        completed["state"] = "done"
+        already_written = not files or bool(same_update and written and prior["action"] != "invalid" and prior["files"] == files)
+        return completed, already_written
+
     def inspect(self, known):
         branch, commit = self.source.latest(self.record["branch"])
         if branch != self.record["branch"] or commit == self.record["commit"]:
             return (branch, commit), None
         if known and known["state"] == "active" and commit == known["data"]["commit"]:
             return (branch, commit), known
-        ident = digest(json_text([self.record["app"], self.record["target"], self.role, branch, commit]).encode())[:24]
         data = {"branch": branch, "commit": commit, "current": self.record["commit"], "files": []}
         try:
             with self.deployment.prepare(self.source, branch, commit, previous=self.record) as (stage, record, _):
-                data["files"] = changed_configuration(self.record["configuration"], stage)
+                data["files"] = changed_files(configuration_fingerprints(self.record["configuration"]),
+                                              configuration_fingerprints(stage))
                 if matches_runtime(record, installed_runtime(self.record["app_version"])):
                     if data["files"]:
                         self.validate(stage)
@@ -676,10 +747,7 @@ class PublishedUpdates:
         except ValueError as error:
             data["action"] = "invalid"
             data["error"] = str(error)
-        return (branch, commit), {
-            "id": ident, "kind": "deployment_update", "state": "active", "data": data,
-            "title": "Published application update", "configuration": self.record["configuration"],
-        }
+        return (branch, commit), update_task(self.role, self.record, data)
 
     def prepare_update(self, task):
         branch, commit = task["data"]["branch"], task["data"]["commit"]
@@ -721,6 +789,24 @@ class PublishedUpdates:
 
             future.add_done_callback(discard)
 
+    def write_notice(self, store, task, out, command):
+        data = task["data"]
+        fields = ("branch", "commit", "current", "files", "action", "runtime_commit")
+        message = {field: data[field] for field in fields if field in data}
+        notice = {"kind": task["kind"], "task": task["id"], "configuration": task["configuration"], "message": message}
+        if command:
+            notice["check"] = [*command, "task", task["id"], "--state", str(store.path)]
+        print(json_text(notice), file=out, flush=True)
+        store.mark_deployment_update(task["id"])
+        self.printed = True
+
+    def notify_activated(self, store, out, command):
+        _, task, written, _ = store.deployment_update()
+        if task and task["state"] == "done" and not written:
+            self.write_notice(store, task, out, command)
+            return True
+        return False
+
     def advance(self, store, workers, now, interval, out, *, idle, once=False, command=()):
         _, task, written, ready = store.deployment_update()
         if self.query is not None and self.query.done():
@@ -742,16 +828,7 @@ class PublishedUpdates:
                     task, written, ready = None, False, False
 
         if task and not written:
-            data = task["data"]
-            fields = ("branch", "commit", "current", "files", "action", "runtime_commit")
-            message = {field: data[field] for field in fields if field in data}
-            notice = {"kind": task["kind"], "task": task["id"], "configuration": task["configuration"],
-                      "message": message}
-            if command:
-                notice["check"] = [*command, "task", task["id"], "--state", str(store.path)]
-            print(json_text(notice), file=out, flush=True)
-            store.mark_deployment_update(task["id"])
-            self.printed = True
+            self.write_notice(store, task, out, command)
 
         desired_task = self.silent or task
         can_prepare = self.can_prepare(desired_task)
@@ -844,6 +921,11 @@ def run_published_role(deployment, source, role, version, validate, invoke, stor
                 validate(stage)
                 (stage / DEPLOYMENT_RECORD).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
                 with store.claim():
+                    if store.deployment_update()[0] is None:
+                        baseline = deployment.initial_configuration() if store.has_checks() else None
+                        if baseline is None:
+                            baseline = saved_configuration(current)
+                        store.running_deployment(baseline)
                     deployment.apply(stage, record, role)
             continue
         if not updates.reload:
@@ -852,7 +934,7 @@ def run_published_role(deployment, source, role, version, validate, invoke, stor
             with store.claim():
                 applied = updates.apply(updates.reload)
                 if applied and updates.reload["data"]["action"] == "metadata":
-                    store.running_deployment(deployment.role_status(role))
+                    updates.record_running(store, deployment.role_status(role))
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             print(f"publication activation: {error}", file=sys.stderr)
             applied = False

@@ -216,6 +216,9 @@ def main(argv=None, *, application_loader=load_application, updates=None):
             if application.deployment:
                 status["deployment"] = application.deployment
                 running, pending, _, _ = store.deployment_update()
+                if running:
+                    running.pop("configuration_fingerprints", None)
+                    running.pop("configuration_notice_baseline", None)
                 status["running_deployment"] = running
                 status["deployment_update"] = pending
             emit_json(status)

@@ -217,13 +217,18 @@ class Store:
         return (json.loads(running) if running else None, json.loads(record) if record else None,
                 bool(written), bool(ready))
 
-    def running_deployment(self, record):
+    def running_deployment(self, record, *, completed=None):
         with self.connect() as database:
             database.execute(
                 "INSERT INTO deployment_update (singleton, running) VALUES (1, ?) "
                 "ON CONFLICT(singleton) DO UPDATE SET running=excluded.running",
                 (json_text(record),),
             )
+            if completed is not None:
+                task, written = completed
+                database.execute("UPDATE deployment_update SET task=?,revision=NULL,record=?,written=?,ready=0",
+                                 (task["id"], json_text(task), written))
+                return
             row = database.execute("SELECT revision,record FROM deployment_update WHERE revision IS NOT NULL").fetchone()
             if row is None:
                 return
@@ -748,6 +753,10 @@ class Store:
                 self._attach_discards(database, history)
                 self._mark_event_gaps(database, history)
         return history
+
+    def has_checks(self):
+        with self.connect(readonly=True) as database:
+            return database.execute("SELECT 1 FROM checks LIMIT 1").fetchone() is not None
 
     @staticmethod
     def _attach_discards(database, history):

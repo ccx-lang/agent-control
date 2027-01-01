@@ -69,8 +69,8 @@ class VersionUpdatesTest(unittest.TestCase):
         for role, (_, store) in listeners.items():
             method = store.running_deployment
 
-            def record_running(record, *, start=started[role], complete=completed[role], save=method):
-                save(record)
+            def record_running(record, *, start=started[role], complete=completed[role], save=method, **options):
+                save(record, **options)
                 if record["commit"] == "2" * 40:
                     complete.set()
                 else:
@@ -179,8 +179,8 @@ class VersionUpdatesTest(unittest.TestCase):
         completed = Event()
         save = store.running_deployment
 
-        def record_running(record):
-            save(record)
+        def record_running(record, **options):
+            save(record, **options)
             if record["commit"] == "2" * 40:
                 completed.set()
 
@@ -249,8 +249,8 @@ class VersionUpdatesTest(unittest.TestCase):
         complete, stop = Event(), Event()
         save = store.running_deployment
 
-        def record_running(record):
-            save(record)
+        def record_running(record, **options):
+            save(record, **options)
             if record["commit"] == self.publisher.current:
                 complete.set()
 

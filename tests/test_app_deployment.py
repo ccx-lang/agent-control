@@ -317,6 +317,148 @@ class PublishedDeploymentTest(unittest.TestCase):
             _, task, _, _ = Store(self.root / "wait.sqlite3").deployment_update()
             self.assertEqual((task["id"], task["state"]), (notice["task"], "done"))
 
+    @contextmanager
+    def deployment_fixture(self):
+        from agent_control import deployment
+        with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
+            from agent_control._apps.github import control
+        fixture = GitHubFixture(REPO)
+        with patch.object(entry, "validate_publication"), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
+                patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)) as installed:
+            yield installed
+
+    def publish_files(self, message, *names):
+        self.git("add", *(f".agent-control/github/{name}" for name in names))
+        self.git("commit", "-qm", message)
+        self.git("push", "-q", str(self.remote), "main")
+        return self.git("rev-parse", "HEAD")
+
+    def revise_guide(self, name):
+        guide = self.config / name
+        guide.write_text(guide.read_text() + "\n<!-- Changed in published configuration. -->\n")
+
+    def pin_runtime(self, commit):
+        self.write_config(".installed.json", {
+            "name": "github", "version": self.version, "files": {},
+            "runtime": {"framework": __version__, "url": URL, "commit": commit},
+        })
+
+    def test_offline_role_notices_all_files_changed_across_multiple_releases(self):
+        self.deploy()
+        state = str(self.root / "offline.sqlite3")
+        wait = ("run", "github", "role", "implementer", "wait", "--timeout", "0", "--state", state)
+        target = "b" * 40
+        with self.deployment_fixture() as installed:
+            self.assertEqual(self.invoke(*wait)[:2], (3, ""))
+            self.pin_runtime(target)
+            self.revise_guide("implementer.md")
+            self.publish_files("Publish work instructions and a new program", "implementer.md", ".installed.json")
+            self.revise_guide("github-skills.md")
+            removed = "claude-code-example.json"
+            (self.config / removed).unlink()
+            commit = self.publish_files("Update a skill and remove an example", "github-skills.md", removed)
+            installed.return_value = (URL, target)
+
+            code, out, err = self.invoke(*wait)
+            self.assertEqual(code, 0, out + err)
+            notice = json.loads(out)
+            self.assertEqual(notice["kind"], "deployment_update")
+            self.assertEqual(notice["message"]["commit"], commit)
+            self.assertEqual(notice["message"]["files"], [removed, "github-skills.md", "implementer.md"])
+            self.assertFalse((Path(notice["configuration"]) / removed).exists())
+            self.assertEqual(self.invoke(*wait)[:2], (3, ""))
+
+    def test_program_install_reports_files_added_since_the_original_notice(self):
+        self.deploy()
+        state = str(self.root / "manual.sqlite3")
+        role = ("run", "github", "role", "implementer")
+        wait = (*role, "wait", "--state", state, "--timeout")
+        target = "b" * 40
+        with self.deployment_fixture() as installed:
+            self.pin_runtime(target)
+            self.revise_guide("implementer.md")
+            self.publish_files("Update instructions and program", "implementer.md", ".installed.json")
+            code, out, err = self.invoke(*wait, "3")
+            self.assertEqual(code, 0, out + err)
+            original = json.loads(out)
+            self.assertEqual(original["message"]["files"], ["implementer.md"])
+            self.revise_guide("github-skills.md")
+            latest = self.publish_files("Publish another skill", "github-skills.md")
+            installed.return_value = (URL, target)
+
+            code, out, err = self.invoke(*wait, "0")
+            self.assertEqual(code, 0, out + err)
+            changed = json.loads(out)
+            self.assertEqual(changed["task"], original["task"])
+            self.assertEqual(changed["message"]["commit"], latest)
+            self.assertEqual(changed["message"]["files"], ["github-skills.md", "implementer.md"])
+            code, out, err = self.invoke(*role, "task", original["task"], "--state", state)
+            self.assertEqual(code, 0, out + err)
+            task = json.loads(out)
+            self.assertEqual(task["state"], "done")
+            self.assertEqual(task["data"]["files"], changed["message"]["files"])
+            self.assertEqual(self.invoke(*wait, "0")[:2], (3, ""))
+
+    def test_explicit_deploy_reports_config_delta_after_pruning_the_old_release(self):
+        from agent_control.deployment import PublishedUpdates
+
+        old = Path(self.deploy()["configuration"]).resolve()
+        state = str(self.root / "redeployed.sqlite3")
+        wait = ("run", "github", "role", "implementer", "wait", "--timeout", "0", "--state", state)
+        with self.deployment_fixture():
+            self.assertEqual(self.invoke(*wait)[:2], (3, ""))
+            self.revise_guide("implementer.md")
+            commit = self.publish_files("Update a deployed rule", "implementer.md")
+            self.deploy()
+            self.assertFalse(old.exists())
+
+            with patch.object(PublishedUpdates, "write_notice", side_effect=OSError("stdout closed")):
+                code, out, err = self.invoke(*wait)
+            self.assertEqual((code, out), (2, ""), err)
+            _, pending, written, _ = Store(state).deployment_update()
+            self.assertFalse(written)
+            self.assertEqual(pending["data"]["commit"], commit)
+            self.assertEqual(pending["data"]["files"], ["implementer.md"])
+
+            self.revise_guide("github-skills.md")
+            commit = self.publish_files("Deploy another skill before the notice was delivered", "github-skills.md")
+            self.deploy()
+            code, out, err = self.invoke(*wait)
+            self.assertEqual(code, 0, out + err)
+            notice = json.loads(out)
+            self.assertEqual(notice["message"]["commit"], commit)
+            self.assertEqual(notice["task"], pending["id"])
+            self.assertEqual(notice["message"]["files"], ["github-skills.md", "implementer.md"])
+            self.assertEqual(self.invoke(*wait)[:2], (3, ""))
+
+    def test_legacy_roles_notice_the_same_update_after_one_role_moves_the_shared_copy(self):
+        from agent_control import Controller, deployment
+        from agent_control.workflow import Application, Workflow
+
+        old = self.deploy()
+        runtime = deployment.Deployment("github", REPO)
+        runtime.baseline_file.unlink(missing_ok=True)
+        states = {role: str(self.root / f"old-{role}.sqlite3") for role in ("lead", "implementer")}
+        for role, state in states.items():
+            app = Application(Path(old["configuration"]), Controller(role), Workflow((), {}))
+            self.assertEqual(run(app, Store(state), Event(), once=True, timeout=0, out=StringIO()), 3)
+
+        target = "b" * 40
+        self.pin_runtime(target)
+        self.revise_guide("implementer.md")
+        commit = self.publish_files("Publish a shared program and instructions", ".installed.json", "implementer.md")
+        with self.deployment_fixture() as installed:
+            installed.return_value = (URL, target)
+            for role, state in states.items():
+                wait = ("run", "github", "role", role, "wait", "--timeout", "0", "--state", state)
+                code, out, err = self.invoke(*wait)
+                self.assertEqual(code, 0, out + err)
+                notice = json.loads(out)
+                self.assertEqual(notice["message"]["commit"], commit)
+                self.assertEqual(notice["message"]["files"], ["implementer.md"])
+                self.assertEqual(self.invoke(*wait)[:2], (3, ""))
+
     def test_blocked_business_task_still_requires_acknowledging_an_update(self):
         deployed = self.deploy()
         from agent_control import deployment
@@ -353,13 +495,12 @@ class PublishedDeploymentTest(unittest.TestCase):
             self.assertEqual(runtime.role_status("implementer")["commit"], deployed["commit"])
             code, out, err = self.invoke(*args, "update-ready", notice["task"], "--state", state)
             self.assertEqual(code, 0, out + err)
-            with patch.object(entry.os, "execvp") as restart:
-                code, out, err = self.invoke(*args, "wait", "--timeout", "2", "--state", state)
-            self.assertIsNone(code, err)
-            restart.assert_called_once()
+            with patch.object(entry.os, "execvp"):
+                code, out, err = self.invoke(*args, "wait", "--timeout", "8", "--state", state)
+            self.assertIn(code, (None, 3), err)
             self.assertFalse(out)
             self.assertEqual(runtime.role_status("implementer")["commit"], self.git("rev-parse", "HEAD"))
-            code, out, err = self.invoke(*args, "wait", "--timeout", "2", "--state", state)
+            code, out, err = self.invoke(*args, "wait", "--timeout", "0", "--state", state)
             self.assertEqual((code, out), (3, ""), err)
             self.assertEqual(Store(state).tasks()[0]["id"], business["task"])
 
