@@ -552,8 +552,12 @@ class DraftActionTest(unittest.TestCase):
             from agent_control._apps.github import act
         self.act = act
         self.hub = DraftGitHub()
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        state = Path(temporary.name)
         for module, attribute, replacement in (
             (act, "REPO", REPO), (act, "api", self.hub.api), (act, "login", bot),
+            (act, "state_path", lambda args: state / f"{args.role}.sqlite3"),
             (act, "verify_checkout", lambda directory: None), (act, "git", self.git),
             (act, "push", self.push), (draft_release, "reader", lambda repository, role: self.hub.read),
         ):
@@ -662,6 +666,72 @@ class DraftActionTest(unittest.TestCase):
         self.hub.check_run(2, "Light check", "success")
         self.hub.check_run(3, "Full check", "success")
         self.refuse_merge("Blocking checks from before release: lint [run:1, failed]")
+
+    def test_return_can_repeat_the_same_note_in_a_new_draft_round(self):
+        self.open()
+        self.run_action("lead", "return", "2", text="Please update the tests")
+        self.run_action("implementer", "submit", "2", text="Tests updated")
+        self.approve()
+        self.run_action("lead", "release", "2")
+        real_api = self.hub.api
+
+        def lose_response(role, method, path, body=None):
+            result = real_api(role, method, path, body)
+            if path == "graphql" and "convertPullRequestToDraft" in body["query"]:
+                raise OSError("draft change response lost")
+            return result
+
+        with patch.object(self.act, "api", lose_response):
+            self.run_action("lead", "return", "2", text="Please update the tests", error="draft change response lost")
+        self.assertTrue(self.hub.items[2]["draft"])
+        self.run_action("lead", "return", "2", text="Please update the tests")
+        self.assertEqual(self.hub.status(2), ["status:changes"])
+        notes = [entry for entry in self.hub.comments[2] if "Please update the tests" in entry["body"]]
+        self.assertEqual(len(notes), 2)
+
+    def test_abandoned_release_records_the_new_draft_head(self):
+        self.open()
+        self.approve()
+        api = self.hub.api
+
+        def fail_before_label(role, method, path, body=None):
+            if (method, path) == ("PUT", f"{BASE}/issues/2/labels"):
+                raise OSError("connection lost after the release comment")
+            return api(role, method, path, body)
+
+        with patch.object(self.act, "api", fail_before_label):
+            self.run_action("lead", "release", "2", error="connection lost after the release comment")
+        self.run_action("reviewer", "request-changes", "2", "--head", self.hub.head, text="Revise")
+        self.run_action("lead", "release", "2", error="has not approved")
+        self.run_action("lead", "return", "2", text="Revise")
+        self.hub.local = "b" * 40
+        self.run_action("implementer", "submit", "2", text="Revised")
+        self.approve()
+        self.run_action("lead", "release", "2")
+        self.assertFalse(self.hub.items[2]["draft"])
+        self.assertIsNotNone(draft_release.released(self.hub.timeline, bot("lead"), self.hub.head, "main"))
+        self.hub.check_run(1, "Light check", "success")
+        self.hub.check_run(2, "Full check", "success")
+        self.run_action("lead", "merge", "2", text="Checked")
+        self.assertTrue(self.hub.merged)
+
+    def test_release_preparation_is_renewed_after_approval_of_the_same_head(self):
+        self.open()
+        self.approve()
+        api = self.hub.api
+
+        def fail_before_label(role, method, path, body=None):
+            if (method, path) == ("PUT", f"{BASE}/issues/2/labels"):
+                raise OSError("label update interrupted")
+            return api(role, method, path, body)
+
+        with patch.object(self.act, "api", fail_before_label):
+            self.run_action("lead", "release", "2", error="label update interrupted")
+        self.run_action("reviewer", "request-changes", "2", "--head", self.hub.head, text="Recheck")
+        self.approve()
+        self.run_action("lead", "release", "2")
+        notes = [entry for entry in self.hub.comments[2] if draft_release.COMMENT_PREFIX in entry["body"]]
+        self.assertEqual(len(notes), 2)
 
     def test_required_check_skipped_in_a_new_run_allows_merge(self):
         self.open()
