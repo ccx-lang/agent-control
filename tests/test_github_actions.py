@@ -131,12 +131,15 @@ class FakeGitHub:
                 "head": {"sha": self.head, "ref": "feat/topic", "repo": {"full_name": REPO.title()}}}
 
     def review(self, role, state, commit, body=None):
-        entry = {"id": len(self.reviews) + 500, "user": {"login": bot(role) if role in {"lead", "reviewer"} else role},
+        review_id = len(self.reviews) + 500
+        entry = {"id": review_id, "html_url": f"https://github.com/{REPO}/pull/2#pullrequestreview-{review_id}",
+                 "user": {"login": bot(role) if role in {"lead", "reviewer"} else role},
                  "state": state, "commit_id": commit, "submitted_at": "2026-12-31T00:00:02Z"}
         if body is not None:
             entry["body"] = body
         self.reviews.append(entry)
         self.event("reviewed", **{**entry, "state": state.lower()})
+        return entry
 
     def graphql(self, role, body):
         if "mutation" in body["query"]:
@@ -605,6 +608,37 @@ class GitHubActionTest(unittest.TestCase):
         self.assertEqual(self.module.without_marker(self.hub.comments[1][-1]["body"]), "说明")
         self.assertEqual(self.hub.status(1), ["status:ready"])
         self.act("reviewer", "comment", 1, refused="on pull requests only")
+
+    def test_review_returns_the_link_to_the_posted_review_even_after_a_lost_response(self):
+        real_api = self.hub.api
+
+        def lose_response(role, method, path, body=None):
+            result = real_api(role, method, path, body)
+            if (method, path) == ("POST", f"{BASE}/pulls/2/reviews"):
+                raise OSError("review response lost")
+            return result
+
+        for action, event in (("approve", "APPROVE"), ("request-changes", "REQUEST_CHANGES")):
+            for retry in (False, True):
+                with self.subTest(action=action, retry=retry):
+                    self.hub.__init__()
+                    self.hub.local = self.hub.head
+                    self.opened()
+                    command = ("reviewer", action, "2", "--head", self.hub.head)
+                    if retry:
+                        args = [*command, "--body-file", str(self.text)]
+                        with patch.object(self.module, "api", lose_response), redirect_stderr(StringIO()) as err:
+                            self.assertEqual(self.module.main(args), 1)
+                        self.assertIn("review response lost", err.getvalue())
+                        self.assertEqual(len(self.hub.reviews), 1)
+                    result = self.act(*command)
+                    self.assertEqual(len(self.hub.reviews), 1)
+                    self.assertEqual(self.hub.status(2), ["status:review"])
+                    self.assertEqual(result, {
+                        "action": action, "number": 2, "status": f"{event}; the lead continues",
+                        "url": f"https://github.com/{REPO}/pull/2",
+                        "review_url": self.hub.reviews[0]["html_url"],
+                    })
 
     def test_retries_role_actions_after_losing_each_write_response(self):
         def clear_label():

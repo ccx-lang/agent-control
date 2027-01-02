@@ -42,6 +42,7 @@ STALL_OBSERVATION_WINDOW = 90
 SIGNAL_CHECK_INTERVAL = 0.25
 SIGNAL_DEBOUNCE = 0.5
 DRAFT_TIMEOUT = None
+DRAFT_TRANSITION_CLOCK_SKEW = 5
 RELEASE_WAITING = {"waiting", "running", "unavailable"}
 STALL_POLL = {"observed_at": None}
 POLL_READS = PollReads()
@@ -141,16 +142,18 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
         key = json.dumps([repository, kind, item["number"], event["id"], item.get("head")], separators=(",", ":"))
         item["key"] = key
         if timeout is not None and ROLE == "lead" and kind == "pull":
-            if status == "status:approved" and item["draft"]:
-                item["release_check"] = {"state": "draft"}
-                since = draft_release.draft_transition_since(timeline, account("lead"), item["head"], item["base"],
-                                                             draft_release.epoch(label_event.get("created_at")))
-                if since is not None and 0 <= clock() - since < QUERY_INTERVAL:
-                    item["release_check"]["state"] = "waiting"
-            elif status == "status:approved":
+            if status == "status:approved":
+                now = clock()
+                lead = account("lead")
                 try:
-                    item["release_check"] = draft_release.inspect_release(item, timeline, account("lead"),
-                                                                       read_ci, clock(), timeout)
+                    check = draft_release.inspect_release(item, timeline, lead, read_ci, now, timeout)
+                    if check["state"] in {"draft", "untracked"}:
+                        approved_at = draft_release.epoch(label_event.get("created_at"))
+                        since = draft_release.draft_transition_since(timeline, lead, item["head"], item["base"],
+                                                                     approved_at, draft=item["draft"])
+                        if since is not None and -DRAFT_TRANSITION_CLOCK_SKEW <= now - since < QUERY_INTERVAL:
+                            check = {"state": "waiting"}
+                    item["release_check"] = check
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
                     item["release_check"] = {"state": "unavailable", "error": str(error)}
             elif status in {"status:review", "status:changes"} and not item["draft"]:

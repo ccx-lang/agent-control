@@ -51,21 +51,23 @@ class SessionPermissionsTest(unittest.TestCase):
         ])
 
     def unclassified_skill_commands(self, skill):
-        # Normal role commands use the examples. Local Git review commands keep normal approval.
+        # Role commands use the examples. Git and GitHub review queries keep normal approval.
         prefixes = (f"{APPLICATION} act ", "git fetch origin ",
                     "git worktree add --detach ", "git worktree remove ")
-        local_updates = {
+        review_commands = {
             "git rebase FETCH_HEAD",
             "git rev-parse FETCH_HEAD",
             "git --no-replace-objects merge-base --is-ancestor OLD_BASE NEW_BASE",
             "git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r OLD_BASE OLD_HEAD",
             "git --no-replace-objects diff-tree --no-commit-id --raw --no-abbrev --no-renames -r NEW_BASE NEW_HEAD",
+            "gh api --paginate 'repos/REPO/issues/N/timeline?per_page=100' "
+            "--jq 'map(if .event == \"head_ref_force_pushed\" then {created_at, actor: .actor.login} else empty end)'",
         }
         examples = re.findall(r"^ *```(?:sh|bash|zsh|shell)?[ \t]*\n(.*?)^ *``` *$"
                               r"|`([a-z./][^`\s]*[ \t]+[^`\n]+)`", skill, re.M | re.S)
         return [command for fenced, standalone in examples
                 for part in re.split(r"\n|[;&|]+", fenced or standalone)
-                if (command := part.strip()) and not command.startswith(("#", *prefixes)) and command not in local_updates]
+                if (command := part.strip()) and not command.startswith(("#", *prefixes)) and command not in review_commands]
 
     def test_claude_rules_match_the_selected_role_and_keep_workflow_actions_under_approval(self):
         config = json.loads((CONFIG / "claude-code-example.json").read_text())
