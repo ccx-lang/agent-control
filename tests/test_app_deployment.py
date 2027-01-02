@@ -920,14 +920,38 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIsNone(json.loads(out)["configuration"])
 
+    def test_mismatched_managed_program_reports_the_required_version_without_relaunching(self):
+        from agent_control import deployment
+
+        self.deploy()
+        target = deployment.Deployment("github", REPO)
+        environment = target.root / "runtime-current"
+        launcher = environment / "bin" / "agent-control"
+        launcher.parent.mkdir(parents=True)
+        launcher.touch()
+        path = target.configuration / deployment.DEPLOYMENT_RECORD
+        record = json.loads(path.read_text())
+        record["launcher"] = launcher.relative_to(target.root).as_posix()
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with patch.object(sys, "prefix", str(environment)), \
+                patch.object(deployment, "installed_source", return_value=(URL, "b" * 40)), \
+                patch.object(deployment.os, "execve") as relaunch:
+            code, out, err = self.invoke("update", "github")
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn(f"app {self.version} from {RUNTIME_COMMIT}", err)
+        self.assertIn("--use-invoked-program", err)
+        relaunch.assert_not_called()
+
     def test_reference_section_is_checked_in_preview_offline_tests_and_deploy(self):
+        from agent_control import deployment
+
         deployed = self.deploy()
         self.write_config("apps.json", PROJECT)
         workflow = self.config / "reviewer.md"
         workflow.write_text(workflow.read_text().replace("@github-skills.md#review-pr", "@github-skills.md#不存在"))
         for command in (("run", "github", "--preview", "role", "reviewer", "check"),
                         ("run", "github", "--preview", "test")):
-            with self.subTest(command=command):
+            with self.subTest(command=command), patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)):
                 code, _, err = self.invoke(*command)
                 self.assertEqual(code, 2, err)
                 for detail in ("reviewer.md", "审核 PR", "@github-skills.md#不存在"):
@@ -935,7 +959,6 @@ class PublishedDeploymentTest(unittest.TestCase):
         self.git("add", ".agent-control/github/reviewer.md")
         self.git("commit", "-qm", "Publish missing Skill section")
         self.git("push", "-q", str(self.remote), "main")
-        from agent_control import deployment
         for installed in (RUNTIME_COMMIT, "b" * 40):
             with self.subTest(installed=installed), patch.object(deployment, "installed_source", return_value=(URL, installed)):
                 code, _, err = self.invoke("deploy", "github")

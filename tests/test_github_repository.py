@@ -1,9 +1,11 @@
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from hashlib import sha256
 from io import StringIO
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 from shutil import copytree
 import subprocess
 import sys
@@ -12,7 +14,9 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
+from agent_control import __version__
 from agent_control._apps.github import entry, github_app
+from agent_control.deployment import DEPLOYMENT_RECORD, Deployment
 from agent_control.engine import decide
 from agent_control.runner import run
 from agent_control.store import Store
@@ -64,6 +68,199 @@ class RepositorySelectionTest(unittest.TestCase):
             role: {"slug": f"rehearsal-{role}", "client_id": f"TestClient{index}"}
             for index, role in enumerate(ROLES, 1)
         }), encoding="utf-8")
+
+    def deploy_program(self, repository, revision, version, *, role=None, managed=True):
+        deployment = Deployment("github", repository, data_directory=self.env["XDG_DATA_HOME"])
+        snapshot = deployment.root / f"release-{revision[0]}"
+        snapshot.mkdir(parents=True)
+        record = {"app": "github", "target": repository, "branch": "main", "commit": revision,
+                  "framework": __version__, "app_version": version, "runtime_commit": revision,
+                  "runtime_url": f"https://github.com/{repository}"}
+        if managed:
+            relative = f"runtime-{revision[0]}/bin/agent-control"
+            launcher = deployment.root / relative
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text(f'#!/bin/sh\nprintf "%s\\n" "{version}"\npwd -P\nprintf "%s\\n" "$@"\n',
+                                encoding="utf-8")
+            launcher.chmod(0o700)
+            record["launcher"] = relative
+        (snapshot / DEPLOYMENT_RECORD).write_text(json.dumps(record), encoding="utf-8")
+        deployment.point(deployment.configuration, snapshot)
+        if role:
+            deployment.point(deployment.role_pointer(role), snapshot)
+
+    def assert_maintenance_program(self, cwd, arguments, *, version, revision):
+        result = self.command("-m", "agent_control", *arguments, cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [version, str(cwd.resolve()), *arguments])
+        self.assertIn(version, result.stderr)
+        self.assertIn(revision, result.stderr)
+
+    def test_maintenance_commands_forward_to_the_deployed_program(self):
+        revision, version = "a" * 40, "9.1.0"
+        self.deploy_program(ALTERNATE, revision, version)
+        for args in (
+            ("apps", "update", "github", "--accept-merged", "README.md"),
+            ("apps", "template", "github", "events.json"),
+            ("apps", "run", "github", "--preview", "test"),
+            ("apps", "run", "github", "role", "lead", "test"),
+            ("apps", "run", "github", "--preview", "role", "implementer", "check"),
+            ("apps", "run", "github", "--preview", "setup-check", "--role", "reviewer"),
+        ):
+            with self.subTest(args=args):
+                self.assert_maintenance_program(self.root, args, version=version, revision=revision)
+
+    def test_maintenance_program_selection_is_scoped_to_the_project_and_role(self):
+        first, second, reviewer = "a" * 40, "b" * 40, "c" * 40
+        other = self.root / "other"
+        self.initialize_checkout(other, "https://github.com/example/other.git")
+        self.deploy_program(ALTERNATE, reviewer, "9.3.0", role="reviewer")
+        self.deploy_program(ALTERNATE, first, "9.1.0")
+        self.deploy_program("example/other", second, "9.2.0")
+        for root, version, revision in ((self.root, "9.1.0", first), (other, "9.2.0", second)):
+            args = ("apps", "template", "github", "events.json")
+            self.assert_maintenance_program(root, args, version=version, revision=revision)
+        for command in (("role", "reviewer", "check"), ("act", "reviewer", "state-path")):
+            with self.subTest(command=command):
+                args = ("apps", "run", "github", "--preview", *command)
+                self.assert_maintenance_program(self.root, args, version="9.3.0", revision=reviewer)
+
+    def use_older_deployed_templates(self):
+        old_template = self.root / "released-readme.md"
+        old_template.write_text("# Released README\n", encoding="utf-8")
+        self.deploy_program(ALTERNATE, "a" * 40, "1.0.0")
+        deployment = Deployment("github", ALTERNATE, data_directory=self.env["XDG_DATA_HOME"])
+        launcher = deployment.launcher(deployment.status())
+        launcher.write_text(
+            f'#!/bin/sh\nif [ "$1 $2" = "apps template" ]; then\n'
+            f'    cat {shlex.quote(str(old_template))}\nelse\n'
+            f'    printf "%s\\n" "dispatched to 1.0.0"\nfi\n',
+            encoding="utf-8",
+        )
+        # A bare command on PATH starts the candidate, whose default would forward to the old deployment.
+        candidate = self.root / "candidate bin" / "agent-control"
+        candidate.parent.mkdir()
+        candidate.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -B -m agent_control "$@"\n',
+                             encoding="utf-8")
+        candidate.chmod(0o700)
+        self.env["PATH"] = str(candidate.parent) + os.pathsep + self.env["PATH"]
+        guide = self.app / "README.md"
+        guide.write_bytes(old_template.read_bytes())
+        manifest = self.app / ".installed.json"
+        record = json.loads(manifest.read_text())
+        record["version"] = "1.0.0"
+        record["files"]["README.md"] = sha256(guide.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(record), encoding="utf-8")
+        return guide, manifest
+
+    def follow_hint(self, command):
+        return subprocess.run(shlex.split(command), cwd=self.root, env=self.env, timeout=5,
+                              capture_output=True, text=True)
+
+    def test_maintenance_conflict_hints_apply_the_candidate_template(self):
+        guide, manifest = self.use_older_deployed_templates()
+        local = "\nLocal note to keep.\n"
+        guide.write_text(guide.read_text() + local, encoding="utf-8")
+        original = manifest.read_bytes()
+        result = self.command("-m", "agent_control", "apps", "update", "github", "--use-invoked-program")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("conflicting files: README.md", result.stderr)
+        self.assertEqual(manifest.read_bytes(), original)
+
+        export = re.search(r"show incoming content with (.*?);", result.stderr)
+        self.assertIsNotNone(export, result.stderr)
+        incoming = self.follow_hint(export[1].replace("FILE", "README.md"))
+        self.assertEqual(incoming.returncode, 0, incoming.stderr)
+        candidate = (ROOT / "apps/github/config/README.md").read_text()
+        self.assertEqual(incoming.stdout, candidate)
+        guide.write_text(incoming.stdout + local, encoding="utf-8")
+
+        confirm = re.search(r"rerun (.*?) with --accept-merged FILE", result.stderr)
+        self.assertIsNotNone(confirm, result.stderr)
+        updated = self.follow_hint(confirm[1] + " --accept-merged README.md")
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        record = json.loads(manifest.read_text())
+        self.assertEqual(record["version"], entry.read_metadata(ROOT / "apps/github")["version"])
+        self.assertEqual(record["files"]["README.md"], sha256(candidate.encode()).hexdigest())
+        self.assertEqual(guide.read_text(), candidate + local)
+
+    def test_maintenance_update_setup_hint_uses_the_candidate(self):
+        self.use_older_deployed_templates()
+        updated = self.command("-m", "agent_control", "apps", "update", "github", "--use-invoked-program")
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        next_run = re.search(r"^Next run: (.*)$", updated.stdout, re.MULTILINE)
+        self.assertIsNotNone(next_run, updated.stdout)
+        # Missing keys and an empty label list keep this setup check offline.
+        (self.app / "labels.json").write_text("[]", encoding="utf-8")
+        checked = self.follow_hint(next_run[1])
+        self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+        self.assertIn("using invoked program", checked.stderr)
+        self.assertIn("MISSING labels.json", checked.stdout)
+
+    def test_maintenance_install_hint_updates_with_the_same_program(self):
+        guide, manifest = self.use_older_deployed_templates()
+        installed = self.command("-m", "agent_control", "apps", "install", "github")
+        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        self.assertEqual(json.loads(manifest.read_text())["version"], "1.0.0")
+        update = re.search(r"already installed; use (.*?) for new templates", installed.stdout)
+        self.assertIsNotNone(update, installed.stdout)
+        updated = self.follow_hint(update[1])
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertEqual(json.loads(manifest.read_text())["version"], entry.read_metadata(ROOT / "apps/github")["version"])
+        self.assertEqual(guide.read_bytes(), (ROOT / "apps/github/config/README.md").read_bytes())
+
+    def test_maintenance_can_explicitly_use_the_invoked_program_to_prepare_an_upgrade(self):
+        self.deploy_program(ALTERNATE, "a" * 40, "9.1.0")
+        config = ROOT / "apps/github/config/events.json"
+        exported = self.command("-m", "agent_control", "apps", "template", "github", "events.json", "--use-invoked-program")
+        self.assertEqual(exported.returncode, 0, exported.stderr)
+        self.assertEqual(exported.stdout, config.read_text(encoding="utf-8"))
+        updated = self.command("-m", "agent_control", "apps", "update", "github", "--use-invoked-program")
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertIn("no configuration changes", updated.stdout)
+        previewed = self.preview("--use-invoked-program", "test")
+        self.assertEqual(previewed.returncode, 0, previewed.stdout + previewed.stderr)
+        self.assertEqual(previewed.stdout.count('{"compliant": true}'), len(ROLES))
+        for result in (exported, updated, previewed):
+            self.assertIn("invoked program", result.stderr)
+            self.assertIn(f"framework {__version__}", result.stderr)
+            self.assertNotIn("9.1.0", result.stdout + result.stderr)
+        formal = self.application("--use-invoked-program", "act", "implementer", "state-path")
+        self.assertEqual(formal.returncode, 2, formal.stdout + formal.stderr)
+        self.assertIn("requires --preview or test", formal.stderr)
+
+    def test_maintenance_reports_the_pin_when_the_deployed_program_has_no_launcher(self):
+        revision = "a" * 40
+        self.deploy_program(ALTERNATE, revision, "9.1.0", managed=False)
+        result = self.command("-m", "agent_control", "apps", "template", "github", "events.json")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(f"uv tool install --reinstall git+https://github.com/{ALTERNATE}@{revision}", result.stderr)
+        self.assertIn("--use-invoked-program", result.stderr)
+
+    def test_maintenance_without_a_deployment_uses_the_invoked_program(self):
+        env = {**self.env, "XDG_DATA_HOME": str(self.root / "local-data")}
+        updated = self.command("-m", "agent_control", "apps", "update", "github", env=env)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertIn("no configuration changes", updated.stdout)
+        exported = self.command("-m", "agent_control", "apps", "template", "github", "events.json", env=env)
+        self.assertEqual(exported.returncode, 0, exported.stderr)
+        self.assertEqual(exported.stdout, (self.app / "events.json").read_text(encoding="utf-8"))
+        self.assertFalse((self.root / "local-data").exists())
+
+    def test_maintenance_does_not_import_modules_from_the_invoked_pythonpath(self):
+        self.deploy_program(ALTERNATE, "a" * 40, "9.1.0")
+        deployment = Deployment("github", ALTERNATE, data_directory=self.env["XDG_DATA_HOME"])
+        launcher = deployment.launcher(deployment.status())
+        imports = "from importlib.util import find_spec; print(find_spec('invoked_program_only') is None)"
+        launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(imports)}\n",
+                            encoding="utf-8")
+        modules = self.root / "invoked-modules"
+        modules.mkdir()
+        (modules / "invoked_program_only.py").write_text("\n", encoding="utf-8")
+        env = {**self.env, "PYTHONPATH": os.pathsep.join((str(ROOT), str(modules)))}
+        result = self.application("--preview", "test", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "True\n")
 
     def test_installed_app_uses_the_alternate_origin_without_a_repository_setting(self):
         result = self.preview("role", "implementer", "check")

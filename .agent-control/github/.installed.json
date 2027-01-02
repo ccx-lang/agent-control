@@ -1,6 +1,6 @@
 {
   "files": {
-    "README.md": "4120210ec9e3b93afae49a0fafdff2d211d19bf35f0139d9d96bb650ed2bbec4",
+    "README.md": "b5081ce75fd45df743a28479b5534e068c02231ade979e88fa88d747eb7af033",
     "app-setup.md": "7578e806e7a8540ddd434340eec44831cc04d509ed856708bdf0fafdb6d7d943",
     "apps.json": "252893010a52f4a44ba6797765af30e39181717f572c6f77ccd6384fc103d7ee",
     "claude-code-example.json": "970cb63258b80fdd8b2a27a383c6ebd158b320d1e19c2d15124f0e910430ea52",
@@ -27,5 +27,5 @@
     "framework": "0.4.0",
     "url": "https://github.com/ccx-lang/agent-control"
   },
-  "version": "2.2.1"
+  "version": "2.2.2"
 }

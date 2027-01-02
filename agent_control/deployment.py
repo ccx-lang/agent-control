@@ -353,6 +353,42 @@ def publication_next_action(record, source, running):
     return {"action": "install", **version, "command": install_command(published)}
 
 
+def maintenance_program(app, version, arguments, publication, project, *, role=None, use_invoked=False):
+    def announce(selection, program):
+        revision = program["runtime_commit"] or "unpinned install"
+        print(f"{app}: using {selection} program (framework {program['framework']}, "
+              f"app {program['app_version']}, {revision})", file=sys.stderr, flush=True)
+
+    if use_invoked:
+        announce("invoked", installed_runtime(version))
+        return
+    if publication is None:
+        return
+    try:
+        source = publication(project)
+        deployment = Deployment(app, source.target, project)
+    except (OSError, RuntimeError, ValueError):
+        # Maintenance can also be used to prepare configuration outside a deployed checkout.
+        return
+    if not deployment.configuration.is_symlink():
+        return
+    with deployment.locked():
+        record = deployment.role_status(role) if role else deployment.status()
+        running = installed_runtime(version)
+        if matches_runtime(record, running):
+            return
+        launcher = deployment.launcher(record)
+        if launcher is None or running_launcher(launcher):
+            raise RuntimeMismatch(f"{runtime_mismatch(record, running)}\n"
+                                  "To prepare a different release with this program, use --use-invoked-program.")
+        announce("deployed", record)
+        # The installed launcher must import its own program, even when invoked from a source checkout.
+        environment = {name: value for name, value in os.environ.items()
+                       if not name.startswith("PYTHON") and name != "__PYVENV_LAUNCHER__"}
+        environment["PYTHONNOUSERSITE"] = "1"
+        os.execve(str(launcher), (str(launcher), *arguments), environment)
+
+
 class Deployment:
     def __init__(self, app, target, project=None, *, data_directory=None):
         data = Path(data_directory or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
