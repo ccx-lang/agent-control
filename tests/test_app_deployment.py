@@ -1,6 +1,7 @@
 """Run the installed GitHub entry from two local worktrees of one publication."""
 
 from base64 import b64encode
+from concurrent.futures import Future
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
@@ -11,12 +12,14 @@ from shutil import copytree
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event, Thread, Timer, current_thread
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from agent_control import __version__, cli
+from agent_control import __version__, cli, deployment, runner
 from agent_control._apps.github import entry, github_app
 from agent_control.runner import run
 from agent_control.store import Store
@@ -146,6 +149,52 @@ class PublishedDeploymentTest(unittest.TestCase):
         report.pop("skipped", None)
         return report
 
+    @contextmanager
+    def controlled_wait(self):
+        """Run fixture queries at the next loop tick with no wall-clock deadline."""
+        tick = 0
+
+        def submit(workers, collect, *args):
+            future = Future()
+            try:
+                future.set_result(collect(*args))
+            except Exception as error:
+                future.set_exception(error)
+            return future
+
+        class Stop(Event):
+            def wait(self, delay):
+                nonlocal tick
+                tick += delay
+                return self.is_set()
+
+        @contextmanager
+        def stop_on_signal():
+            yield Stop()
+
+        from agent_control._apps.github import control
+
+        clock = SimpleNamespace(monotonic=lambda: tick, time=lambda: tick)
+        with patch.object(runner, "time", clock), patch.object(entry, "time", clock), \
+                patch.object(deployment, "time", clock), patch.object(cli, "stop_on_signal", stop_on_signal), \
+                patch.object(runner.SourceWorkers, "submit", submit), \
+                patch.object(control, "wait_for_poll", return_value=(0, None)):
+            yield
+
+    @contextmanager
+    def stop_on_watchdog(self, stop):
+        @contextmanager
+        def stop_on_signal():
+            yield stop
+
+        watchdog = Timer(30, stop.set)
+        watchdog.start()
+        try:
+            with patch.object(cli, "stop_on_signal", stop_on_signal):
+                yield
+        finally:
+            watchdog.cancel()
+
     def test_deploy_uses_git_credentials_without_disclosing_helper_diagnostics(self):
         from agent_control.deployment import GitPublication
 
@@ -219,7 +268,7 @@ class PublishedDeploymentTest(unittest.TestCase):
             pulls=[pull(2, "status:review")],
             histories={1: [label_event(1, "status:blocked")], 2: [label_event(2, "status:review")]},
         )
-        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+        with self.controlled_wait(), patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
                 patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0):
             for role, checkout in (("lead", self.checkout), ("reviewer", self.other)):
                 with self.subTest(role=role):
@@ -265,11 +314,24 @@ class PublishedDeploymentTest(unittest.TestCase):
         fixture = GitHubFixture(REPO)
         state = str(self.root / "wait.sqlite3")
         runtime = deployment.Deployment("github", REPO)
-        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+        with self.controlled_wait(), patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
                 patch.object(entry, "validate_publication"), \
                 patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
                 runtime.use(self.version, role="lead", pin=True):
             args = ("run", "github", "role", "implementer", "wait", "--state", state)
+            submit = runner.SourceWorkers.submit
+            publication_query = Future()
+
+            def defer_inspection(workers, collect, *inputs):
+                if getattr(collect, "__func__", None) is deployment.PublishedUpdates.inspect:
+                    return publication_query
+                return submit(workers, collect, *inputs)
+
+            with patch.object(runner.SourceWorkers, "submit", defer_inspection):
+                code, out, err = self.invoke(*args, "--timeout", "5", checkout=self.other)
+            self.assertEqual((code, out), (3, ""), err)
+            self.assertEqual(runtime.role_status("implementer")["commit"], deployed["commit"])
+
             code, out, err = self.invoke(*args, "--timeout", "5", checkout=self.other)
             self.assertEqual(code, 0, out + err)
             notice = json.loads(out)
@@ -302,7 +364,7 @@ class PublishedDeploymentTest(unittest.TestCase):
             from agent_control._apps.github import control
         fixture = GitHubFixture(REPO)
         args = ("run", "github", "role", "implementer", "wait", "--state", str(self.root / "wait.sqlite3"))
-        with patch.object(entry, "validate_publication"), \
+        with self.controlled_wait(), patch.object(entry, "validate_publication"), \
                 patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
                 patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)) as installed:
             code, out, err = self.invoke(*args, "--timeout", "5")
@@ -318,6 +380,36 @@ class PublishedDeploymentTest(unittest.TestCase):
             self.assertEqual(runtime.role_status("implementer")["runtime_commit"], target)
             _, task, _, _ = Store(self.root / "wait.sqlite3").deployment_update()
             self.assertEqual((task["id"], task["state"]), (notice["task"], "done"))
+
+    def test_stopping_a_role_cancels_github_workers_waiting_for_the_next_poll(self):
+        self.deploy()
+        stop, release = Event(), Event()
+        calls = []
+
+        def signal_for_poll(_):
+            calls.append(current_thread())
+            if len(calls) >= 3:
+                stop.set()
+            return None
+
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() + (120 if release.is_set() else 0),
+                                time=time.time, sleep=time.sleep)
+        with self.deployment_fixture():
+            from agent_control._apps.github import control
+
+            with self.stop_on_watchdog(stop), \
+                    patch.object(control, "read_signal", signal_for_poll), patch.object(control, "time", clock):
+                try:
+                    code, out, err = self.invoke("run", "github", "role", "implementer", "wait",
+                                                 "--state", str(self.root / "polling.sqlite3"))
+                    self.assertEqual((code, out), (0, ""), err)
+                    self.assertGreaterEqual(len(calls), 3, "the next polling worker was never started")
+                    self.assertFalse(any(worker.is_alive() for worker in calls),
+                                     "a completed listener still owns GitHub query workers")
+                finally:
+                    release.set()
+                    for worker in set(calls):
+                        worker.join(timeout=2)
 
     @contextmanager
     def deployment_fixture(self):
@@ -377,7 +469,7 @@ class PublishedDeploymentTest(unittest.TestCase):
         role = ("run", "github", "role", "implementer")
         wait = (*role, "wait", "--state", state, "--timeout")
         target = "b" * 40
-        with self.deployment_fixture() as installed:
+        with self.deployment_fixture() as installed, self.controlled_wait():
             self.pin_runtime(target)
             self.revise_guide("implementer.md")
             self.publish_files("Update instructions and program", "implementer.md", ".installed.json")
@@ -470,7 +562,7 @@ class PublishedDeploymentTest(unittest.TestCase):
         state = str(self.root / "wait.sqlite3")
         args = ("run", "github", "role", "implementer")
         runtime = deployment.Deployment("github", REPO)
-        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+        with self.controlled_wait(), patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
                 patch.object(entry, "validate_publication"), patch.object(control, "github_time", return_value=0), \
                 patch.object(control, "github", side_effect=fixture) as query:
             code, out, err = self.invoke(*args, "wait", "--timeout", "2", "--state", state)
@@ -547,7 +639,8 @@ class PublishedDeploymentTest(unittest.TestCase):
         fixture = GitHubFixture(REPO)
         state = str(self.root / "wait.sqlite3")
         args = ("run", "github", "role", "implementer", "wait", "--state", state)
-        with patch.object(entry, "validate_publication"), patch.object(sys, "prefix", str(environment)), \
+        with self.controlled_wait(), patch.object(entry, "validate_publication"), \
+                patch.object(sys, "prefix", str(environment)), \
                 patch.object(entry.os, "execv", side_effect=AssertionError("restarted the current program")), \
                 patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
                 patch.object(deployment, "installed_source", return_value=(URL, old_runtime)) as installed:
@@ -604,7 +697,7 @@ class PublishedDeploymentTest(unittest.TestCase):
         fixture = GitHubFixture(REPO)
         args = ("run", "github", "role", "implementer", "wait", "--auto-install",
                 "--timeout", "2", "--state", str(self.root / "wait.sqlite3"))
-        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+        with self.controlled_wait(), patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
                 patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
                 patch.object(deployment.Deployment, "install_program", side_effect=ValueError("uv failed")):
             code, out, err = self.invoke(*args)
@@ -621,26 +714,41 @@ class PublishedDeploymentTest(unittest.TestCase):
 
     def test_wait_delivers_business_while_publication_source_is_blocked(self):
         self.deploy()
-        done = Event()
+        querying, release, finished = Event(), Event(), Event()
+        stop = Event()
+        workers = []
 
         def slow_head(*args):
-            done.wait(3)
+            workers.append(current_thread())
+            querying.set()
+            release.wait(30)
+            finished.set()
             return "main", self.published
 
         from agent_control import deployment
         with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
             from agent_control._apps.github import control
         fixture = GitHubFixture(REPO, issues=[issue(2, "status:ready")], histories={2: [label_event(2, "status:ready")]})
-        try:
-            with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
-                    patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
-                    patch.object(deployment.GitPublication, "latest", side_effect=slow_head):
-                code, out, err = self.invoke("run", "github", "role", "implementer", "wait", "--timeout", "1",
+
+        def business_query(path, **options):
+            if not querying.wait(30):
+                raise TimeoutError("the publication query did not start")
+            return fixture(path, **options)
+
+        with self.stop_on_watchdog(stop), \
+                patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=business_query, github_time=lambda: 0), \
+                patch.object(deployment.GitPublication, "latest", side_effect=slow_head):
+            try:
+                code, out, err = self.invoke("run", "github", "role", "implementer", "wait",
                                              "--state", str(self.root / "wait.sqlite3"))
-            self.assertEqual(code, 0, out + err)
-            self.assertEqual(json.loads(out)["event"], "issue.ready")
-        finally:
-            done.set()
+                self.assertEqual(code, 0, out + err)
+                self.assertFalse(finished.is_set(), "the publication query returned before the notice")
+                self.assertEqual(json.loads(out)["event"], "issue.ready")
+            finally:
+                release.set()
+                for worker in workers:
+                    worker.join(timeout=2)
 
     def test_wait_observes_the_configured_release_branch_and_ignores_main(self):
         self.git("branch", "release", self.published)
@@ -656,7 +764,7 @@ class PublishedDeploymentTest(unittest.TestCase):
         with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
             from agent_control._apps.github import control
         fixture = GitHubFixture(REPO)
-        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+        with self.controlled_wait(), patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
                 patch.object(entry, "validate_publication"), \
                 patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0):
             code, out, err = self.invoke("run", "github", "role", "implementer", "wait", "--timeout", "2",
@@ -695,7 +803,7 @@ class PublishedDeploymentTest(unittest.TestCase):
         fixture = GitHubFixture(REPO)
         args = ("run", "github", "role", "implementer", "wait", "--timeout", "2",
                 "--state", str(self.root / "wait.sqlite3"))
-        with patch.object(deployment, "installed_source", return_value=(URL, program)), \
+        with self.controlled_wait(), patch.object(deployment, "installed_source", return_value=(URL, program)), \
                 patch.object(entry, "validate_publication"), \
                 patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0):
             code, out, err = self.invoke(*args)
@@ -981,7 +1089,7 @@ class PublishedDeploymentTest(unittest.TestCase):
         with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
             from agent_control._apps.github import control
         state = self.root / "wait.sqlite3"
-        with patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
+        with self.controlled_wait(), patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)), \
                 patch.object(entry, "validate_publication", lambda directory, project, python=None:
                              entry.validate_candidate(directory, project)), \
                 patch.multiple(control, github=GitHubFixture(REPO), github_time=lambda: 0):

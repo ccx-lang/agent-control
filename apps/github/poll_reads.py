@@ -32,6 +32,11 @@ class RateLimited(ReadError):
     pass
 
 
+def check_running(stopped):
+    if stopped is not None and stopped.is_set():
+        raise ReadError("GitHub polling stopped")
+
+
 def headers_and_body(output):
     header, _, body = output.replace("\r\n", "\n").partition("\n\n")
     status_line, _, fields = header.partition("\n")
@@ -81,14 +86,14 @@ class PollReads:
         self.rate_error = ""
         self.fallback = 60
 
-    def read(self, command, path, environment, *, silent=False, deadline=None):
+    def read(self, command, path, environment, *, silent=False, deadline=None, stopped=None):
         if deadline is None:
             deadline = time.monotonic() + QUERY_TIMEOUT
         request_timeout = REQUEST_TIMEOUT
         for attempt in range(ATTEMPTS):
             try:
                 return self.read_once(command, path, environment, silent=silent, deadline=deadline,
-                                      request_timeout=request_timeout)
+                                      request_timeout=request_timeout, stopped=stopped)
             except subprocess.TimeoutExpired:
                 if attempt == ATTEMPTS - 1 or time.monotonic() >= deadline:
                     raise ReadError(f"GitHub GET {path}: request timed out") from None
@@ -97,10 +102,13 @@ class PollReads:
             except ReadError as error:
                 if not error.retry or attempt == ATTEMPTS - 1:
                     raise
+            check_running(stopped)
             time.sleep(min(0.25 * 2 ** attempt, max(0, deadline - time.monotonic())))
 
-    def read_once(self, command, path, environment, *, silent, deadline, request_timeout):
+    def read_once(self, command, path, environment, *, silent, deadline, request_timeout, stopped):
+        check_running(stopped)
         with self.lock:
+            check_running(stopped)
             if time.monotonic() < self.resume_at:
                 raise RateLimited(self.rate_error)
             timeout = min(request_timeout, deadline - time.monotonic())
@@ -108,11 +116,14 @@ class PollReads:
                 raise ReadError(f"GitHub GET {path}: query exceeded {QUERY_TIMEOUT} seconds")
             flags = ["--silent", "--header", "Cache-Control: no-cache"] if silent else []
             try:
+                credentials = environment()
+                check_running(stopped)
                 result = subprocess.run([command, "api", "--method", "GET", "--include", *flags, path],
-                                        capture_output=True, text=True, timeout=timeout, env=environment())
+                                        capture_output=True, text=True, timeout=timeout, env=credentials)
             except OSError as error:
                 transient = isinstance(error, (ConnectionError, TimeoutError)) or TRANSIENT.search(str(error)) is not None
                 raise ReadError(f"GitHub GET {path}: {error}", retry=transient) from error
+            check_running(stopped)
             status, headers, body = headers_and_body(result.stdout)
             error = getattr(result, "stderr", "").strip()[:300]
             delay = resume_delay(status, headers, error, self.fallback)
@@ -133,13 +144,13 @@ class PollReads:
                 self.fallback = 60
             return headers, body
 
-    def query(self, command, path, environment, *, paginate):
+    def query(self, command, path, environment, *, paginate, stopped=None):
         rows = []
         visited = set()
         deadline = time.monotonic() + QUERY_TIMEOUT
         while path not in visited:
             visited.add(path)
-            headers, body = self.read(command, path, environment, deadline=deadline)
+            headers, body = self.read(command, path, environment, deadline=deadline, stopped=stopped)
             try:
                 result = json.loads(body)
             except ValueError:

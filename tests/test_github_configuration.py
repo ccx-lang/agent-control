@@ -97,17 +97,18 @@ class GitHubFixture:
         raise AssertionError(f"unexpected GitHub API call: {path}")
 
 
-def project_role(directory, role, *, repo=DEFAULT_REPO, apps=PROJECT, offline=False):
+def project_role(directory, role, *, repo=DEFAULT_REPO, apps=PROJECT, offline=False, poll_event=Event):
     # Each observation has its own role, polling clocks and repository, as with separate CLI processes.
     spec = find_spec("agent_control._apps.github.control")
     module = module_from_spec(spec)
     with patch.multiple(github_app, REPO=repo, APPS=apps, create=True):
         spec.loader.exec_module(module)
     module.login = lambda role: f"{apps[role]['slug']}[bot]"
+    module.Event = poll_event
     controller = module.controller_for(role, directory / "labels.json", offline=offline)
     workflow = parse_workflow(directory / controller.workflow, controller)
     command = ("agent-control", "apps", "run", "github", "role", role)
-    return Application(directory, controller, workflow, command=command), module.collect
+    return Application(directory, controller, workflow, command=command), controller.sources["github"].collect
 
 
 class GitHubConfigurationTest(unittest.TestCase):
@@ -232,6 +233,19 @@ class GitHubConfigurationTest(unittest.TestCase):
         self.assertGreater(timeouts[1], timeouts[0])
         self.assertLess(sum(timeouts), 90)
 
+    def test_stopped_poll_does_not_advance_to_the_next_page(self):
+        stopped = Event()
+
+        def reply(command, **kwargs):
+            stopped.set()
+            url = "https://api.github.com/repos/example/project/issues?page=2"
+            return subprocess.CompletedProcess(command, 0, f'HTTP/2.0 200 OK\nLink: <{url}>; rel="next"\n\n[]', "")
+
+        with patch("subprocess.run", side_effect=reply) as transport:
+            with self.assertRaisesRegex(RuntimeError, "GitHub polling stopped"):
+                PollReads().query("gh", "repos/example/project/issues", dict, paginate=True, stopped=stopped)
+        self.assertEqual(transport.call_count, 1)
+
     def test_intermittent_request_failures_still_deliver_a_complete_snapshot(self):
         app, collect = self.load(role="implementer")
         app.controller.sources.pop("github-comments")
@@ -263,9 +277,13 @@ class GitHubConfigurationTest(unittest.TestCase):
             self.assertLessEqual(len(polls), 2)
             self.assertGreater(len(failures), 0)
             self.assertEqual(json.loads(stream.getvalue())["message"]["issue"], "#88")
-            duplicate = StringIO()
-            self.assertEqual(run(app, self.store, Event(), once=True, timeout=0.25, interval=0.01, out=duplicate), 3)
-            self.assertEqual(duplicate.getvalue(), "")
+        restarted, collect = self.load(role="implementer")
+        restarted.controller.sources.pop("github-comments")
+        restarted = replace(restarted, workflow=app.workflow)
+        duplicate = StringIO()
+        with patch.dict(collect.__globals__, settings), patch("subprocess.run", side_effect=request), patch("time.sleep"):
+            self.assertEqual(run(restarted, self.store, Event(), once=True, timeout=0.25, interval=0.01, out=duplicate), 3)
+        self.assertEqual(duplicate.getvalue(), "")
 
     def test_rate_limit_defers_future_reads_until_githubs_deadline(self):
         path = f"repos/{DEFAULT_REPO}/pulls?per_page=100"
@@ -304,7 +322,7 @@ class GitHubConfigurationTest(unittest.TestCase):
                     self.assertEqual(requests.call_count, 2)
 
     def test_outage_keeps_pending_work_until_a_complete_query_recovers(self):
-        app, collect = self.load(role="implementer")
+        app, _ = self.load(role="implementer")
         app.controller.sources.pop("github-comments")
         app = replace(app, workflow=replace(app.workflow, steps=tuple(
             step for step in app.workflow.steps if step.id == "implement-issue")))
@@ -319,25 +337,28 @@ class GitHubConfigurationTest(unittest.TestCase):
 
         def wait(timeout):
             output = StringIO()
-            status = run(app, self.store, Event(), once=True, timeout=timeout, interval=0.01, out=output)
+            restarted, collect = self.load(role="implementer")
+            restarted.controller.sources.pop("github-comments")
+            restarted = replace(restarted, workflow=app.workflow)
+            with patch.dict(collect.__globals__, {"github": query, "QUERY_INTERVAL": 0}):
+                status = run(restarted, self.store, Event(), once=True, timeout=timeout, interval=0.01, out=output)
             return status, [json.loads(line) for line in output.getvalue().splitlines()]
 
-        with patch.dict(collect.__globals__, {"github": query, "QUERY_INTERVAL": 0}):
-            code, notices = wait(1)
-            self.assertEqual(code, 0)
-            self.assertEqual([notice["message"]["issue"] for notice in notices], ["#88"])
-            fixture.issues = [issue(89, "status:ready")]
-            unavailable = True
-            self.assertEqual(wait(0.25), (3, []))
-            self.assertEqual([task["data"]["number"] for task in self.store.tasks()], [88])
-            record = self.store.batch(app.controller, 0)["sources"]["github"]
-            self.assertFalse(record["available"])
-            self.assertEqual(set(record["snapshot"]), {"88"})
-            unavailable = False
-            code, notices = wait(1)
-            self.assertEqual(code, 0)
-            self.assertEqual([notice["message"]["issue"] for notice in notices], ["#89"])
-            self.assertEqual(wait(0.25), (3, []))
+        code, notices = wait(1)
+        self.assertEqual(code, 0)
+        self.assertEqual([notice["message"]["issue"] for notice in notices], ["#88"])
+        fixture.issues = [issue(89, "status:ready")]
+        unavailable = True
+        self.assertEqual(wait(0.25), (3, []))
+        self.assertEqual([task["data"]["number"] for task in self.store.tasks()], [88])
+        record = self.store.batch(app.controller, 0)["sources"]["github"]
+        self.assertFalse(record["available"])
+        self.assertEqual(set(record["snapshot"]), {"88"})
+        unavailable = False
+        code, notices = wait(1)
+        self.assertEqual(code, 0)
+        self.assertEqual([notice["message"]["issue"] for notice in notices], ["#89"])
+        self.assertEqual(wait(0.25), (3, []))
 
     def test_status_reports_last_success_and_continuous_query_failure(self):
         app, _ = self.load(role="implementer")
