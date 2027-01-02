@@ -42,6 +42,7 @@ STALL_OBSERVATION_WINDOW = 90
 SIGNAL_CHECK_INTERVAL = 0.25
 SIGNAL_DEBOUNCE = 0.5
 DRAFT_TIMEOUT = None
+DRAFT_TRANSITION_CLOCK_SKEW = 5
 RELEASE_WAITING = {"waiting", "running", "unavailable"}
 STALL_POLL = {"observed_at": None}
 POLL_READS = PollReads()
@@ -150,7 +151,7 @@ def item_state(raw, kind, query, repository, account, *, timeout=None, read_ci=N
                         approved_at = draft_release.epoch(label_event.get("created_at"))
                         since = draft_release.draft_transition_since(timeline, lead, item["head"], item["base"],
                                                                      approved_at, draft=item["draft"])
-                        if since is not None and 0 <= now - since < QUERY_INTERVAL:
+                        if since is not None and -DRAFT_TRANSITION_CLOCK_SKEW <= now - since < QUERY_INTERVAL:
                             check = {"state": "waiting"}
                     item["release_check"] = check
                 except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:

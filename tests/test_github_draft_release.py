@@ -276,7 +276,7 @@ class ReleaseTrackingTest(unittest.TestCase):
         self.control = control
 
     def collect_release(self, elapsed, *, draft=True, head=HEAD, returning=False, returned=False,
-                        release_actor=LEAD, read_ci=None, cursor=None, prior_poll=None):
+                        release_actor=LEAD, conversion_actor=LEAD, read_ci=None, cursor=None, prior_poll=None):
         timeline = release_timeline()[:2]
         timeline.append({"event": "labeled", "id": 7, "label": {"name": "status:approved"},
                          "actor": {"login": LEAD}, "created_at": RELEASE_TIME})
@@ -285,7 +285,7 @@ class ReleaseTrackingTest(unittest.TestCase):
             timeline.append({"event": "ready_for_review", "id": 8, "actor": {"login": release_actor},
                              "created_at": "2026-12-31T00:00:08Z"})
         if returning:
-            timeline.append({"event": "convert_to_draft", "id": 9, "actor": {"login": LEAD},
+            timeline.append({"event": "convert_to_draft", "id": 9, "actor": {"login": conversion_actor},
                              "created_at": "2026-12-31T01:00:02Z"})
             elapsed += 3600
         if returned:
@@ -403,6 +403,22 @@ class ReleaseTrackingTest(unittest.TestCase):
         during = self.observe_release(2, draft=False, returning=True)
         self.assertNotIn("event", during)
         self.assertEqual(during["data"]["release_check"]["state"], "waiting")
+
+    def test_recent_lead_return_tolerates_a_slow_local_clock(self):
+        for elapsed in (-5, -3):
+            with self.subTest(elapsed=elapsed):
+                during = self.observe_release(elapsed, draft=False, returning=True)
+                self.assertNotIn("event", during)
+                self.assertEqual(during["data"]["release_check"]["state"], "waiting")
+
+        too_far_ahead = self.observe_release(-6, draft=False, returning=True)
+        self.assertEqual(too_far_ahead.get("event"), "pull.release_check")
+        self.assertEqual(too_far_ahead["message"]["release_check"], {"state": "untracked"})
+
+    def test_stale_pull_list_dispatches_when_someone_other_than_lead_converts_to_draft(self):
+        item = self.observe_release(2, draft=False, returning=True, conversion_actor="fixture-implementer[bot]")
+        self.assertEqual(item.get("event"), "pull.release_check")
+        self.assertEqual(item["message"]["release_check"], {"state": "untracked"})
 
     def test_ready_pull_without_a_matching_release_still_dispatches(self):
         interval = self.control.QUERY_INTERVAL
