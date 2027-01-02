@@ -19,7 +19,7 @@ from unittest.mock import patch
 from agent_control import Event as GitHubEvent
 from agent_control import SourceResult
 from agent_control._apps.github import entry, github_app
-from agent_control._apps.github.poll_reads import PollReads
+from agent_control._apps.github.poll_reads import PollReads, RateLimited, ReadError
 from agent_control.cli import main, replay
 from agent_control.engine import decide, make_notice, task_id
 from agent_control.runner import flush_notices, run
@@ -211,27 +211,80 @@ class GitHubConfigurationTest(unittest.TestCase):
                         PollReads().query("gh", path, dict, paginate=True)
                 self.assertEqual(transport.call_count, 1)
 
+    def test_read_retries_transient_server_errors(self):
+        for status in (500, 502, 503, 504):
+            with self.subTest(status=status):
+                replies = [
+                    subprocess.CompletedProcess([], 1, f"HTTP/2.0 {status}\n\n{{}}", "server error"),
+                    subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\n\n[]", ""),
+                ]
+                with patch("subprocess.run", side_effect=replies) as transport, patch("time.sleep"):
+                    self.assertEqual(PollReads().query("gh", "fixture", dict, paginate=True), [])
+                self.assertEqual(transport.call_count, 2)
+
+    def test_read_stops_after_five_failed_attempts(self):
+        reply = subprocess.CompletedProcess([], 1, "", "connection reset by peer")
+        with patch("subprocess.run", return_value=reply) as transport, patch("time.sleep"):
+            with self.assertRaisesRegex(ReadError, "connection reset by peer"):
+                PollReads().query("gh", "fixture", dict, paginate=True)
+        self.assertEqual(transport.call_count, 5)
+
     def test_slow_page_can_use_the_remaining_query_time_after_a_timeout(self):
         elapsed = [0.0]
         timeouts = []
         path = f"repos/{DEFAULT_REPO}/issues?per_page=100"
+        next_page = path + "&page=2"
 
         def request(command, *, timeout, **kwargs):
             timeouts.append(timeout)
+            if command[-1] == next_page:
+                elapsed[0] += 1
+                return subprocess.CompletedProcess(command, 0, 'HTTP/2.0 200 OK\n\n[{"number":89}]', "")
             elapsed[0] += min(timeout, 45)
             if timeout < 45:
                 raise subprocess.TimeoutExpired(command, timeout)
-            return subprocess.CompletedProcess(command, 0, 'HTTP/2.0 200 OK\n\n[{"number":88}]', "")
+            link = f'Link: <https://api.github.com/{next_page}>; rel="next"'
+            return subprocess.CompletedProcess(command, 0, f'HTTP/2.0 200 OK\n{link}\n\n[{{"number":88}}]', "")
 
         def delay(seconds):
             elapsed[0] += seconds
 
         with patch("subprocess.run", side_effect=request), patch("time.monotonic", side_effect=lambda: elapsed[0]), \
                 patch("time.sleep", side_effect=delay):
-            self.assertEqual(PollReads().query("gh", path, dict, paginate=True), [{"number": 88}])
-        self.assertEqual(len(timeouts), 2)
-        self.assertGreater(timeouts[1], timeouts[0])
-        self.assertLess(sum(timeouts), 90)
+            self.assertEqual(PollReads().query("gh", path, dict, paginate=True), [{"number": 88}, {"number": 89}])
+        self.assertEqual(timeouts, [12, 24, 48, 8.25])
+        self.assertLess(elapsed[0], 90)
+
+    def test_most_polls_recover_within_two_rounds_when_requests_hang(self):
+        elapsed = [0.0]
+        random = Random(4)
+        sample_size = 500
+        recovered = 0
+
+        def request(command, *, timeout, **kwargs):
+            if random.random() < 0.3:
+                elapsed[0] += timeout
+                raise subprocess.TimeoutExpired(command, timeout)
+            elapsed[0] += 0.5
+            return subprocess.CompletedProcess(command, 0, "HTTP/2.0 200 OK\n\n[]", "")
+
+        def delay(seconds):
+            elapsed[0] += seconds
+
+        with patch("subprocess.run", new=request), patch("time.monotonic", side_effect=lambda: elapsed[0]), \
+                patch("time.sleep", new=delay):
+            for _ in range(sample_size):
+                reads = PollReads()
+                for _ in range(2):
+                    try:
+                        for request_number in range(7):
+                            reads.query("gh", f"fixture/{request_number}", dict, paginate=True)
+                    except ReadError:
+                        continue
+                    recovered += 1
+                    break
+        self.assertGreaterEqual(recovered / sample_size, 0.99,
+                                f"{recovered}/{sample_size} polls recovered within two rounds")
 
     def test_stopped_poll_does_not_advance_to_the_next_page(self):
         stopped = Event()
@@ -288,16 +341,18 @@ class GitHubConfigurationTest(unittest.TestCase):
     def test_rate_limit_defers_future_reads_until_githubs_deadline(self):
         path = f"repos/{DEFAULT_REPO}/pulls?per_page=100"
         cases = (
-            ("429 Too Many Requests", "Retry-After: 25"),
-            ("403 Forbidden", "X-RateLimit-Remaining: 0\nX-RateLimit-Reset: 125"),
+            ("429 Too Many Requests", "Retry-After: 25", "gh: API rate limit exceeded"),
+            ("403 Forbidden", "X-RateLimit-Remaining: 0\nX-RateLimit-Reset: 125", "gh: API rate limit exceeded"),
+            ("403 Forbidden", "Retry-After: 25", "gh: forbidden"),
+            ("403 Forbidden", "Date: Thu, 01 Jan 1970 00:16:40 GMT\n"
+             "Retry-After: Thu, 01 Jan 1970 00:17:05 GMT", "gh: forbidden"),
         )
-        for status, headers in cases:
-            with self.subTest(status=status):
+        for status, headers, error in cases:
+            with self.subTest(status=status, headers=headers):
                 _, collect = self.load()
                 github = collect.__globals__["github"]
                 replies = [
-                    subprocess.CompletedProcess([], 1, f"HTTP/2.0 {status}\n{headers}\n\n{{}}",
-                                                "gh: API rate limit exceeded"),
+                    subprocess.CompletedProcess([], 1, f"HTTP/2.0 {status}\n{headers}\n\n{{}}", error),
                 ]
                 clock = [100.0]
                 settings = {"environment": lambda role: {}, "tool": lambda name: name}
@@ -320,6 +375,34 @@ class GitHubConfigurationTest(unittest.TestCase):
                     clock[0] = 125
                     self.assertEqual(github(path), [])
                     self.assertEqual(requests.call_count, 2)
+
+    def test_rate_limit_without_a_deadline_doubles_the_delay_until_a_success(self):
+        clock = [0.0]
+        reads = PollReads()
+        limited = subprocess.CompletedProcess([], 1, "HTTP/2.0 429 Too Many Requests\n\n{}", "")
+        ok = subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\n\n[]", "")
+
+        def query():
+            return reads.query("gh", "fixture", dict, paginate=True)
+
+        with patch("time.monotonic", side_effect=lambda: clock[0]), patch("time.time", side_effect=lambda: clock[0]), \
+                patch("subprocess.run", side_effect=[limited] * 3 + [ok, limited, ok]) as transport:
+            for delay in (60, 120, 240):
+                with self.subTest(delay=delay):
+                    calls = transport.call_count
+                    with self.assertRaises(RateLimited):
+                        query()
+                    self.assertEqual(transport.call_count, calls + 1)
+                    clock[0] += delay - 1
+                    with self.assertRaises(RateLimited):
+                        query()
+                    self.assertEqual(transport.call_count, calls + 1)
+                    clock[0] += 1
+            self.assertEqual(query(), [])
+            with self.assertRaises(RateLimited):
+                query()
+            clock[0] += 60
+            self.assertEqual(query(), [])
 
     def test_outage_keeps_pending_work_until_a_complete_query_recovers(self):
         app, _ = self.load(role="implementer")

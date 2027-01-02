@@ -15,7 +15,7 @@
     "labels.json": "d37fb7496f34b7a9672c33e9922b317d5dbc90e1b50b95d43bd68f920460d96f",
     "lead.conformance.json": "32a302be93b66bf47d167807fc4d7ed0f2392574d256d2c51b8c05bb981cdde0",
     "lead.md": "2f8f4a2b378ee21649246bfc9670f5b118fc10108f7676be90d34acbeee291a9",
-    "listener.md": "4b938bfb6e40bdbcbdc269dc4232dd0ef5af35a2f4fda7f4e9cbff05cb2c2172",
+    "listener.md": "73268a48fccaf8215fbe3b70fca698a3405d8bd2f6f59e1f08c3bae1fc7ea478",
     "permissions.md": "4df3986944593eb93ad07dacc750f366f8c04fb3ad052babdff2eb2d9a1e8109",
     "reviewer.conformance.json": "a2ec5534c76f9d1e455021af0d5f1b9ce86fb49f87551acc50c33f1a13950856",
     "reviewer.md": "efd682af5ddf41bf8e52eaed6e6cb493d7a277816eedbda83be7ed731428aeb0",
@@ -27,5 +27,5 @@
     "framework": "0.4.0",
     "url": "https://github.com/ccx-lang/agent-control"
   },
-  "version": "2.2.3"
+  "version": "2.2.4"
 }
