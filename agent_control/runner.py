@@ -247,6 +247,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
     started = time.monotonic()
     next_poll = dict.fromkeys(sources, started)
     first_queries = set(sources)
+    first_queries_only = once and timeout == 0
     futures = {}
     next_check = started
     last_check = started
@@ -289,6 +290,8 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
                 source_errors.pop(key, None)
             first_queries.discard(key)
         for key, source in sources.items():
+            if first_queries_only and key not in first_queries:
+                continue
             if key not in futures and tick >= next_poll[key]:
                 futures[key] = executor.submit(source.collect, store.cursor(key), now)
         event_seq, event_types = store.event_signal(event_seq)
@@ -333,7 +336,7 @@ def run_loop(application, store, stop, sources, executor, once, timeout, interva
                     status = 3
                 break
         if once and timeout is not None and tick - started >= timeout:
-            if not initial and (timeout != 0 or not futures):
+            if not initial and (not first_queries_only or not first_queries):
                 status = 0 if updates is not None and updates.printed else 3
                 if first_queries:
                     print(f"wait: the time limit ended before the first query of {', '.join(sorted(first_queries))} "

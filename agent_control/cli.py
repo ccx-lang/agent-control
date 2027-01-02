@@ -123,7 +123,8 @@ def parse(argv):
     parser.add_argument("item", nargs="?", help="task identifier, step id, source or test data file")
     parser.add_argument("--state", type=Path, help="SQLite state path (default: per project and role)")
     parser.add_argument("--interval", type=float, default=60, help="maximum seconds between checks")
-    parser.add_argument("--timeout", type=float, help="wait exits 3 when this many seconds elapse")
+    parser.add_argument("--timeout", type=float,
+                        help="wait exits 3 after this many seconds, or after one query per source if zero")
     parser.add_argument("--listen", type=int, metavar="PORT", help="receive local HTTP POST /events")
     parser.add_argument("--no-recovery", action="store_true", help="watch: skip startup recovery notices for active tasks")
     parser.add_argument("--announce-ready", action="store_true", help="watch: announce the listener PID after startup")

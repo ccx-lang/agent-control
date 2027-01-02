@@ -4,9 +4,11 @@ Each role acts through its own GitHub App. Status labels say whose turn it is, a
 App proves who opened a pull request or gave a verdict.
 """
 
+from contextvars import ContextVar
 from email.utils import parsedate_to_datetime
 import json
 import sys
+from threading import Event
 import time
 from types import SimpleNamespace
 
@@ -39,25 +41,22 @@ QUERY_INTERVAL = 60
 STALL_OBSERVATION_WINDOW = 90
 SIGNAL_CHECK_INTERVAL = 0.25
 SIGNAL_DEBOUNCE = 0.5
-last_query_started = None
-last_signal = None
-last_comment_query_started = None
-last_comment_signal = None
 DRAFT_TIMEOUT = None
 RELEASE_WAITING = {"waiting", "running", "unavailable"}
 STALL_POLL = {"observed_at": None}
 POLL_READS = PollReads()
+POLL_STOP = ContextVar("github_poll_stop", default=None)
 
 
 def github(path, *, repository=None, paginate=True):
     def credentials():
         return environment(ROLE) if repository is None else activity_environment(repository)
 
-    return POLL_READS.query(tool("gh"), path, credentials, paginate=paginate)
+    return POLL_READS.query(tool("gh"), path, credentials, paginate=paginate, stopped=POLL_STOP.get())
 
 
 def github_time():
-    headers, _ = POLL_READS.read(tool("gh"), "rate_limit", lambda: environment(ROLE), silent=True)
+    headers, _ = POLL_READS.read(tool("gh"), "rate_limit", lambda: environment(ROLE), silent=True, stopped=POLL_STOP.get())
     try:
         date = parsedate_to_datetime(headers.get("date", ""))
         if date.tzinfo is not None:
@@ -425,24 +424,46 @@ def query_for_repository(path):
     return github(f"repos/{REPO}/{path}")
 
 
-def wait_for_poll(started, previous_signal):
+def wait_for_poll(started, previous_signal, stopped):
     if started is not None:
         deadline = started + QUERY_INTERVAL
         while (remaining := deadline - time.monotonic()) > 0:
             signal = read_signal(SIGNAL_FILE)
             if signal is not None and signal != previous_signal:
-                time.sleep(min(remaining, SIGNAL_DEBOUNCE))
+                stopped.wait(min(remaining, SIGNAL_DEBOUNCE))
                 break
-            time.sleep(min(remaining, SIGNAL_CHECK_INTERVAL))
+            if stopped.wait(min(remaining, SIGNAL_CHECK_INTERVAL)):
+                break
+    if stopped.is_set():
+        return started, previous_signal
     # A delivery during the query must remain visible to the next worker.
     return time.monotonic(), read_signal(SIGNAL_FILE)
 
 
+def polling_source(collect, *, webhook=False):
+    stopped = Event()
+    started, signal = None, None
+
+    def query(cursor, now):
+        nonlocal started, signal
+        if webhook and not stopped.is_set():
+            started, signal = wait_for_poll(started, signal, stopped)
+        if stopped.is_set():
+            raise ReadError("GitHub polling stopped")
+        token = POLL_STOP.set(stopped)
+        try:
+            return collect(cursor, now)
+        finally:
+            POLL_STOP.reset(token)
+
+    query.close = stopped.set
+    return query
+
+
 def collect(cursor, now):
-    global last_query_started, last_signal
-    prior_poll = STALL_POLL["observed_at"]
-    STALL_POLL["observed_at"] = None
-    last_query_started, last_signal = wait_for_poll(last_query_started, last_signal)
+    poll = STALL_POLL
+    prior_poll = poll["observed_at"]
+    poll["observed_at"] = None
 
     def read_ci(path):
         try:
@@ -455,13 +476,11 @@ def collect(cursor, now):
     outcome = observe(query_for_repository, REPO, login, cursor, time.time, prior_poll,
                       timeout=DRAFT_TIMEOUT, read_ci=read_ci)
     if STALL_LIMITS or DRAFT_TIMEOUT is not None:
-        STALL_POLL["observed_at"] = outcome.cursor["observed_at"]
+        poll["observed_at"] = outcome.cursor["observed_at"]
     return outcome
 
 
 def collect_comments(cursor, now):
-    global last_comment_query_started, last_comment_signal
-    last_comment_query_started, last_comment_signal = wait_for_poll(last_comment_query_started, last_comment_signal)
     return observe_comments(query_for_repository, REPO, ROLE, login, cursor, github_time())
 
 
@@ -527,7 +546,8 @@ def register_lead(controller, directory, read_workflow, offline):
         return idle.collect_scope("example/fixture", test_settings, references, observe, cursor, now,
                                   failure_after=controller.source_failure_after)
 
-    controller.source(idle.SOURCE, collect_idle, every=QUERY_INTERVAL, fresh_for=180, fixture=fixture_idle, accept_push=False)
+    controller.source(idle.SOURCE, polling_source(collect_idle), every=QUERY_INTERVAL, fresh_for=180,
+                      fixture=fixture_idle, accept_push=False)
     workflow = directory / controller.workflow
     if not read_workflow or not workflow.is_file():
         return
@@ -543,15 +563,13 @@ def register_lead(controller, directory, read_workflow, offline):
 
 
 def controller_for(role, labels, *, read_workflow=True, offline=False, announce=True):
-    global ROLE, LABELS, SIGNAL_FILE, STALL_LIMITS, DRAFT_TIMEOUT, POLL_READS, last_query_started, last_signal
-    global last_comment_query_started, last_comment_signal
+    global ROLE, LABELS, SIGNAL_FILE, STALL_LIMITS, DRAFT_TIMEOUT, POLL_READS, STALL_POLL
     if role not in APPS:
         raise ValueError("select lead, implementer, or reviewer")
     ROLE = role
     SIGNAL_FILE = signal_path(REPO)
-    last_query_started = last_signal = last_comment_query_started = last_comment_signal = None
     POLL_READS = PollReads()
-    STALL_POLL["observed_at"] = None
+    STALL_POLL = {"observed_at": None}
     entries = json.loads(labels.read_text(encoding="utf-8"))
     if not isinstance(entries, list) or any(
         not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
@@ -568,8 +586,10 @@ def controller_for(role, labels, *, read_workflow=True, offline=False, announce=
         print(f"GitHub repository: {REPO} ({ROLE})", file=sys.stderr, flush=True)
     controller = Controller(ROLE, workflow=f"{ROLE}.md", event_table="events.json", notice_message=item_message)
     # The worker waits for the next query so the runner can accept a completed snapshot immediately.
-    controller.source(SOURCE, collect, every=0.1, fresh_for=180, status=task_status, fixture=fixture)
-    controller.source(COMMENT_SOURCE, collect_comments, every=0.1, fixture=fixture_comments, accept_push=False)
+    controller.source(SOURCE, polling_source(collect, webhook=True), every=0.1, fresh_for=180,
+                      status=task_status, fixture=fixture)
+    controller.source(COMMENT_SOURCE, polling_source(collect_comments, webhook=True), every=0.1,
+                      fixture=fixture_comments, accept_push=False)
     controller.condition(comment_candidates)
     if role == "lead":
         register_lead(controller, directory, read_workflow, offline)

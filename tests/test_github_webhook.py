@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
@@ -123,6 +123,17 @@ class Clock:
         self.after_sleep()
 
 
+class ClockEvent(Event):
+    def __init__(self, clock):
+        super().__init__()
+        self.clock = clock
+
+    def wait(self, timeout):
+        if not self.is_set():
+            self.clock.sleep(timeout)
+        return self.is_set()
+
+
 class QueryWakeupTest(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -132,7 +143,7 @@ class QueryWakeupTest(unittest.TestCase):
         self.starts = []
         self.on_query = lambda: None
 
-        _, self.collect = project_role(CONFIG, "implementer")
+        _, self.collect = project_role(CONFIG, "implementer", poll_event=lambda: ClockEvent(self.clock))
         patcher = patch.dict(self.collect.__globals__, {"time": self.clock, "SIGNAL_FILE": self.signal,
                                                        "github": self.github})
         patcher.start()

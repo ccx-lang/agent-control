@@ -94,6 +94,52 @@ class RegressionTest(unittest.TestCase):
                 else:
                     called.assert_called_once_with({"done": True})
 
+    def test_zero_timeout_wait_runs_each_first_query_once_even_when_completion_is_staggered(self):
+        def quick(cursor, now):
+            return SourceResult(snapshot="quick")
+
+        def slow(cursor, now):
+            return SourceResult(snapshot="slow")
+
+        self.controller.source("quick", quick, every=0.1)
+        self.controller.source("slow", slow, every=0.1)
+        checked = Mock()
+
+        @self.controller.condition
+        def observe(ctx):
+            checked(ctx.snapshots["quick"], ctx.snapshots["slow"])
+            return []
+
+        app = self.application("## Work\n- id: work\n- condition: observe\n- needs: quick,slow\n- notify_only: true\n")
+        samples = {quick: Future(), slow: Future()}
+        samples[quick].set_result(quick(None, 0))
+        executor = Mock()
+        polled = []
+
+        def submit(collect, *_):
+            future = samples[collect] if collect not in polled else Future()
+            polled.append(collect)
+            return future
+
+        executor.submit.side_effect = submit
+        tick = 0
+        stop = Mock(wraps=threading.Event())
+
+        def advance(delay):
+            nonlocal tick
+            tick += delay
+            if tick > 0.4 and not samples[slow].done():
+                samples[slow].set_result(slow(None, 0))
+            if tick > 1:
+                stop.set()
+
+        stop.wait.side_effect = advance
+        with patch("agent_control.runner.time", Mock(monotonic=lambda: tick)):
+            status = run_loop(app, self.store, stop, self.controller.sources, executor, True, 0, 60, StringIO())
+        checked.assert_called_once_with("quick", "slow")
+        self.assertEqual(status, 3)
+        self.assertEqual(polled, [quick, slow])
+
     def test_bounded_history_keeps_unhandled_events_deduplication_and_replay(self):
         self.controller.source("query")
 

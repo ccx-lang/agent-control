@@ -230,7 +230,6 @@ class CommentSourceTest(unittest.TestCase):
         replies.append(SimpleNamespace(returncode=0, stdout="HTTP/2.0 200 OK\nDate: invalid"))
         with patch.object(control, "ROLE", "implementer"), patch.object(control, "login", login), \
                 patch.object(control, "query_for_repository", read), patch.object(control, "REPO", REPO), \
-                patch.object(control, "wait_for_poll", return_value=(0, None)), \
                 patch.object(control, "environment", return_value={}), \
                 patch.object(control, "tool", return_value="gh"), \
                 patch("subprocess.run", side_effect=replies) as run_command:
