@@ -32,9 +32,13 @@ class RateLimited(ReadError):
     pass
 
 
+class PollingStopped(ReadError):
+    pass
+
+
 def check_running(stopped):
     if stopped is not None and stopped.is_set():
-        raise ReadError("GitHub polling stopped")
+        raise PollingStopped("GitHub polling stopped")
 
 
 def headers_and_body(output):
@@ -97,8 +101,7 @@ class PollReads:
             except subprocess.TimeoutExpired:
                 if attempt == ATTEMPTS - 1 or time.monotonic() >= deadline:
                     raise ReadError(f"GitHub GET {path}: request timed out") from None
-                # A large page on a slow connection can use the rest of the original query budget.
-                request_timeout = QUERY_TIMEOUT
+                request_timeout *= 2
             except ReadError as error:
                 if not error.retry or attempt == ATTEMPTS - 1:
                     raise

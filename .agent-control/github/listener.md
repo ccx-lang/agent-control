@@ -14,7 +14,7 @@ GitHub 应用默认使用 `~/.local/state/agent-control/OWNER/REPO/ROLE.sqlite3`
 
 用 `agent-control apps run github role ROLE status --state STATE` 查看监听和 `deployment`。`running: true` 表示状态锁被占用，`pid` 是控制器进程。沿用当前监听。如果它属于另一个会话，先决定继续用原会话还是交接。`running: false` 时才启动。
 
-`sources` 显示各查询源的上次成功时间 `last_success_at`、连续失败的起点 `failure_since` 和最近的失败原因 `error`。时间为 Unix 秒。`error` 为 `null` 表示最近一次查询成功。GitHub 查询遇到暂时的网络故障会重试失败的请求，仍须查完所需数据才更新快照。单页超时后，重试可使用本次查询剩余的时间。遇到限流按 GitHub 给出的时间暂停请求，监听会在恢复后继续补查，无需重启。
+`sources` 显示各查询源的上次成功时间 `last_success_at`、连续失败的起点 `failure_since` 和最近的失败原因 `error`。时间为 Unix 秒。`error` 为 `null` 表示最近一次查询成功。GitHub 查询遇到暂时的网络故障会重试失败的请求，仍须查完所需数据才更新快照。单次请求超时后，下一次尝试的时限加倍，整条查询仍受原总时限约束。遇到限流按 GitHub 给出的时间暂停请求，监听会在恢复后继续补查，无需重启。
 
 ## 已打开会话的密钥目录
 

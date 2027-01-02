@@ -10,6 +10,7 @@ from agent_control import Candidate, Event, SourceResult
 
 from .comment_events import timestamp
 from .github_app import REPOSITORY
+from .poll_reads import PollingStopped
 
 
 SOURCE = "github-idle"
@@ -174,6 +175,8 @@ def collect_scope(repository, settings, references, observe, cursor, now, *, fai
     for name in settings.repositories:
         try:
             observations[name] = observe(name, old_observations.get(name))
+        except PollingStopped:
+            raise
         except (OSError, RuntimeError, TimeoutExpired, ValueError, TypeError, KeyError) as error:
             failures[name] = f"{type(error).__name__}: {error}"
     if not failures:

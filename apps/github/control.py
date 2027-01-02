@@ -19,7 +19,7 @@ from . import draft_release, idle
 from .comment_events import COMMENT_SOURCE, comment_candidates, iso, observe_comments
 from .github_app import (APPS, ISSUE_WORK_LABEL, PULL_WORK_LABEL, REPO, activity_environment,
                          awaiting_stop, closed_issues, environment, login, pull_author_role, review_boundary, tool)
-from .poll_reads import PollReads, RateLimited, ReadError
+from .poll_reads import PollReads, RateLimited, ReadError, check_running
 from .webhook import read_signal, signal_path
 
 
@@ -451,8 +451,7 @@ def polling_source(collect, *, webhook=False):
         nonlocal started, signal
         if webhook and not stopped.is_set():
             started, signal = wait_for_poll(started, signal, stopped)
-        if stopped.is_set():
-            raise ReadError("GitHub polling stopped")
+        check_running(stopped)
         token = POLL_STOP.set(stopped)
         try:
             return collect(cursor, now)

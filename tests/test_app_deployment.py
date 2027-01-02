@@ -411,14 +411,61 @@ class PublishedDeploymentTest(unittest.TestCase):
                     for worker in set(calls):
                         worker.join(timeout=2)
 
+    def test_stopping_a_lead_role_during_an_idle_read_skips_the_next_page_quietly(self):
+        self.deploy()
+        stop, idle_closed = Event(), Event()
+        requests = []
+        original_application = entry.role_application
+        original_run = subprocess.run
+        first_page = f"repos/{REPO}/issues?state=open&per_page=100"
+        next_page = first_page + "&page=2"
+
+        def application(*args, **kwargs):
+            app = original_application(*args, **kwargs)
+            reader = app.controller.sources["github-idle"].collect
+            original_close = reader.close
+
+            def close():
+                original_close()
+                idle_closed.set()
+
+            reader.close = close
+            return app
+
+        def request(command, *args, **kwargs):
+            if command[0] != "fixture-gh":
+                return original_run(command, *args, **kwargs)
+            headers = "HTTP/2.0 200 OK"
+            if kwargs["env"]["GH_TOKEN"] == "fixture-idle":
+                requests.append(command[-1])
+                if command[-1] == first_page:
+                    stop.set()
+                    self.assertTrue(idle_closed.wait(5), "the idle query never received its close signal")
+                    headers += f'\nLink: <https://api.github.com/{next_page}>; rel="next"'
+            return subprocess.CompletedProcess(command, 0, headers + "\n\n[]", "")
+
+        with self.deployment_fixture(real_queries=True):
+            from agent_control._apps.github import control
+
+            with self.stop_on_watchdog(stop), patch.object(entry, "role_application", application), \
+                    patch.multiple(control, tool=lambda name: "fixture-gh",
+                                   environment=lambda role: {"GH_TOKEN": "fixture-role"},
+                                   activity_environment=lambda repository: {"GH_TOKEN": "fixture-idle"}), \
+                    patch.object(subprocess, "run", request):
+                code, out, err = self.invoke("run", "github", "role", "lead", "wait",
+                                             "--state", str(self.root / "idle-reading.sqlite3"))
+        self.assertEqual((code, out), (0, ""), err)
+        self.assertEqual(requests, [first_page])
+        self.assertNotIn("GitHub polling stopped", err)
+
     @contextmanager
-    def deployment_fixture(self):
+    def deployment_fixture(self, *, real_queries=False):
         from agent_control import deployment
         with patch.multiple(github_app, REPO=REPO, APPS=PROJECT, create=True):
             from agent_control._apps.github import control
-        fixture = GitHubFixture(REPO)
+        github = control.github if real_queries else GitHubFixture(REPO)
         with patch.object(entry, "validate_publication"), \
-                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=fixture, github_time=lambda: 0), \
+                patch.multiple(control, REPO=REPO, APPS=PROJECT, github=github, github_time=lambda: 0), \
                 patch.object(deployment, "installed_source", return_value=(URL, RUNTIME_COMMIT)) as installed:
             yield installed
 
