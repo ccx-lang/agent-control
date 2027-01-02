@@ -227,19 +227,24 @@ def released(timeline, lead, head, base):
     return {**recorded, "ready_id": event["id"], "since": elapsed_from}
 
 
-def draft_transition_since(timeline, lead, head, base, approved_at):
+def draft_transition_since(timeline, lead, head, base, approved_at, *, draft):
     prepared = preparation(timeline, lead, head, base)
     if prepared is None:
         return None
     position, _ = prepared
-    last = next((row for row in reversed(timeline[position + 1:])
-                 if row.get("event") in {"ready_for_review", "convert_to_draft"}), None)
-    if last and last["event"] == "convert_to_draft" and (last.get("actor") or {}).get("login") == lead:
-        if last.get("commit_id") in (None, head):
+    for index in range(len(timeline) - 1, position, -1):
+        last = timeline[index]
+        if last.get("event") not in {"ready_for_review", "convert_to_draft"}:
+            continue
+        if (last["event"] == "convert_to_draft" and (last.get("actor") or {}).get("login") == lead
+                and last.get("commit_id") in (None, head)):
             converted_at = epoch(last.get("created_at"))
-            if converted_at is not None and (approved_at is None or converted_at > approved_at):
-                return converted_at
-    return approved_at
+            if converted_at is not None and (approved_at is None or converted_at >= approved_at):
+                # A ready list entry is stale only if the timeline confirms a previous release.
+                if draft or released(timeline[:index], lead, head, base) is not None:
+                    return converted_at
+        break
+    return approved_at if draft else None
 
 
 def inspect_release(item, timeline, lead, read, now, timeout):

@@ -276,13 +276,13 @@ class ReleaseTrackingTest(unittest.TestCase):
         self.control = control
 
     def collect_release(self, elapsed, *, draft=True, head=HEAD, returning=False, returned=False,
-                        read_ci=None, cursor=None, prior_poll=None):
+                        release_actor=LEAD, read_ci=None, cursor=None, prior_poll=None):
         timeline = release_timeline()[:2]
         timeline.append({"event": "labeled", "id": 7, "label": {"name": "status:approved"},
                          "actor": {"login": LEAD}, "created_at": RELEASE_TIME})
         status = "status:approved"
         if not draft or returning:
-            timeline.append({"event": "ready_for_review", "id": 8, "actor": {"login": LEAD},
+            timeline.append({"event": "ready_for_review", "id": 8, "actor": {"login": release_actor},
                              "created_at": "2026-12-31T00:00:08Z"})
         if returning:
             timeline.append({"event": "convert_to_draft", "id": 9, "actor": {"login": LEAD},
@@ -397,6 +397,25 @@ class ReleaseTrackingTest(unittest.TestCase):
         self.assertNotIn("event", during)
         returned = self.observe_release(6, returning=True, returned=True)
         self.assertEqual(returned["event"], "pull.changes")
+
+    def test_stale_pull_list_does_not_dispatch_during_a_lead_return_to_draft(self):
+        # The list still shows ready, but the later timeline already shows the conversion.
+        during = self.observe_release(2, draft=False, returning=True)
+        self.assertNotIn("event", during)
+        self.assertEqual(during["data"]["release_check"]["state"], "waiting")
+
+    def test_ready_pull_without_a_matching_release_still_dispatches(self):
+        interval = self.control.QUERY_INTERVAL
+        cases = (
+            (2, {"head": "b" * 40}),
+            (2, {"returning": True, "release_actor": "someone-else"}),
+            (interval, {"returning": True}),
+        )
+        for elapsed, changes in cases:
+            with self.subTest(elapsed=elapsed, changes=changes):
+                item = self.observe_release(elapsed, draft=False, **changes)
+                self.assertEqual(item["event"], "pull.release_check")
+                self.assertEqual(item["message"]["release_check"], {"state": "untracked"})
 
     def test_interrupted_return_dispatches_after_the_grace_period(self):
         interval = self.control.QUERY_INTERVAL

@@ -187,10 +187,18 @@ def expect_status(args, raw, status, result):
                                 "merged": args.action == "merge", "result": result})
 
 
+def posted_result(args, status, entry):
+    if args.action in {"approve", "request-changes"}:
+        url = entry.get("html_url") if isinstance(entry, dict) else None
+        require(isinstance(url, str) and url, "GitHub returned no review link; retry the same command")
+        return args.number, status, {"review_url": url}
+    return args.number, status
+
+
 def confirmed_result(args):
     post = args.attempt.record.get("final_post")
-    if post and published(args, post["path"]):
-        return args.number, post["result"]
+    if post and (entry := published(args, post["path"])):
+        return posted_result(args, post["result"], entry)
     final = args.attempt.record.get("final")
     if not final:
         return None
@@ -461,8 +469,8 @@ def review(args):
     if args.inline is not None:
         body["comments"] = [{**row, "body": handoff_text(row["body"])} for row in args.inline]
     status = f"{event}; the lead continues"
-    publish(args, f"repos/{REPO}/pulls/{args.number}/reviews", body, final=(status,))
-    return args.number, status
+    entry = publish(args, f"repos/{REPO}/pulls/{args.number}/reviews", body, final=(status,))
+    return posted_result(args, status, entry)
 
 
 def send_back(args):
@@ -864,9 +872,12 @@ def main(arguments=None, *, release_timeout=None):
     if args.action == "state-path":
         print(result)
         return 0
-    number, status = result
+    number, status, *details = result
     # GitHub redirects between both forms when a comment, block or unblock was on the other kind.
     on_issue = args.action in {"create", "ready", "take-back", "claim", "comment", "block", "unblock", "cancel", "stop"}
-    print(json.dumps({"action": args.action, "number": number, "status": status,
-                      "url": f"https://github.com/{REPO}/{'issues' if on_issue else 'pull'}/{number}"}))
+    payload = {"action": args.action, "number": number, "status": status,
+               "url": f"https://github.com/{REPO}/{'issues' if on_issue else 'pull'}/{number}"}
+    if details:
+        payload.update(details[0])
+    print(json.dumps(payload))
     return 0
